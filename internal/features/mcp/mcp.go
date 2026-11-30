@@ -55,6 +55,7 @@ type server struct {
 	Name         string                 `json:"name"`         // its name for people, in messages and lists; unset: the server's title, else its key
 	Feed         *feedConfig            `json:"feed"`         // a resource of items it posts to the chats that subscribe
 	Keyboard     [][]string             `json:"keyboard"`     // labels and the commands they send, on a DM's reply keyboard
+	Silent       bool                   `json:"silent"`       // its direct commands' answers, and their buttons' posts, notify no one
 }
 
 // chatCommand makes "/name ..." a turn in which the model must call tool,
@@ -84,7 +85,7 @@ type chatCommand struct {
 // MCP clients write that the bot has no use for, so a pasted entry starts.
 var (
 	settings = []string{"url", "headers", "command", "args", "env", "allowed_tools", "blocked_tools",
-		"instructions", "keywords", "chat_commands", "disabled", "addon", "name", "feed", "keyboard"}
+		"instructions", "keywords", "chat_commands", "disabled", "addon", "name", "feed", "keyboard", "silent"}
 	feedSettings    = []string{"resource", "command"}
 	commandSettings = []string{"tool", "require_arg", "example", "direct", "timeout", "args", "arg", "values", "resource"}
 	ignored         = []string{"type", "transport", "timeout", "alwaysAllow", "autoApprove", "description"}
@@ -575,6 +576,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 		var plain *plainDirect // a server without an addon block; one whose addon features are off has no direct commands
 		if cfg.Addon == nil {
 			plain = newPlainDirect(h, name, cmp.Or(cfg.Name, hs.title, name), c, again)
+			plain.silent = cfg.Silent
 		}
 		has := map[string]bool{}
 		for _, t := range listed {
@@ -585,7 +587,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			if !cc.Direct && !info.CallsTools {
 				continue // a command would force a tool the model can't call
 			}
-			if cmd := command(h, name, n, cc, models, a, plain, has); cmd != "" {
+			if cmd := command(h, name, n, cc, models, a, plain, has, cfg.Silent); cmd != "" {
 				own = append(own, cmd)
 			}
 		}
@@ -674,8 +676,9 @@ func keywords(words []string) *regexp.Regexp {
 // "/name". A direct one calls a tool of a, the server as an addon, that the
 // bot may call; any other has the model call a tool it is offered. One that
 // can't be used (such a tool missing, or a bad or taken name) is logged and
-// skipped, returning "".
-func command(h feature.Host, server, n string, c chatCommand, models map[string]string, a *addon, plain *plainDirect, has map[string]bool) string {
+// skipped, returning "". With silent, a direct one's answer notifies no
+// one, where the network can send it so.
+func command(h feature.Host, server, n string, c chatCommand, models map[string]string, a *addon, plain *plainDirect, has map[string]bool, silent bool) string {
 	name := strings.ToLower(strings.TrimPrefix(n, "/"))
 	model, offered := models[c.Tool]
 	switch {
@@ -701,15 +704,19 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		bare += " Or just ask me in plain words."
 	}
 	err := h.Command(name, func(ctx context.Context, m feature.Message, args string) feature.Action {
+		var act feature.Action
 		switch {
 		case c.RequireArg && args == "":
 			return feature.Action{Answer: bare}
 		case c.Direct && a == nil:
-			return plain.run(ctx, m, name, c, args)
+			act = plain.run(ctx, m, name, c, args)
 		case c.Direct:
-			return a.direct(ctx, m, name, c, args)
+			act = a.direct(ctx, m, name, c, args)
+		default:
+			return feature.Action{ToolChoice: model}
 		}
-		return feature.Action{ToolChoice: model}
+		act.Markup.Silent = act.Markup.Silent || silent
+		return act
 	})
 	if err != nil {
 		logx.Warnf("MCP server %s: chat command skipped: %v", server, err)

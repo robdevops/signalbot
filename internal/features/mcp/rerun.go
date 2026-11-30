@@ -228,13 +228,13 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 	case !r.oneMessage(act, p.Chat):
 		// Too much for one message: sent anew, without buttons, and the
 		// post stays as it was, its buttons working.
-		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures})
+		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Markup: feature.Markup{Silent: cmd.d.silent}})
 	case next.Picture != post.Picture:
 		// A picture where there was none, or none where there was one: a
 		// message can't become the other, so it is a new post, with its own
 		// buttons, and the old one keeps its own.
 		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures,
-			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value)},
+			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value), Silent: cmd.d.silent},
 			OnSent: func(sent []int64, dropped bool) {
 				if !dropped && len(sent) == 1 {
 					next.Sent = sent[0]
@@ -243,7 +243,7 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 			}})
 	default:
 		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Edit: p.Sent,
-			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value)},
+			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value), Silent: cmd.d.silent},
 			OnSent: func(sent []int64, dropped bool) {
 				if len(sent) == 1 {
 					next.Sent = sent[0]

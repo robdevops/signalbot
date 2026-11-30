@@ -30,6 +30,7 @@ type plainDirect struct {
 	busy          chan struct{} // a place for each call in flight
 	again         *reruns       // its posts with buttons to make the call again; nil without buttons
 	h             feature.Host  // to tell a schedule's owner its run failed
+	silent        bool          // its answers, and its buttons' posts, notify no one
 }
 
 func newPlainDirect(h feature.Host, server, title string, c conn, again *reruns) *plainDirect {
