@@ -32,13 +32,15 @@ const (
 	// onTime is how late a repeating run may be and still count as on time;
 	// later than that it was missed, and is skipped.
 	onTime = time.Minute
+	// stagger spaces runs due in the same minute in the same chat.
+	stagger = 5 * time.Second
 	// timerName is what the core logs for each run: never the text.
 	timerName = "schedule"
 	// whenLayout is how a time is shown to the user.
 	whenLayout = "Mon 2 Jan 2006 15:04 MST"
 )
 
-const usage = `/schedule "<message or /command>" <time> [every hour|day|week|month|quarter|year] [group name]`
+const usage = `/schedule "<message or /command>" <time> [every <how often>] [group name]`
 
 // entry is one schedule, as saved.
 type entry struct {
@@ -47,11 +49,15 @@ type entry struct {
 	Group     string `json:"group,omitempty"`      // the group's ID; "" for the DM
 	GroupName string `json:"group_name,omitempty"` // its name when scheduled, for when the user has left it
 	Text      string `json:"text"`
-	Start     string `json:"start"` // ISO 8601: without an offset, in the bot's time zone; RFC 9557 with a [zone]
-	Every     string `json:"every,omitempty"`
+	Start     string `json:"start"`           // ISO 8601: without an offset, in the bot's time zone; RFC 9557 with a [zone]
+	Every     string `json:"every,omitempty"` // an ISO 8601 duration, such as P1D or PT20M (or hour, day, week, month, quarter or year, as saved before durations)
+	On        string `json:"on,omitempty"`    // the weekdays it runs on, such as mon,tue,wed,thu,fri; "": every day
+	Off       bool   `json:"off,omitempty"`   // paused: its runs come and go without posting
 
 	start  stamp
-	cancel func() // its timer's; nil if none is set
+	every  *repeat   // Every and On, read; nil for a one-off
+	due    time.Time // when its timer is set for
+	cancel func()    // its timer's; nil if none is set
 }
 
 // savedFile is the schedules file.
@@ -107,6 +113,8 @@ var verbs = map[string]string{
 	"help": "help",
 	"list": "list", "ls": "list",
 	"del": "del", "delete": "del", "remove": "del", "cancel": "del", "rm": "del",
+	"off": "off", "pause": "off", "stop": "off",
+	"on": "on", "resume": "on", "start": "on",
 }
 
 // load reads the saved schedules and sets their timers. A file that can't
@@ -163,8 +171,15 @@ func (e *entry) malformed(loc *time.Location) string {
 		return "no user"
 	case e.Text == "":
 		return "no text"
-	case e.Every != "" && units[e.Every] == 0:
-		return "bad every"
+	case e.Every == "" && e.On != "":
+		return "on without every"
+	}
+	if e.Every != "" {
+		r, ok := loadRepeat(e.Every, e.On)
+		if !ok {
+			return "bad every or on"
+		}
+		e.every = &r
 	}
 	if e.start, _, ok = parseTime(e.Start, loc); !ok {
 		return "bad start"
@@ -175,18 +190,31 @@ func (e *entry) malformed(loc *time.Location) string {
 // first is e's first run from now: a one-off's own time, past or not, so
 // that a late one is judged when it runs; a repeat's next time to come.
 func (e *entry) first(now time.Time) time.Time {
-	if at := e.start.at(); e.Every == "" || at.After(now) {
+	at := e.start.at()
+	if e.every == nil || at.After(now) && e.every.runsOn(at, e.start.loc) {
 		return at
 	}
-	return next(e.start, e.Every, now)
+	return next(e.start, *e.every, now) // a start to come, but not on one of its weekdays, moves to the next that is
 }
 
 // save writes every schedule, whole. s.mu is held.
 func (s *scheduler) save() error { return s.db.Save(savedFile{Schedules: s.all, Last: s.last}) }
 
-// arm sets e's timer for t. s.mu is held.
+// arm sets e's timer for t, or, if another schedule in the same chat is
+// set for then, the first of t, t+5s, t+10s, … that none is, so a chat's
+// 9:00 reports go out one after another, not at once. s.mu is held.
 func (s *scheduler) arm(e *entry, t time.Time) error {
-	cancel, err := s.h.At(timerName, t, func(ctx context.Context, due time.Time) { s.run(ctx, e, due) })
+	taken := map[int64]bool{} // by instant, whatever zone each is in
+	for _, x := range s.all {
+		if x != e && x.cancel != nil && x.chat() == e.chat() {
+			taken[x.due.UnixNano()] = true
+		}
+	}
+	e.due = t
+	for taken[e.due.UnixNano()] {
+		e.due = e.due.Add(stagger)
+	}
+	cancel, err := s.h.At(timerName, e.due, func(ctx context.Context, due time.Time) { s.run(ctx, e, due) })
 	e.cancel = cancel
 	return err
 }
@@ -228,7 +256,9 @@ func role(g feature.Group) func() (bool, bool) { return func() (bool, bool) { re
 // settle settles e's run that was due at dueAt, and reports whether to
 // deliver it: a one-off is deleted, and dropped if it is an hour late, its
 // owner told by DM; a repeat is set again, worked out from the clock, and
-// skips a run it missed.
+// skips a run it missed. A paused schedule delivers nothing: a repeat is
+// still set again, and a one-off is deleted, its owner not told, as they
+// paused it.
 func (s *scheduler) settle(ctx context.Context, e *entry, dueAt time.Time) (deliver bool) {
 	log := logx.Ctx(ctx)
 	s.mu.Lock()
@@ -239,15 +269,19 @@ func (s *scheduler) settle(ctx context.Context, e *entry, dueAt time.Time) (deli
 	now := s.now()
 	late := now.Sub(dueAt)
 	e.cancel = nil
-	if e.Every != "" {
+	if e.every != nil {
 		after := now
 		if dueAt.After(now) { // the clock went back
 			after = dueAt
 		}
-		if err := s.arm(e, next(e.start, e.Every, after)); err != nil {
+		if err := s.arm(e, next(e.start, *e.every, after)); err != nil {
 			log.Errorf("a repeating schedule can't be set again: %v", err)
 		}
-		if late >= onTime {
+		switch {
+		case e.Off:
+			log.Debugf("a paused schedule skipped a run")
+			return false
+		case late >= onTime:
 			log.Infof("a repeating schedule skipped a run missed by %s", late.Round(time.Second))
 			return false
 		}
@@ -256,6 +290,10 @@ func (s *scheduler) settle(ctx context.Context, e *entry, dueAt time.Time) (deli
 	s.all = slices.DeleteFunc(s.all, func(x *entry) bool { return x == e })
 	if err := s.save(); err != nil {
 		log.Errorf("schedules not saved: %v", err)
+	}
+	if e.Off {
+		log.Debugf("a paused one-off schedule was dropped at its time")
+		return false
 	}
 	if late >= grace {
 		log.Warnf("a one-off schedule was dropped: it was due %s ago", late.Round(time.Minute))
@@ -287,6 +325,8 @@ func (s *scheduler) command(ctx context.Context, m feature.Message, args string)
 		return answer(s.list(ctx, m.Sender))
 	case "del":
 		return answer(s.del(ctx, m.Sender, rest))
+	case "off", "on":
+		return answer(s.pause(ctx, m.Sender, rest, verbs[strings.ToLower(word)] == "off"))
 	}
 	q, _ := utf8.DecodeRuneInString(args)
 	switch {
@@ -318,17 +358,24 @@ func (s *scheduler) example() string { return s.now().In(s.loc).Format(exampleLa
 // examples are the help's schedules to copy, each at the current time:
 // one in New York's time zone, which keeps its clock through daylight
 // saving, and the same time at New York's offset now, which stays fixed;
-// every day, so they show a repeat. Where New York can't be loaded, they
-// are in the bot's zone, and at its offset now.
+// every day, so they show a repeat; then four in the bot's zone that
+// repeat otherwise: every 3 days, every weekday, every 20 minutes on a
+// range of days (tue-sat), and on a list of days (mon,wed,fri). Where New York
+// can't be loaded, the first two are in the bot's zone, and at its offset
+// now.
 func (s *scheduler) examples() []string {
 	loc, zone := s.loc, ""
 	if ny, err := time.LoadLocation("America/New_York"); err == nil {
 		loc, zone = ny, " [New York]"
 	}
-	now := s.now().In(loc)
+	now, here := s.now().In(loc), s.example()
 	return []string{
 		`/schedule "hello" ` + now.Format(exampleLayout) + zone + " every day",
 		`/schedule "hello" ` + now.Format(exampleLayout+"-07:00") + " every day",
+		`/schedule "hello" ` + here + " every 3 days",
+		`/schedule "hello" ` + here + " every weekday",
+		`/schedule "hello" ` + here + " every 20 minutes on tue-sat",
+		`/schedule "hello" ` + here + " every mon,wed,fri",
 	}
 }
 
@@ -338,14 +385,18 @@ func (s *scheduler) help() string {
 	example := s.example()
 	return strings.Join([]string{
 		"Schedule a message, or a /command, to post as if you'd sent it:\n\n" + usage,
-		"Copy and edit one of these, which have the time now, the first in a time zone and the second at a fixed offset:\n" +
+		"Copy and edit one of these, which have the time now: the first in a time zone, the second at a fixed offset, " +
+			"the others repeating every few days, every weekday, every few minutes on a range of days, and on a list of days:\n" +
 			strings.Join(s.examples(), "\n"),
 		"- The time is a date and time in my time zone (" + s.now().In(s.loc).Format("MST") +
 			"), with an offset, like " + example + "+10:00, or in a time zone, like " + example +
 			" [New York] or " + example + "[America/New_York], which follows that zone's daylight saving.",
 		"- Without a group name it's posted here. A message that @mentions me gets my answer.",
+		"- How often: every day, every 3 days, every 2 weeks, every 2 months, every quarter, every year, every 20 minutes, " +
+			"every weekday, every tue-sat or every mon,wed,fri; every 20 minutes on weekdays; or an ISO 8601 duration, like every P3D or every PT20M.",
 		"- A monthly schedule from the 31st runs on the last day of shorter months.",
 		"/schedule list: your schedules, numbered",
+		"/schedule off <number>: pause one, and /schedule on <number> to resume it",
 		"/schedule del <number>: delete one",
 		"/timer and /reminder work the same as /schedule.",
 	}, "\n\n")
@@ -361,8 +412,11 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 		return "A schedule can't make schedules."
 	}
 	now := s.now()
-	e := &entry{User: m.Sender, Text: r.text, Start: r.start, Every: r.every, start: r.at}
-	if e.Every == "" && !e.start.at().After(now) {
+	e := &entry{User: m.Sender, Text: r.text, Start: r.start, start: r.at, every: r.every}
+	if r.every != nil {
+		e.Every, e.On = r.every.ISO(), r.every.Days()
+	}
+	if e.every == nil && !e.start.at().After(now) {
 		return "That time has passed."
 	}
 	where := "here"
@@ -398,8 +452,8 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 		return "Sorry, I couldn't save that schedule: I can't write to my storage. Please let my owner know."
 	}
 	repeat := ""
-	if e.Every != "" {
-		repeat = ", then every " + e.Every
+	if e.every != nil {
+		repeat = ", then " + e.every.String()
 	}
 	return "Scheduled for " + e.when(first) + repeat + ", " + where + "."
 }
@@ -525,8 +579,8 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 	for _, e := range mine {
 		text := txt.Clamp(strings.Join(strings.Fields(e.Text), " "), 80)
 		fmt.Fprintf(&b, "\n%d. \"%s\" %s", e.ID, text, e.when(e.first(now)))
-		if e.Every != "" {
-			b.WriteString(", every " + e.Every)
+		if e.every != nil {
+			b.WriteString(", " + e.every.String())
 		}
 		switch g, ok := current[e.Group]; {
 		case e.Group == "":
@@ -538,8 +592,43 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 		default:
 			b.WriteString(", in " + e.GroupName + " (you've left it, so it won't post)")
 		}
+		if e.Off {
+			b.WriteString(" (paused)")
+		}
 	}
 	return b.String()
+}
+
+// pause pauses (off) or resumes the user's schedule with the number their
+// list shows: a paused one keeps its times, and its runs post nothing; a
+// paused one-off is dropped when its time comes.
+func (s *scheduler) pause(ctx context.Context, user, arg string, off bool) string {
+	verb := map[bool]string{true: "off", false: "on"}[off]
+	n, err := strconv.Atoi(arg)
+	if err != nil {
+		return "Say which one: /schedule " + verb + " <number>, from /schedule list."
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.all, func(e *entry) bool { return e.User == user && e.ID == n })
+	if i < 0 {
+		return fmt.Sprintf("You don't have a schedule %d. /schedule list shows yours.", n)
+	}
+	e := s.all[i]
+	text := txt.Clamp(strings.Join(strings.Fields(e.Text), " "), 80)
+	if e.Off == off {
+		return fmt.Sprintf("Schedule %d is already %s: \"%s\".", n, map[bool]string{true: "paused", false: "on"}[off], text)
+	}
+	e.Off = off
+	if err := s.save(); err != nil {
+		e.Off = !off
+		logx.Ctx(ctx).Errorf("schedules not saved, so none was changed: %v", err)
+		return "Sorry, I couldn't change that schedule: I can't write to my storage. Please let my owner know."
+	}
+	if off {
+		return fmt.Sprintf("Paused schedule %d: \"%s\". /schedule on %d resumes it.", n, text, n)
+	}
+	return fmt.Sprintf("Resumed schedule %d: \"%s\", next %s.", n, text, e.when(e.first(s.now())))
 }
 
 // del deletes the user's schedule with the number their list shows. The

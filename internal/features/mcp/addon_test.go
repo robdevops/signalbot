@@ -222,7 +222,7 @@ func addonServer(mode, addon, more string) string {
 // rest, each calling the tool of its name directly.
 const direct = `,"chat_commands":{"play":{"tool":"play","direct":true,"example":"/play 3m"},"ctx":{"tool":"context","direct":true},` +
 	`"pics":{"tool":"pics","direct":true},"big":{"tool":"big","direct":true},"fail":{"tool":"fail","direct":true},` +
-	`"rpcfail":{"tool":"rpcfail","direct":true},"hang":{"tool":"hang","direct":true},"huge":{"tool":"huge","direct":true},` +
+	`"rpcfail":{"tool":"rpcfail","direct":true},"hang":{"tool":"hang","direct":true,"timeout":"3s"},"huge":{"tool":"huge","direct":true},` +
 	`"env":{"tool":"env","direct":true},"empty":{"tool":"empty","direct":true},"spawn":{"tool":"spawn","direct":true},` +
 	`"app":{"tool":"app","direct":true},"plain":{"tool":"plain","direct":true},"both":{"tool":"both"}}`
 
@@ -488,9 +488,9 @@ func TestDirectNoModel(t *testing.T) {
 // nothing is done with, not sent to the model; a failure is told in a
 // line for people, its text never shown or logged; a call that takes too
 // long is given up; past two at once, the addon is busy.
+// /hang has a timeout of its own, so the slow calls before it (/big encodes
+// a large picture, slowly under -race) keep the usual directTimeout.
 func TestDirectResults(t *testing.T) {
-	defer func(d time.Duration) { directTimeout = d }(directTimeout)
-	directTimeout = 3 * time.Second
 	h, log := startAddon(t, `{"mcpServers":{"game":`+addonServer("addon", `{"dms":true}`, direct)+`}}`)
 	ctx := logx.With(context.Background(), logx.For("discord"))
 	if got := h.Message(ctx, in(inDM, "/pics")); got.Answer != "" || len(got.Pictures) != 2 || got.Done {

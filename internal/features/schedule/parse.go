@@ -21,13 +21,17 @@ const exampleLayout = "2006-01-02 15:04"
 // request is a new schedule as the user wrote it.
 type request struct {
 	text  string
-	at    stamp  // its first time as written; for a repeat, maybe past
-	start string // at, as it is saved
-	every string // "" for a one-off
-	group string // the group's name as typed; "" for the DM
+	at    stamp   // its first time as written; for a repeat, maybe past
+	start string  // at, as it is saved
+	every *repeat // how often it repeats; nil for a one-off
+	group string  // the group's name as typed; "" for the DM
 }
 
-// parse reads `"<text>" <time> [every <unit>] [group name]`, the time one
+// howOften is the answer to an "every" that can't be read.
+const howOften = "Say how often, like every day, every 3 days, every 2 months, every 20 minutes, every weekday or every tue-sat; " +
+	"or as ISO 8601, like every P3D or every PT20M."
+
+// parse reads `"<text>" <time> [every <repeat>] [group name]`, the time one
 // word or a date and a time as two. It returns what is wrong, for the user,
 // if it can't, showing example as a time.
 func parse(args string, loc *time.Location, example string) (request, string) {
@@ -82,11 +86,18 @@ func parse(args string, loc *time.Location, example string) (request, string) {
 			}
 			r.text, r.at, r.start = strings.TrimSpace(body[:j]), at, start
 			if word, rest := cutField(after); strings.EqualFold(word, "every") {
-				unit, group := cutField(rest)
-				if r.every = strings.ToLower(unit); units[r.every] == 0 {
-					return r, "Say how often: every hour, day, week, month, quarter or year."
+				rep, used, why := parseRepeat(strings.Fields(rest))
+				switch {
+				case why != "":
+					return r, why
+				case used == 0:
+					return r, howOften
 				}
-				after = group
+				r.every = &rep
+				for range used {
+					_, rest = cutField(rest)
+				}
+				after = rest
 			}
 			r.group = strings.TrimSpace(after)
 			switch {

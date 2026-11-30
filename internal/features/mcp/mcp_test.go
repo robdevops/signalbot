@@ -762,9 +762,35 @@ func TestPlainDirect(t *testing.T) {
 	}
 }
 
+// With every place taken, a typed call is refused at once; a scheduled one
+// waits for a place, up to its time.
+func TestPlainDirectQueue(t *testing.T) {
+	d := newPlainDirect(nil, "x", "X", nil, nil)
+	for range maxDirect {
+		d.busy <- struct{}{}
+	}
+	if d.take(context.Background(), false) {
+		t.Fatal("typed call took a place none had")
+	}
+	short, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if d.take(short, true) {
+		t.Fatal("scheduled call took a place none had")
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		<-d.busy
+	}()
+	long, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	if !d.take(long, true) {
+		t.Fatal("scheduled call didn't get the place freed")
+	}
+}
+
 // A plain direct command a schedule runs (a message Deliver made) tells the
-// server so in the call's _meta. Nothing to show posts
-// nothing, and a failure, or a usage the schedule's text got wrong, is
+// server so in the call's _meta. Nothing to show posts nothing,
+// and a failure, or a usage the schedule's text got wrong, is
 // told to the schedule's owner by DM, not posted in the chat.
 func TestPlainDirectScheduled(t *testing.T) {
 	f := &fakeMCP{}

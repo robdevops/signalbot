@@ -123,16 +123,16 @@ func equal(t *testing.T, what string, got, want []string) {
 func TestParse(t *testing.T) {
 	for _, c := range []struct{ in, text, start, every, group string }{
 		{`"Hi all" 2030-01-31T09:00`, "Hi all", "2030-01-31T09:00:00", "", ""},
-		{`“Hi all” 2030-01-31T09:00 every DAY`, "Hi all", "2030-01-31T09:00:00", "day", ""},
+		{`“Hi all” 2030-01-31T09:00 every DAY`, "Hi all", "2030-01-31T09:00:00", "P1D", ""},
 		{`”Hi all” 2030-01-31T09:00 family`, "Hi all", "2030-01-31T09:00:00", "", "family"},
-		{`"/forecast Paris"  2030-01-31T09:00Z every week  My  big   group `, "/forecast Paris", "2030-01-31T09:00:00Z", "week", "My  big   group"},
-		{`"she said "hi" then “bye”" 2030-01-31T09:00 every month`, `she said "hi" then “bye”`, "2030-01-31T09:00:00", "month", ""},
+		{`"/forecast Paris"  2030-01-31T09:00Z every week  My  big   group `, "/forecast Paris", "2030-01-31T09:00:00Z", "P1W", "My  big   group"},
+		{`"she said "hi" then “bye”" 2030-01-31T09:00 every month`, `she said "hi" then “bye”`, "2030-01-31T09:00:00", "P1M", ""},
 		{`"a" 2030-01-31T09:00 everyone`, "a", "2030-01-31T09:00:00", "", "everyone"},
 		{`"a" 2030-01-31 09:00`, "a", "2030-01-31T09:00:00", "", ""},
-		{`"a" 2030-01-31 09:00+10:00 every day Work`, "a", "2030-01-31T09:00:00+10:00", "day", "Work"},
+		{`"a" 2030-01-31 09:00+10:00 every day Work`, "a", "2030-01-31T09:00:00+10:00", "P1D", "Work"},
 	} {
 		r, problem := parse(c.in, time.UTC, "2030-01-15 12:00")
-		if problem != "" || r.text != c.text || r.start != c.start || r.every != c.every || r.group != c.group {
+		if problem != "" || r.text != c.text || r.start != c.start || iso(r.every) != c.every || r.group != c.group {
 			t.Errorf("%s: got %+v %q", c.in, r, problem)
 		}
 	}
@@ -146,7 +146,7 @@ func TestParse(t *testing.T) {
 		{`"Hi all" 2030-01-31T09:00-04:00[America/New_York]`, "The offset in 2030-01-31T09:00-04:00[America/New_York] isn't America/New_York's at that time. Leave the offset out, like 2030-01-15 12:00[America/New_York]."},
 		{`"Hi all" 2030-01-31`, "Add a time after the date, like 2030-01-31 12:00."},
 		{`"Hi all" 2030-01-31 every day`, "Add a time after the date"},
-		{`"Hi all" 2030-01-31T09:00 every fortnight`, "Say how often"},
+		{`"Hi all" 2030-01-31T09:00 every fortnightly`, "Say how often"},
 		{`"Hi all" 2030-01-31T09:00 every`, "Say how often"},
 		{`"  " 2030-01-31T09:00`, "The message is empty"},
 		{`"` + strings.Repeat("x", maxText+1) + `" 2030-01-31T09:00`, "too long"},
@@ -169,7 +169,7 @@ func TestAddListDel(t *testing.T) {
 	}
 	equal(t, "timers", w.dues(), []string{"2030-02-01T09:00", "2030-02-28T21:30"})
 	if s := w.saved(); !reflect.DeepEqual(s, []entry{
-		{ID: 1, User: alice, Group: "g-family", GroupName: "🏡 Family 🎉", Text: "Morning all", Start: "2030-02-01T09:00:00", Every: "day"},
+		{ID: 1, User: alice, Group: "g-family", GroupName: "🏡 Family 🎉", Text: "Morning all", Start: "2030-02-01T09:00:00", Every: "P1D"},
 		{ID: 2, User: alice, Text: "/forecast Paris", Start: "2030-03-01T07:30:00+10:00"},
 	}) {
 		t.Fatalf("saved %+v", s)
@@ -220,8 +220,10 @@ func TestAddListDel(t *testing.T) {
 	if _, err := time.LoadLocation("America/New_York"); err != nil {
 		examples = "/schedule \"hello\" 2030-02-03 10:00 every day\n/schedule \"hello\" 2030-02-03 10:00+00:00 every day"
 	}
+	examples += "\n/schedule \"hello\" 2030-02-03 10:00 every 3 days\n/schedule \"hello\" 2030-02-03 10:00 every weekday\n/schedule \"hello\" 2030-02-03 10:00 every 20 minutes on tue-sat" +
+		"\n/schedule \"hello\" 2030-02-03 10:00 every mon,wed,fri"
 	if got := w.dm("/schedule"); !strings.Contains(got, usage) || !strings.Contains(got, "my time zone (UTC)") || w.dm("/schedule help") != got ||
-		!strings.Contains(got, "\n\nCopy and edit one of these, which have the time now, the first in a time zone and the second at a fixed offset:\n"+examples+"\n\n") ||
+		!strings.Contains(got, "\n\nCopy and edit one of these, which have the time now: the first in a time zone, the second at a fixed offset, the others repeating every few days, every weekday, every few minutes on a range of days, and on a list of days:\n"+examples+"\n\n") ||
 		!strings.Contains(got, "like 2030-02-03 10:00+10:00, or in a time zone, like 2030-02-03 10:00 [New York] or 2030-02-03 10:00[America/New_York], which follows that zone's daylight saving.\n\n- Without a group name") || !strings.HasSuffix(got, "/timer and /reminder work the same as /schedule.") {
 		t.Fatalf("help %q", got)
 	}
@@ -235,14 +237,14 @@ func TestAddListDel(t *testing.T) {
 func TestParseZone(t *testing.T) {
 	for _, c := range []struct{ in, start, every, group string }{
 		{`"Close" 2030-01-31T16:30[America/New_York]`, "2030-01-31T16:30:00[America/New_York]", "", ""},
-		{`"Close" 2030-01-31 16:30[New York] every day Work`, "2030-01-31T16:30:00[America/New_York]", "day", "Work"},
-		{`"Close" 2030-01-31 16:30 [new york] every day`, "2030-01-31T16:30:00[America/New_York]", "day", ""},
+		{`"Close" 2030-01-31 16:30[New York] every day Work`, "2030-01-31T16:30:00[America/New_York]", "P1D", "Work"},
+		{`"Close" 2030-01-31 16:30 [new york] every day`, "2030-01-31T16:30:00[America/New_York]", "P1D", ""},
 		{`"Close" 2030-01-31 16:30 [Hong_Kong]`, "2030-01-31T16:30:00[Asia/Hong_Kong]", "", ""},
-		{`"Close" 2030-01-31T16:30-05:00[!America/New_York] every week`, "2030-01-31T16:30:00[America/New_York]", "week", ""},
+		{`"Close" 2030-01-31T16:30-05:00[!America/New_York] every week`, "2030-01-31T16:30:00[America/New_York]", "P1W", ""},
 		{`"Close" 2030-01-31 16:30 [Team]`, "2030-01-31T16:30:00", "", "[Team]"},
 	} {
 		r, problem := parse(c.in, time.UTC, "2030-01-15 12:00")
-		if problem != "" || r.start != c.start || r.every != c.every || r.group != c.group || r.text != "Close" {
+		if problem != "" || r.start != c.start || iso(r.every) != c.every || r.group != c.group || r.text != "Close" {
 			t.Errorf("%s: got %+v %q", c.in, r, problem)
 		}
 	}
@@ -280,15 +282,22 @@ func TestZonedSchedule(t *testing.T) {
 }
 
 // The help's examples to copy are schedules that parse as they are shown:
-// the zoned one in New York, the other at New York's offset then.
+// the zoned one in New York, the other at New York's offset then, every
+// day; then every 3 days, every weekday, every 20 minutes on tue-sat (a
+// range of days), and every mon,wed,fri (a list).
 func TestHelpExamplesParse(t *testing.T) {
 	w := newWorld(t).start()
+	var got []string
 	for _, ex := range (&scheduler{loc: time.UTC, now: func() time.Time { return w.now }}).examples() {
 		args, _ := strings.CutPrefix(ex, "/schedule ")
-		if r, problem := parse(args, time.UTC, "2030-01-15 12:00"); problem != "" || r.every != "day" || r.text != "hello" {
+		r, problem := parse(args, time.UTC, "2030-01-15 12:00")
+		if problem != "" || r.text != "hello" || r.every == nil || r.group != "" {
 			t.Errorf("%s: %+v %q", ex, r, problem)
+			continue
 		}
+		got = append(got, r.every.ISO()+" "+r.every.Days())
 	}
+	equal(t, "repeats", got, []string{"P1D ", "P1D ", "P3D ", "P1D mon,tue,wed,thu,fri", "PT20M tue,wed,thu,fri,sat", "P1D mon,wed,fri"})
 }
 
 // The group is matched exactly first, then without emoji, symbols or extra
@@ -499,6 +508,84 @@ func TestNumbersDontShift(t *testing.T) {
 
 // A repeat runs, and sets its next run from the clock. A run it missed,
 // with the bot asleep, is skipped, and the next is still from the clock.
+// /schedule off pauses a schedule: its times come and go, posting nothing,
+// and the list marks it; /schedule on resumes it.
+func TestPauseAndResume(t *testing.T) {
+	w := newWorld(t).start()
+	w.dm(`/schedule "stand-up" 2030-01-15T13:00 every weekday`)
+	for _, c := range [][2]string{ // in order
+		{"/schedule off", "Say which one: /schedule off <number>, from /schedule list."},
+		{"/schedule off 9", "You don't have a schedule 9."},
+		{"/schedule pause 1", `Paused schedule 1: "stand-up". /schedule on 1 resumes it.`},
+		{"/schedule off 1", `Schedule 1 is already paused: "stand-up".`},
+	} {
+		if got := w.dm(c[0]); !strings.HasPrefix(got, c[1]) {
+			t.Errorf("%s: %q", c[0], got)
+		}
+	}
+	if s := w.saved(); len(s) != 1 || !s[0].Off || s[0].Every != "P1D" || s[0].On != "mon,tue,wed,thu,fri" {
+		t.Fatalf("saved %+v", s)
+	}
+	if got := w.dm("/schedule list"); got != "Your schedules:\n1. \"stand-up\" Tue 15 Jan 2030 13:00 UTC, every weekday, here (paused)" {
+		t.Fatalf("list %q", got)
+	}
+	w.now = date("2030-01-15T13:00")
+	w.fire()
+	if n := len(w.h.Delivered()); n != 0 {
+		t.Fatalf("%d delivered while paused", n)
+	}
+	equal(t, "timers", w.dues(), []string{"2030-01-16T13:00"}) // still set
+	if got := w.dm("/schedule resume 1"); got != `Resumed schedule 1: "stand-up", next Wed 16 Jan 2030 13:00 UTC.` {
+		t.Fatalf("got %q", got)
+	}
+	w.now = date("2030-01-16T13:00")
+	w.fire()
+	if n := len(w.h.Delivered()); n != 1 {
+		t.Fatalf("%d delivered once resumed", n)
+	}
+	w.noTextLogged("stand-up")
+}
+
+// Schedules set for the same minute in the same chat go out a few seconds
+// apart; another chat's, at the same time, isn't delayed.
+func TestStagger(t *testing.T) {
+	w := newWorld(t).start()
+	w.dm(`/schedule "/movers" 2030-01-16T09:00 every day work`)
+	w.dm(`/schedule "/shorts" 2030-01-16T09:00 every day work`)
+	w.dm(`/schedule "/trades" 2030-01-16T09:00 every day`)
+	var got []string
+	for _, tm := range w.h.Timers() {
+		got = append(got, tm.Due.UTC().Format("15:04:05"))
+	}
+	equal(t, "timers", got, []string{"09:00:00", "09:00:05", "09:00:00"})
+
+	// A slot freed is taken by the next: never two in a chat at once.
+	w.dm(`/schedule "/earnings" 2030-01-16T09:00 every day work`)
+	w.dm("/schedule del 2")
+	w.dm(`/schedule "/rating" 2030-01-16T09:00 every day work`)
+	got = nil
+	for _, tm := range w.h.Timers() {
+		got = append(got, tm.Due.UTC().Format("15:04:05"))
+	}
+	equal(t, "timers", got, []string{"09:00:00", "09:00:00", "09:00:10", "09:00:05"})
+}
+
+// A paused one-off is dropped when its time comes, even late, posting
+// nothing and telling no one.
+func TestPausedOneOff(t *testing.T) {
+	w := newWorld(t).start()
+	w.dm(`/schedule "hi" 2030-01-15T13:00`)
+	w.dm("/schedule off 1")
+	w.now = date("2030-01-15T15:00") // two hours late
+	w.fire()
+	if d, p := w.h.Delivered(), w.h.Posts(); len(d) != 0 || len(p) != 0 {
+		t.Fatalf("delivered %+v, posted %+v", d, p)
+	}
+	if s := w.saved(); len(s) != 0 {
+		t.Fatalf("saved %+v", s)
+	}
+}
+
 func TestRepeatRuns(t *testing.T) {
 	w := newWorld(t).start()
 	w.dm(`/schedule "stand-up" 2030-01-15T13:00 every hour`)
