@@ -462,12 +462,13 @@ func TestServeRequests(t *testing.T) {
 	r, w, _ := os.Pipe()
 	defer r.Close()
 	c := &stdioConn{name: "quiz", stdin: w, life: context.Background(), done: make(chan struct{})}
-	started, ended := make(chan json.RawMessage, 1), make(chan error, 1)
+	started, ended, hold := make(chan json.RawMessage, 1), make(chan error, 1), make(chan struct{})
 	c.serveRequests(func(ctx context.Context, params json.RawMessage) (any, *rpcError) {
 		started <- params
 		if strings.Contains(string(params), "wait") {
 			<-ctx.Done()
 			ended <- ctx.Err()
+			<-hold // the model call it started runs on, detached
 			return nil, &rpcError{Code: -32603, Message: "cancelled"}
 		}
 		return map[string]string{"role": "assistant"}, nil
@@ -513,15 +514,15 @@ func TestServeRequests(t *testing.T) {
 		t.Fatalf("second in flight: %s", got)
 	}
 	c.dispatch([]byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"q.2"}}`))
-	c.mu.Lock()
-	free := c.serving == nil // at once: a model call it started runs on, but the addon may ask again
-	c.mu.Unlock()
-	if !free {
-		t.Error("a cancelled request still holds the place")
-	}
 	if err := <-ended; !errors.Is(err, context.Canceled) {
 		t.Fatalf("ended with %v", err)
 	}
+	// Cancelled, but its model call runs on: it keeps the place till that ends.
+	c.dispatch([]byte(`{"jsonrpc":"2.0","id":8,"method":"sampling/createMessage","params":{}}`))
+	if got := next(); got != `{"jsonrpc":"2.0","id":8,"error":{"code":-32000,"message":"busy: one request at a time"}}` {
+		t.Fatalf("while a cancelled request's call runs: %s", got)
+	}
+	close(hold)
 	c.dispatch([]byte(`{"jsonrpc":"2.0","id":"q.3","method":"roots/list"}`))
 	if got := next(); got != `{"jsonrpc":"2.0","id":"q.3","error":{"code":-32601,"message":"method not supported"}}` {
 		t.Fatalf("roots/list: %s (a cancelled request was answered?)", got)

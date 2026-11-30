@@ -1883,8 +1883,12 @@ func TestFeedMenuEdges(t *testing.T) {
 	for _, r := range rows[1:] {
 		n += len(r)
 	}
-	if n != 20 {
-		t.Errorf("%d toggles for 20 kinds", n)
+	if n != 20 || len(rows) > maxRows || slices.ContainsFunc(rows, func(r []feature.Button) bool { return len(r) > maxPerRow }) {
+		t.Errorf("%d toggles for 20 kinds, in %d rows", n, len(rows))
+	}
+	_, rows = fs.menu(&feed{server: "x", command: "alerts", kinds: many[:8], title: "W"}, feature.Chat{User: "a"}, menuAlerts)
+	if len(rows) != 5 || len(rows[1]) != perRow { // few enough: perRow to a row
+		t.Errorf("8 kinds: %+v", rows)
 	}
 
 	none := &feed{server: "y", command: "alerts", title: "W"}
@@ -1914,6 +1918,22 @@ func TestFeedOnIsSaved(t *testing.T) {
 		}
 		if s := fs.state("x"); s.Chats[chat.Key()] == nil || s.Declined[chat.Key()] {
 			t.Errorf("%+v: not on: %+v", chat, s)
+		}
+	}
+}
+
+// Sound, all or a kind's, in a chat with alerts off, typed or by an older
+// menu's button, leaves them off: in a DM, still declined.
+func TestFeedSoundWhileOff(t *testing.T) {
+	f := &feed{server: "x", kinds: []feedKind{{Kind: "rain"}}}
+	for _, chat := range []feature.Chat{{GroupID: "g"}, {User: "a"}} {
+		for _, what := range []string{"soundon", "soundoff", "s:rain"} {
+			fs := &feeds{doc: map[string]*feedState{}, store: nopStore{}}
+			fs.set(f, chat, "off")
+			fs.set(f, chat, what)
+			if s := fs.state("x"); s.Chats[chat.Key()] != nil || chat.GroupID == "" && !s.Declined[chat.Key()] {
+				t.Errorf("%+v, %s: alerts turned on: %+v", chat, what, s)
+			}
 		}
 	}
 }

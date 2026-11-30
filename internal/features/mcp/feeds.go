@@ -484,7 +484,8 @@ func (f *feed) kind(word string) string {
 
 // set does what to chat's subscription: on, off, soundon, soundoff, or
 // "k:" and a kind to turn off, or on again; in a chat with alerts off, a
-// kind turns them on for that kind alone. Under mu.
+// kind turns them on for that kind alone, and sound changes nothing.
+// Under mu.
 func (fs *feeds) set(f *feed, chat feature.Chat, what string) {
 	st := fs.state(f.server)
 	key := chat.Key()
@@ -497,7 +498,7 @@ func (fs *feeds) set(f *feed, chat feature.Chat, what string) {
 		fs.save()
 		return
 	}
-	if strings.HasPrefix(what, "open:") || what == "close" || strings.HasPrefix(what, "s:") && s == nil {
+	if strings.HasPrefix(what, "open:") || what == "close" || s == nil && (strings.HasPrefix(what, "s:") || what == "soundon" || what == "soundoff") {
 		return // a menu opened or closed, or sound for alerts that are off: nothing to keep
 	}
 	delete(st.Declined, key) // asked for some: no longer declined
@@ -538,7 +539,7 @@ func (fs *feeds) set(f *feed, chat feature.Chat, what string) {
 const (
 	menuAlerts = "alerts"
 	menuSound  = "sound"
-	perRow     = 2 // toggles to a row
+	perRow     = 2 // toggles to a row, or more where they'd take more than maxRows-1 rows
 )
 
 var menuLabels = map[string]string{menuAlerts: "🔔 Alerts", menuSound: "🔊 Sound"}
@@ -605,9 +606,10 @@ func (fs *feeds) menu(f *feed, chat feature.Chat, open string) (string, [][]feat
 		return feature.Button{Label: menuLabels[menu] + " ▸", Data: data("open:" + menu)}
 	}
 	sound := s != nil && (len(on) > 0 || len(f.kinds) == 0) // something on to have a sound
-	// toggles are a toggle per kind shown, perRow to a row (at most
-	// maxKinds, so at most 10 rows); with no kinds known, one for them
-	// all.
+	// toggles are a toggle per kind shown, perRow to a row, or as many
+	// more as keep the menu to maxRows rows, which is all Slack shows
+	// (at most maxKinds, so at most maxPerRow to a row); with no kinds
+	// known, one for them all.
 	toggles := func(prefix string, state func(string) bool, show func(string) bool, all feature.Button) [][]feature.Button {
 		if len(f.kinds) == 0 {
 			return [][]feature.Button{{all}}
@@ -618,7 +620,7 @@ func (fs *feeds) menu(f *feed, chat feature.Chat, open string) (string, [][]feat
 				btns = append(btns, toggle(kindLabel(k), state(k.Kind), data(prefix+k.Kind)))
 			}
 		}
-		return slices.Collect(slices.Chunk(btns, perRow))
+		return slices.Collect(slices.Chunk(btns, max(perRow, (len(btns)+maxRows-2)/(maxRows-1))))
 	}
 	every := func(string) bool { return true }
 	switch {

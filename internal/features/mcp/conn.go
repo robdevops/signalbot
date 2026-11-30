@@ -190,9 +190,8 @@ func (c *stdioConn) start(ctx context.Context) error {
 			delete(c.pending, id)
 		}
 		c.stdin = nil
-		if c.serving != nil { // nobody is left to answer
+		if c.serving != nil { // nobody is left to answer; it keeps its place till its work ends
 			c.serving.cancel()
-			c.serving = nil
 		}
 		c.mu.Unlock()
 		close(done)
@@ -353,9 +352,9 @@ func (c *stdioConn) dispatch(line []byte) {
 		c.mu.Lock()
 		if s := c.serving; s != nil && bytes.Equal(bytes.TrimSpace(p.Params.RequestID), s.id) {
 			// The work it started may run on (a model call is finished and
-			// charged), but the addon may send its next request now.
+			// charged), so the request keeps its place until that ends: the
+			// addon's next waits, so it has one in flight at a time.
 			s.cancel()
-			c.serving = nil
 		}
 		c.mu.Unlock()
 	case m.Method == "notifications/resources/updated" && c.updated != nil:
@@ -388,7 +387,8 @@ func (c *stdioConn) serveRequests(fn requestFunc) {
 // request answers the server's request id, whose whole message is line,
 // with c.serve, on a goroutine of its own, so the reader never waits on
 // it, and reports whether it was taken. One is answered at a time: while
-// one is, another gets an error at once. The answer goes to the process
+// one is, even one cancelled or whose process exited, until fn returns,
+// another gets an error at once. The answer goes to the process
 // that asked, and is dropped if it has exited.
 func (c *stdioConn) request(id json.RawMessage, line []byte) bool {
 	var m struct {
