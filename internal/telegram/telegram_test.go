@@ -896,7 +896,7 @@ func TestCommandMenu(t *testing.T) {
 	captureLogs(t)
 	f := newFake(t)
 	c := f.client()
-	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "intro"}, {Name: "schedule", About: "schedules and reminders"}, {Name: "my-cmd"}}})
+	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "intro"}, {Name: "schedule", About: "schedules and reminders"}, {Name: "timer", Hidden: true}, {Name: "my-cmd"}}})
 	if err := c.hello(context.Background()); err != nil {
 		t.Fatal(err)
 	}

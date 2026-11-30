@@ -393,6 +393,7 @@ func (b *Bot) delivered(ctx context.Context, msg feature.Message) {
 		return
 	}
 	msg = r.Message
+	msg.Delivered = true // whatever the network made of it, Deliver made it
 	key := msg.Chat.Key()
 	if msg.Chat.GroupID != "" {
 		b.chats.Learn(key, msg.Name, msg.Sender)

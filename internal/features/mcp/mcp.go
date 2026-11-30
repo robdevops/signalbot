@@ -718,17 +718,18 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 	var aliases []string // the other names taken, as "/name", set before the bot runs
 	run := func(ctx context.Context, m feature.Message, args string) feature.Action {
 		var act feature.Action
-		switch {
-		case c.Help != "" && strings.EqualFold(args, "help"):
-			return feature.Action{Answer: helpText(name, c.Help, aliases)}
-		case c.Allowed != nil:
-			if why := refusal(ctx, h, m, name, c.allowed); why != "" {
-				return feature.Action{Answer: why}
-			}
+		help := c.Help != "" && strings.EqualFold(args, "help")
+		why := ""
+		if c.Allowed != nil && !help { // help is open to anyone, with no lookup
+			why = refusal(ctx, h, m, name, c.allowed)
 		}
 		switch {
+		case help:
+			act = feature.Action{Answer: helpText(name, c.Help, aliases)}
+		case why != "":
+			act = undelivered(h, m, name, why)
 		case c.RequireArg && args == "":
-			return feature.Action{Answer: bare}
+			act = undelivered(h, m, name, bare)
 		case c.Direct && a == nil:
 			act = plain.run(ctx, m, name, c, args)
 		case c.Direct:
@@ -765,6 +766,19 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 // limit, the shortest of the networks'.
 const maxAbout = 100
 
+// undelivered answers m, /name, with why it can't run: in the chat when
+// typed; when a schedule ran it (m.Delivered), nothing there, and why goes
+// to the schedule's owner by DM.
+func undelivered(h feature.Host, m feature.Message, name, why string) feature.Action {
+	if !m.Delivered {
+		return feature.Action{Answer: why}
+	}
+	if m.Sender != "" {
+		h.Post(feature.Post{Chat: feature.Chat{User: m.Sender}, Text: "Your scheduled /" + name + " didn't post: " + why})
+	}
+	return feature.Action{Done: true}
+}
+
 // helpText is /name's answer to "/name help": its help, and its other
 // names, if it has any.
 func helpText(name, help string, aliases []string) string {
@@ -788,7 +802,10 @@ func refusal(ctx context.Context, h feature.Host, m feature.Message, name string
 			return false, false
 		}
 		for _, g := range gs {
-			if m.Chat.GroupID == "" || g.ID == m.Chat.GroupID {
+			// In a DM, any group; else this one, or the group of its topic or
+			// thread (a Telegram forum topic's "group/topic", a Slack thread's
+			// "channel/ts"), as feeds' refusal matches it.
+			if m.Chat.GroupID == "" || g.ID == m.Chat.GroupID || strings.HasPrefix(m.Chat.GroupID, g.ID+"/") {
 				admin, mod = admin || g.Admin, mod || g.Mod
 			}
 		}

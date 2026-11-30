@@ -338,7 +338,7 @@ var menuCommand = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
 
 // publishCommands lists the commands features registered in Telegram's "/"
 // menu, each with what it is about, or its own name for a command with no
-// label; a name Telegram doesn't take is left out, as are any past its 100.
+// label, but for a hidden one, another name of a listed command; a name Telegram doesn't take is left out, as are any past its 100.
 // A failure is only logged: the commands still work when typed.
 func (c *Client) publishCommands(ctx context.Context) {
 	cmds := c.commands.Load()
@@ -347,7 +347,7 @@ func (c *Client) publishCommands(ctx context.Context) {
 	}
 	var menu []map[string]string
 	for _, cmd := range *cmds {
-		if menuCommand.MatchString(cmd.Name) && len(menu) < 100 {
+		if !cmd.Hidden && menuCommand.MatchString(cmd.Name) && len(menu) < 100 {
 			menu = append(menu, map[string]string{"command": cmd.Name, "description": txt.Clamp(cmp.Or(cmd.About, cmd.Name), 256)})
 		}
 	}

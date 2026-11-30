@@ -87,8 +87,12 @@ type Watch struct {
 
 // Command is a command a feature registered: its name, lowercase, without
 // "/", and what it is about, for a network's command menu (Telegram's "/"
-// menu): the label of its ListCommands group, or "" for none.
-type Command struct{ Name, About string }
+// menu): what Describe set, else the label of its ListCommands group, or ""
+// for none. A network recognises every one, hidden or not.
+type Command struct {
+	Name, About string
+	Hidden      bool // another name for a listed command (Describe with ""): recognised, but left out of menus a person picks from
+}
 
 // Member is a group member: a display name and the network's ID for them,
 // "" if they can never be linked.
@@ -121,7 +125,7 @@ type Bot struct {
 	turns      []func(context.Context, feature.Message) feature.Additions
 	groups     []feature.ToolGroup
 	commands   feature.Commands  // the command names taken
-	unlisted   map[string]bool   // commands Describe left out of the menus
+	unlisted   map[string]bool   // commands Describe hid from the menus
 	about      map[string]string // a command's ListCommands label, by name
 	introLines []introLine       // features' lines for the introduction
 	stores     []string          // the names of the saved states features opened
@@ -183,9 +187,7 @@ func (b *Bot) Run() {
 	})
 	var cmds []Command
 	for _, n := range b.commands.Names() {
-		if !b.unlisted[n] {
-			cmds = append(cmds, Command{Name: n, About: b.about[n]})
-		}
+		cmds = append(cmds, Command{Name: n, About: b.about[n], Hidden: b.unlisted[n]})
 	}
 	b.net.Watch(Watch{Events: len(b.events) > 0, Commands: cmds})
 	b.net.Run(b.ctx, b.handle)

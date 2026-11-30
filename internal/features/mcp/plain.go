@@ -39,18 +39,15 @@ func newPlainDirect(h feature.Host, server, title string, c conn, again *reruns)
 
 // run answers m, /name with text, the rest of the message, as call does;
 // where the network has buttons, under its post, to make the call again.
-// A run a schedule made (m.Timestamp 0, the bot's own message) tells the
-// server so, posts nothing when the answer is empty, and, when it fails,
-// posts nothing in the chat and tells the schedule's owner by DM instead.
+// A run a schedule made (m.Delivered) tells the server so, posts nothing
+// when the answer is empty, and, when it fails, posts nothing in the chat
+// and tells the schedule's owner by DM instead.
 func (d *plainDirect) run(ctx context.Context, m feature.Message, name string, c chatCommand, text string) feature.Action {
-	chat, scheduled := m.Chat, m.Timestamp == 0
+	chat, scheduled := m.Chat, m.Delivered
 	act, done := d.call(ctx, name, c, text, scheduled)
 	switch {
-	case scheduled && !done:
-		if m.Sender != "" {
-			d.h.Post(feature.Post{Chat: feature.Chat{User: m.Sender}, Text: "Your scheduled /" + name + " didn't post: " + act.Answer})
-		}
-		return feature.Action{Done: true}
+	case !done:
+		return undelivered(d.h, m, name, act.Answer)
 	case scheduled && act.Answer == "" && len(act.Pictures) == 0:
 		return feature.Action{Done: true}
 	}

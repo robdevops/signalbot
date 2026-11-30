@@ -734,8 +734,8 @@ func TestPlainDirect(t *testing.T) {
 	if !strings.Contains(log.String(), `MCP server fake: chat command /ghost names tool "nope", which the server doesn't have; skipped`) {
 		t.Errorf("log %q", log.String())
 	}
-	dm := func(text string) feature.Message { // typed, so it has a time
-		return feature.Message{Chat: feature.Chat{User: "alice"}, Sender: "alice", Text: text, Addressed: true, Timestamp: 1}
+	dm := func(text string) feature.Message {
+		return feature.Message{Chat: feature.Chat{User: "alice"}, Sender: "alice", Text: text, Addressed: true}
 	}
 	ctx := logx.With(context.Background(), logx.For("slack")) // as the core's: the lines name the network
 	for text, want := range map[string]string{
@@ -762,8 +762,8 @@ func TestPlainDirect(t *testing.T) {
 	}
 }
 
-// A plain direct command a schedule runs (a message the bot made, with no
-// time) tells the server so in the call's _meta. Nothing to show posts
+// A plain direct command a schedule runs (a message Deliver made) tells the
+// server so in the call's _meta. Nothing to show posts
 // nothing, and a failure, or a usage the schedule's text got wrong, is
 // told to the schedule's owner by DM, not posted in the chat.
 func TestPlainDirectScheduled(t *testing.T) {
@@ -778,7 +778,7 @@ func TestPlainDirectScheduled(t *testing.T) {
 	}
 	group := feature.Chat{GroupID: "g1"}
 	scheduled := func(text string) feature.Action {
-		return h.Message(context.Background(), feature.Message{Chat: group, Sender: "alice", Text: text, Addressed: true})
+		return h.Message(context.Background(), feature.Message{Chat: group, Sender: "alice", Text: text, Addressed: true, Delivered: true})
 	}
 	if got := scheduled("/rain 7d"); got.Answer != `echo {"period":"7d"}` {
 		t.Errorf("rain: %+v", got)
@@ -808,12 +808,24 @@ func TestPlainDirectScheduled(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("posts %q", got)
 	}
-	// Typed, the call has no _meta.
-	h.Message(context.Background(), feature.Message{Chat: group, Sender: "alice", Text: "/rain", Addressed: true, Timestamp: 1})
+	// Typed, even with no time, as Slack's slash commands come, the call has
+	// no _meta, and the chat is answered.
+	typed := func(text string) string {
+		return h.Message(context.Background(), feature.Message{Chat: group, Sender: "alice", Text: text, Addressed: true}).Answer
+	}
+	if got := typed("/empty"); got != "Weather had nothing to show." {
+		t.Errorf("typed empty: %q", got)
+	}
+	if got := typed("/broken"); got != "Weather couldn't do that just now." {
+		t.Errorf("typed broken: %q", got)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if last := f.meta[len(f.meta)-1]; last != "" {
 		t.Errorf("typed _meta %q", last)
+	}
+	if n := len(h.Posts()); n != 2 {
+		t.Errorf("%d posts", n)
 	}
 }
 
@@ -872,6 +884,9 @@ func TestCommandAllowed(t *testing.T) {
 		{"alice", group, nil, false, "echo {}"},
 		{"none", dm, []feature.Group{{ID: "g1", Admin: true}}, false, "/watch isn't open to you."},
 		{"", group, []feature.Group{{ID: "g1", Admin: true}}, false, "echo {}"}, // empty: admins and mods, as the setting
+		{"", group, []feature.Group{{ID: "g1"}}, false, "Only this group's admins and mods can use /watch."},
+		{"admins", feature.Chat{GroupID: "g1/7"}, []feature.Group{{ID: "g1", Admin: true}}, false, "echo {}"}, // a topic or thread of g1
+		{"admins", feature.Chat{GroupID: "g10/7"}, []feature.Group{{ID: "g1", Admin: true}}, false, "Only this group's admins can use /watch."},
 	} {
 		h, _, err := register(t, config(c.allowed))
 		if err != nil {
@@ -890,6 +905,34 @@ func TestCommandAllowed(t *testing.T) {
 		if got := run("/watch help"); got != "The watchlist" {
 			t.Errorf("%q: help %q", c.allowed, got)
 		}
+	}
+}
+
+// A schedule's run of a command its owner may no longer run, or of a bare
+// command that needs more, posts nothing in the chat: the owner is told by
+// DM instead.
+func TestCommandScheduledRefusals(t *testing.T) {
+	h, _, err := register(t, `{"mcpServers":{"fake":{"url":"`+serve(t, &fakeMCP{})+`","allowed_tools":["echo"],"chat_commands":{
+		"watch":{"tool":"echo","direct":true,"allowed":"admins"},
+		"say":{"tool":"echo","direct":true,"arg":"what","require_arg":true}}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Shared = []feature.Group{{ID: "g1"}}
+	for _, text := range []string{"/watch", "/say"} {
+		got := h.Message(context.Background(), feature.Message{Chat: feature.Chat{GroupID: "g1"}, Sender: "alice", Text: text, Addressed: true, Delivered: true})
+		if !got.Done || got.Answer != "" {
+			t.Errorf("%s: %+v", text, got)
+		}
+	}
+	want := []string{"Your scheduled /watch didn't post: Only this group's admins can use /watch.",
+		"Your scheduled /say didn't post: Put what you want after it, like /say <your request>."}
+	var got []string
+	for _, p := range h.Posts() {
+		got = append(got, p.Text)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("posts %q", got)
 	}
 }
 

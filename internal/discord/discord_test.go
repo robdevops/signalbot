@@ -393,7 +393,7 @@ func TestUserInstallWarned(t *testing.T) {
 func TestSlashCommandList(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
-	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "hello", About: "Hello"}, {Name: "rain"}, {Name: "Bad Name"}}})
+	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "hello", About: "Hello"}, {Name: "hi", Hidden: true}, {Name: "rain"}, {Name: "Bad Name"}}})
 	c.publishCommands()
 	var got []struct {
 		Name, Description string

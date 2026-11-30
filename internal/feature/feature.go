@@ -58,6 +58,7 @@ type Message struct {
 	Edited    int64         // for an edit of the message sent at Timestamp, which it replaces, when it was edited; 0 for an original
 	Addressed bool          // it mentions the bot, replies to it, starts (in a group) with one of the bot's commands, or is a DM from an allowed sender
 	Bot       bool          // for React: the bot's own message, whose Timestamp an OnSent gave; Sender is unused
+	Delivered bool          // made by Deliver, as a feature such as a schedule acts for Sender, not typed by them; the core sets it
 }
 
 // Quote is the message another one replies to, as the replier's app sent it.
