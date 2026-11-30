@@ -585,7 +585,12 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 		var plain *plainDirect // a server without an addon block; one whose addon features are off has no direct commands
 		if cfg.Addon == nil {
 			plain = newPlainDirect(h, name, cmp.Or(cfg.Name, hs.title, name), c, again)
-			plain.silent = cfg.Silent
+			plain.silent, plain.hidden = cfg.Silent, map[string]bool{}
+			for _, t := range listed {
+				if !t.forModel() {
+					plain.hidden[t.Name] = true // may be a result's onPress
+				}
+			}
 		}
 		has := map[string]bool{}
 		for _, t := range listed {
