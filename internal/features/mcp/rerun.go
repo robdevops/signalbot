@@ -54,8 +54,9 @@ type rerunPost struct {
 	Sent    int64        `json:"sent"` // the message its buttons are under
 	Server  string       `json:"server"`
 	Command string       `json:"command,omitempty"`
-	Value   string       `json:"value,omitempty"`   // its arg's value, if any
-	Picture bool         `json:"picture,omitempty"` // it is a picture, its text the caption
+	Value   string       `json:"value,omitempty"`    // its arg's value, if any
+	Picture bool         `json:"picture,omitempty"`  // it is a picture, its text the caption
+	OnPress string       `json:"on_press,omitempty"` // for buttons its answer declared: the tool a press calls, with the button's data
 
 	Tool      string         `json:"tool,omitempty"`
 	Arguments map[string]any `json:"arguments,omitempty"` // with Arg's value as it is now
@@ -188,14 +189,20 @@ func (r *reruns) keep(p rerunPost, old int64) {
 	}
 }
 
+// forget drops the post sent at sent in chat, whose buttons are gone.
+func (r *reruns) forget(chat feature.Chat, sent int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.posts = slices.DeleteFunc(r.posts, func(x rerunPost) bool { return x.Chat == chat && x.Sent == sent })
+	if err := r.store.Save(r.posts); err != nil {
+		logx.Warnf("MCP: the direct commands' posts can't be saved: %v", err)
+	}
+}
+
 // press makes a post's call again, if p is under one, and edits the post
 // with what comes back. It runs in the chat's slot, so presses in a chat
 // take turns, and their edits go out in order.
 func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok bool) {
-	value, chose := strings.CutPrefix(p.Data, pressValue)
-	if !chose && p.Data != pressRefresh {
-		return "", false
-	}
 	r.mu.Lock()
 	i := slices.IndexFunc(r.posts, func(x rerunPost) bool { return x.Sent == p.Sent && sameChat(x.Chat, p.Chat) })
 	var post rerunPost
@@ -207,6 +214,13 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 		return "", false // an addon's, or forgotten
 	}
 	p.Chat = post.Chat // in a forum, its topic, which a press on an older message doesn't name
+	if post.OnPress != "" {
+		return r.pressed(ctx, p, post)
+	}
+	value, chose := strings.CutPrefix(p.Data, pressValue)
+	if !chose && p.Data != pressRefresh {
+		return "", false
+	}
 	if post.Tool != "" {
 		return r.redraw(ctx, p, post, value, chose)
 	}
@@ -219,11 +233,18 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 	case !slices.Contains(cmd.c.Values, value):
 		return "That choice no longer works.", true
 	}
-	act, done := cmd.d.call(ctx, post.Command, cmd.c, value, false)
+	if why := r.refused(ctx, p, post.Command, cmd.c); why != "" {
+		return why, true
+	}
+	act, onPress, done := cmd.d.call(ctx, post.Command, cmd.c, value, false)
 	if !done {
 		return act.Answer, true // told on the button, leaving the post as it was
 	}
 	cmd.d.nothing(&act)
+	if onPress != "" { // the result declares buttons of its own: they take the place of the values
+		post.Value = value
+		return r.redrawn(p, post, cmd, act, onPress), true
+	}
 	next := post
 	next.Value, next.Picture = value, len(act.Pictures) > 0
 	switch {
@@ -254,6 +275,89 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 			}})
 	}
 	return "", true
+}
+
+// offerPress keeps the buttons act's result declared, whose presses call
+// onPress, if the network shows buttons and act goes out as one message,
+// and remembers the post they go out under; else it leaves them off.
+func (r *reruns) offerPress(act *feature.Action, chat feature.Chat, d *plainDirect, name, onPress string) {
+	if len(act.Markup.Buttons) == 0 || !r.h.Net(chat).Caps.Buttons || !r.oneMessage(*act, chat) {
+		act.Markup.Buttons = nil
+		return
+	}
+	post := rerunPost{Chat: chat, Server: d.server, Command: name, Picture: len(act.Pictures) > 0, OnPress: onPress}
+	act.OnSent = func(sent []int64, dropped bool) {
+		if !dropped && len(sent) == 1 {
+			post.Sent = sent[0]
+			r.keep(post, 0)
+		}
+	}
+}
+
+// pressed calls the tool of post, a plain server's answer with buttons it
+// declared, with the button's data, if the presser may run its command (its
+// allowed), and edits the post with what comes back, as press does a
+// rerun's: the result's own buttons, or none, under it. An empty result
+// changes nothing; a failure is told on the button.
+func (r *reruns) pressed(ctx context.Context, p feature.Press, post rerunPost) (string, bool) {
+	cmd, known := r.cmds[post.Server+"/"+post.Command]
+	if !known {
+		return "That button no longer works.", true
+	}
+	if why := r.refused(ctx, p, post.Command, cmd.c); why != "" {
+		return why, true
+	}
+	act, onPress, done := cmd.d.invoke(ctx, "a press", "a press called "+post.OnPress, cmd.c, "tools/call",
+		map[string]any{"name": post.OnPress, "arguments": map[string]any{"press": p.Data}}, false)
+	switch {
+	case !done:
+		return act.Answer, true // told on the button, leaving the post as it was
+	case act.Answer == "" && len(act.Pictures) == 0:
+		return "", true
+	}
+	return r.redrawn(p, post, cmd, act, onPress), true
+}
+
+// refused is why p's presser may not run name, c, by its allowed; "" if
+// they may, as anyone may a command without one.
+func (r *reruns) refused(ctx context.Context, p feature.Press, name string, c chatCommand) string {
+	if c.Allowed == nil {
+		return ""
+	}
+	return refusal(ctx, r.h, feature.Message{Chat: p.Chat, Sender: p.By.ID}, name, c.allowed)
+}
+
+// redrawn posts act, what a press under post brought, in place of post,
+// under the buttons act declared, whose presses call onPress, or none.
+func (r *reruns) redrawn(p feature.Press, post rerunPost, cmd rerunCmd, act feature.Action, onPress string) string {
+	next := post
+	next.Picture, next.OnPress = len(act.Pictures) > 0, onPress
+	markup := feature.Markup{Buttons: act.Markup.Buttons, Silent: cmd.d.silent}
+	keep := func(old int64) func([]int64, bool) {
+		return func(sent []int64, dropped bool) {
+			switch {
+			case dropped || len(sent) != 1:
+			case next.OnPress != "":
+				next.Sent = sent[0]
+				r.keep(next, old)
+			case old != 0: // edited, its buttons gone with the result's none
+				r.forget(p.Chat, old)
+			}
+		}
+	}
+	switch {
+	case !r.oneMessage(act, p.Chat):
+		// Too much for one message: sent anew, without buttons, and the
+		// post stays as it was, its buttons working.
+		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Markup: feature.Markup{Silent: cmd.d.silent}})
+	case next.Picture != post.Picture:
+		// A message can't turn from text into a picture, or back: a new
+		// post, with its own buttons; the old one keeps its own.
+		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Markup: markup, OnSent: keep(0)})
+	default:
+		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Edit: p.Sent, Markup: markup, OnSent: keep(p.Sent)})
+	}
+	return ""
 }
 
 // redraw makes a feed item's chart again, with value as its arg if chose,

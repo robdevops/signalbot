@@ -151,8 +151,9 @@ type ResultMeta struct {
 
 // Button is a button under a direct command's answer.
 type Button struct {
-	Label string `json:"label"` // what it shows: 1 to 32 characters, with no space around them
-	Data  string `json:"data"`  // what a press passes to OnPress: 1 to 64 bytes
+	Label     string `json:"label"`               // what it shows: 1 to 32 characters, with no space around them
+	Data      string `json:"data"`                // what a press passes to OnPress: 1 to 64 bytes
+	Highlight bool   `json:"highlight,omitempty"` // shown highlighted where the network can, such as the choice shown now
 }
 
 // Press is the arguments of a result's OnPress tool when one of its
