@@ -39,6 +39,9 @@ const (
 	KeyButtons    = Vendor + "buttons"
 	KeyOnPress    = Vendor + "onPress"
 	KeyChat       = Vendor + "chat"
+	// KeyScheduled is in a plain server's direct call's _meta, true, when
+	// a schedule made the call rather than a person typing the command.
+	KeyScheduled = Vendor + "scheduled"
 )
 
 // Capability is the extension's entry in capabilities.experimental under

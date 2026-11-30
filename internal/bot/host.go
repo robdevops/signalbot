@@ -56,7 +56,24 @@ func (b *Bot) ListCommands(label string, names ...string) {
 		b.about = map[string]string{}
 	}
 	for _, n := range names {
-		b.about[n] = label
+		if _, set := b.about[n]; !set { // Describe, before, wins
+			b.about[n] = label
+		}
+	}
+}
+
+// Describe sets what /name is about in the command menus, or, with about
+// "", leaves it out of them.
+func (b *Bot) Describe(name, about string) {
+	if b.about == nil {
+		b.about = map[string]string{}
+	}
+	b.about[name] = about
+	if about == "" {
+		if b.unlisted == nil {
+			b.unlisted = map[string]bool{}
+		}
+		b.unlisted[name] = true
 	}
 }
 
@@ -376,6 +393,7 @@ func (b *Bot) delivered(ctx context.Context, msg feature.Message) {
 		return
 	}
 	msg = r.Message
+	msg.Delivered = true // whatever the network made of it, Deliver made it
 	key := msg.Chat.Key()
 	if msg.Chat.GroupID != "" {
 		b.chats.Learn(key, msg.Name, msg.Sender)

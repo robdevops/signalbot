@@ -96,16 +96,18 @@ func (r *reruns) offer(act *feature.Action, chat feature.Chat, d *plainDirect, n
 	}
 }
 
-// oneMessage reports whether act goes out as one message: text alone, or
-// one picture with its text as the caption, where the network limits one.
-// Markdown can only shorten the text, so a fit counted before it is one.
+// oneMessage reports whether act goes out as one message: text the
+// network doesn't split, or one picture with its text as the caption, where
+// the network limits each. Markdown can only shorten the text, so a fit
+// counted before it is one.
 func (r *reruns) oneMessage(act feature.Action, chat feature.Chat) bool {
-	limit := r.h.Net(chat).Caps.Caption
+	caps := r.h.Net(chat).Caps
+	fits := func(limit int) bool { return limit == 0 || len(utf16.Encode([]rune(act.Answer))) <= limit }
 	switch len(act.Pictures) {
 	case 0:
-		return true
+		return fits(caps.Text)
 	case 1:
-		return limit == 0 || len(utf16.Encode([]rune(act.Answer))) <= limit
+		return fits(caps.Caption)
 	}
 	return false
 }
@@ -217,23 +219,24 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 	case !slices.Contains(cmd.c.Values, value):
 		return "That choice no longer works.", true
 	}
-	act, done := cmd.d.call(ctx, post.Command, cmd.c, value)
+	act, done := cmd.d.call(ctx, post.Command, cmd.c, value, false)
 	if !done {
 		return act.Answer, true // told on the button, leaving the post as it was
 	}
+	cmd.d.nothing(&act)
 	next := post
 	next.Value, next.Picture = value, len(act.Pictures) > 0
 	switch {
 	case !r.oneMessage(act, p.Chat):
 		// Too much for one message: sent anew, without buttons, and the
 		// post stays as it was, its buttons working.
-		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures})
+		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Markup: feature.Markup{Silent: cmd.d.silent}})
 	case next.Picture != post.Picture:
 		// A picture where there was none, or none where there was one: a
 		// message can't become the other, so it is a new post, with its own
 		// buttons, and the old one keeps its own.
 		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures,
-			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value)},
+			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value), Silent: cmd.d.silent},
 			OnSent: func(sent []int64, dropped bool) {
 				if !dropped && len(sent) == 1 {
 					next.Sent = sent[0]
@@ -242,7 +245,7 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 			}})
 	default:
 		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Edit: p.Sent,
-			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value)},
+			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value), Silent: cmd.d.silent},
 			OnSent: func(sent []int64, dropped bool) {
 				if len(sent) == 1 {
 					next.Sent = sent[0]

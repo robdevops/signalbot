@@ -58,6 +58,7 @@ type Message struct {
 	Edited    int64         // for an edit of the message sent at Timestamp, which it replaces, when it was edited; 0 for an original
 	Addressed bool          // it mentions the bot, replies to it, starts (in a group) with one of the bot's commands, or is a DM from an allowed sender
 	Bot       bool          // for React: the bot's own message, whose Timestamp an OnSent gave; Sender is unused
+	Delivered bool          // made by Deliver, as a feature such as a schedule acts for Sender, not typed by them; the core sets it
 }
 
 // Quote is the message another one replies to, as the replier's app sent it.
@@ -213,6 +214,7 @@ type Caps struct {
 	EditLimit  int           // how many times a message may be edited; 0 for no limit
 	EditWindow time.Duration // how long after it is sent a message may be edited; 0 for no limit
 	Caption    int           // the longest text one picture carries in its own message, in UTF-16 units; 0 for no limit
+	Text       int           // the longest text that goes out as one message, in UTF-16 units, before it is split; 0 if a reply is never split
 }
 
 // Info is what the core knows about itself. All but Name and Tools are
@@ -348,6 +350,12 @@ type Host interface {
 	// list of what the bot has, as "**label**: /a, /b", so the model can
 	// point a near-miss to them.
 	ListCommands(label string, names ...string)
+	// Describe sets how /name shows in the networks' command menus
+	// (Telegram's "/" menu, Discord's slash commands, Slack's manifest):
+	// about, in place of the label of a ListCommands group that names it;
+	// with about "", not at all, as for another name of a command already
+	// listed.
+	Describe(name, about string)
 	// OfferTools offers a group of tools to the model, keeping only the
 	// tools the model's API can run; kept is false if it can run none.
 	OfferTools(ToolGroup) (kept bool)

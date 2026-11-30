@@ -93,8 +93,9 @@ type fakeMCP struct {
 	version  string // the bot's, as initialize sent it
 	network  string // the chat network, as initialize offered it
 	inits    int
-	badCalls int    // requests that carried the wrong session id
-	feed     string // the text of resource feed://items
+	badCalls int      // requests that carried the wrong session id
+	feed     string   // the text of resource feed://items
+	meta     []string // each call's _meta, as sent
 }
 
 func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -160,20 +161,24 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result = `{"contents":[{"uri":"status://now","mimeType":"text/plain","text":"All good"},{"uri":"status://now","mimeType":"image/png","blob":"` + tinyPNG() + `"}]}`
 	case "tools/call":
 		var p struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
+			Name      string          `json:"name"`
+			Arguments map[string]any  `json:"arguments"`
+			Meta      json.RawMessage `json:"_meta"`
 		}
 		json.Unmarshal(req.Params, &p)
+		f.meta = append(f.meta, string(p.Meta))
 		args, _ := json.Marshal(p.Arguments)
 		text, _ := json.Marshal("echo " + string(args))
-		switch p.Name {
-		case "fail":
+		switch {
+		case p.Arguments["empty"] == true:
+			result = `{"content":[]}`
+		case p.Name == "fail":
 			result = `{"content":[{"type":"text","text":"it broke"}],"isError":true}`
-		case "worded":
+		case p.Name == "worded":
 			result = `{"content":[{"type":"text","text":"{\"rain\":3}"},{"type":"text","text":"for the model","annotations":{"audience":["assistant"]}},` +
 				`{"type":"image","mimeType":"image/png","data":"` + tinyPNG() + `","annotations":{"audience":["assistant"]}},` +
 				`{"type":"text","text":"3 mm of rain","annotations":{"audience":["user"]}}]}`
-		case "pic":
+		case p.Name == "pic":
 			result = `{"content":[{"type":"image","data":"x"},{"type":"image","mimeType":"image/png","data":"` + tinyPNG() + `"},{"type":"text","text":"caption"}]}`
 		default:
 			result = `{"content":[{"type":"text","text":` + string(text) + `}]}`
@@ -280,8 +285,8 @@ func TestLoad(t *testing.T) {
 	for bad, want := range map[string]string{
 		`{"mcpServers":{"w":{"url":"u","feed":{"command":"a"}}}}`:                                                            `: MCP server "w": feed needs a resource`,
 		`{"mcpServers":{"w":{"url":"u","feed":{"uri":"a"}}}}`:                                                                `: MCP server "w": feed: unknown setting "uri" (settings are resource, command)`,
-		`{"mcpServers":{"w":{"url":"u","allowedTools":["t"]}}}`:                                                              `: MCP server "w": unknown setting "allowedTools" (settings are url, headers, command, args, env, allowed_tools, blocked_tools, instructions, keywords, chat_commands, disabled, addon, name, feed, keyboard)`,
-		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","requireArg":true}}}}}`:                              `: MCP server "w": chat command "x": unknown setting "requireArg" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource)`,
+		`{"mcpServers":{"w":{"url":"u","allowedTools":["t"]}}}`:                                                              `: MCP server "w": unknown setting "allowedTools" (settings are url, headers, command, args, env, allowed_tools, blocked_tools, instructions, keywords, chat_commands, disabled, addon, name, feed, keyboard, silent)`,
+		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","requireArg":true}}}}}`:                              `: MCP server "w": chat command "x": unknown setting "requireArg" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed)`,
 		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","timeout":"30s"}}}}}`:                                `: MCP server "w": chat command "x" has a timeout, which only a direct command takes`,
 		`{"mcpServers":{"w":{"command":"c","addon":{},"chat_commands":{"x":{"tool":"t","direct":true,"timeout":"3m"}}}}}`:    `: MCP server "w": chat command "x": timeout "3m" isn't a time from 1s to 2m, such as 15s or 1m`,
 		`{"mcpServers":{"w":{"command":"c","addon":{},"chat_commands":{"x":{"tool":"t","direct":true,"timeout":"500ms"}}}}}`: `: MCP server "w": chat command "x": timeout "500ms" isn't a time from 1s to 2m, such as 15s or 1m`,
@@ -721,6 +726,7 @@ func TestPlainDirect(t *testing.T) {
 			"status":{"resource":"status://now","direct":true},
 			"photo":{"tool":"pic","direct":true},
 			"broken":{"tool":"fail","direct":true},
+			"empty":{"tool":"echo","direct":true,"args":{"empty":true}},
 			"ghost":{"tool":"nope","direct":true}}}}}`)
 	if err != nil {
 		t.Fatal(err)
@@ -734,6 +740,7 @@ func TestPlainDirect(t *testing.T) {
 	ctx := logx.With(context.Background(), logx.For("slack")) // as the core's: the lines name the network
 	for text, want := range map[string]string{
 		"/rain":             `echo {"readings":["rain"]}`,
+		"/empty":            "Weather had nothing to show.",
 		"/rain 7D":          `echo {"period":"7d","readings":["rain"]}`,
 		"/rain 2w":          "Use /rain alone, or with one of: 1d, 7d.",
 		"/say  hello there": `echo {"what":"hello there"}`,
@@ -755,6 +762,195 @@ func TestPlainDirect(t *testing.T) {
 	}
 }
 
+// A plain direct command a schedule runs (a message Deliver made) tells the
+// server so in the call's _meta. Nothing to show posts
+// nothing, and a failure, or a usage the schedule's text got wrong, is
+// told to the schedule's owner by DM, not posted in the chat.
+func TestPlainDirectScheduled(t *testing.T) {
+	f := &fakeMCP{}
+	h, _, err := register(t, `{"mcpServers":{"fake":{"url":"`+serve(t, f)+`","name":"Weather","allowed_tools":["echo"],
+		"chat_commands":{
+			"rain":{"tool":"echo","direct":true,"arg":"period","values":["1d","7d"]},
+			"broken":{"tool":"fail","direct":true},
+			"empty":{"tool":"echo","direct":true,"args":{"empty":true}}}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := feature.Chat{GroupID: "g1"}
+	scheduled := func(text string) feature.Action {
+		return h.Message(context.Background(), feature.Message{Chat: group, Sender: "alice", Text: text, Addressed: true, Delivered: true})
+	}
+	if got := scheduled("/rain 7d"); got.Answer != `echo {"period":"7d"}` {
+		t.Errorf("rain: %+v", got)
+	}
+	f.mu.Lock()
+	meta := slices.Clone(f.meta)
+	f.mu.Unlock()
+	if len(meta) != 1 || meta[0] != `{"`+ext.KeyScheduled+`":true}` {
+		t.Errorf("_meta %q", meta)
+	}
+	for _, text := range []string{"/empty", "/broken", "/rain 2w"} {
+		if got := scheduled(text); !got.Done || got.Answer != "" || len(got.Pictures) != 0 {
+			t.Errorf("%s: %+v", text, got)
+		}
+	}
+	want := []string{
+		"Your scheduled /broken didn't post: Weather couldn't do that just now.",
+		"Your scheduled /rain didn't post: Use /rain alone, or with one of: 1d, 7d.",
+	}
+	var got []string
+	for _, p := range h.Posts() {
+		if p.Chat != (feature.Chat{User: "alice"}) {
+			t.Errorf("posted in %+v", p.Chat)
+		}
+		got = append(got, p.Text)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("posts %q", got)
+	}
+	// Typed, even with no time, as Slack's slash commands come, the call has
+	// no _meta, and the chat is answered.
+	typed := func(text string) string {
+		return h.Message(context.Background(), feature.Message{Chat: group, Sender: "alice", Text: text, Addressed: true}).Answer
+	}
+	if got := typed("/empty"); got != "Weather had nothing to show." {
+		t.Errorf("typed empty: %q", got)
+	}
+	if got := typed("/broken"); got != "Weather couldn't do that just now." {
+		t.Errorf("typed broken: %q", got)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if last := f.meta[len(f.meta)-1]; last != "" {
+		t.Errorf("typed _meta %q", last)
+	}
+	if n := len(h.Posts()); n != 2 {
+		t.Errorf("%d posts", n)
+	}
+}
+
+// A chat command's help answers "/name help" and is, by its first line, its
+// description in the menus; its aliases run it the same way and are left
+// out of the menus; an alias that can't be taken is skipped with a warning.
+func TestCommandHelpAndAliases(t *testing.T) {
+	h, log, err := register(t, `{"mcpServers":{"fake":{"url":"`+serve(t, &fakeMCP{})+`","allowed_tools":["echo"],"chat_commands":{
+		"say":{"tool":"echo","direct":true,"arg":"what","help":"  Echo what you say\nLike /say hello.","aliases":["/Repeat","parrot","bad name"]}}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := h.Described(); len(d) != 3 || d["say"] != "Echo what you say" || d["repeat"] != "" || d["parrot"] != "" {
+		t.Errorf("described %q", d)
+	}
+	if !strings.Contains(log.String(), "MCP server fake: alias of /say skipped: command /bad name: a name is") {
+		t.Errorf("log %q", log.String())
+	}
+	msg := func(text string) string {
+		return h.Message(context.Background(), feature.Message{Chat: feature.Chat{User: "alice"}, Sender: "alice", Text: text, Addressed: true, Timestamp: 1}).Answer
+	}
+	for text, want := range map[string]string{
+		"/say HELP":    "Echo what you say\nLike /say hello.\n\n/say is also /repeat, /parrot.",
+		"/repeat hi":   `echo {"what":"hi"}`,
+		"/parrot help": "Echo what you say\nLike /say hello.\n\n/say is also /repeat, /parrot.",
+		"/say help me": `echo {"what":"help me"}`,
+	} {
+		if got := msg(text); got != want {
+			t.Errorf("%s: %q, want %q", text, got, want)
+		}
+	}
+}
+
+// A chat command's allowed says who may run it, as SCHEDULE_ALLOWED_USERS
+// does: in a group, by their role there; in a DM, by their role in any
+// group they share with the bot; or listed. Its help is open to anyone.
+func TestCommandAllowed(t *testing.T) {
+	config := func(allowed string) string {
+		return `{"mcpServers":{"fake":{"url":"` + serve(t, &fakeMCP{}) + `","allowed_tools":["echo"],"chat_commands":{
+			"watch":{"tool":"echo","direct":true,"help":"The watchlist","allowed":"` + allowed + `"}}}}}`
+	}
+	group, dm := feature.Chat{GroupID: "g1"}, feature.Chat{User: "alice"}
+	for _, c := range []struct {
+		allowed   string
+		chat      feature.Chat
+		shared    []feature.Group
+		groupsErr bool
+		want      string
+	}{
+		{"admins, mods", group, []feature.Group{{ID: "g1", Mod: true}}, false, "echo {}"},
+		{"admins, mods", group, []feature.Group{{ID: "g1"}, {ID: "g2", Admin: true}}, false, "Only this group's admins and mods can use /watch."},
+		{"admins", group, []feature.Group{{ID: "g1", Mod: true}}, false, "Only this group's admins can use /watch."},
+		{"admins, mods", dm, []feature.Group{{ID: "g1"}, {ID: "g2", Admin: true}}, false, "echo {}"},
+		{"admins, mods", dm, nil, false, "Only admins and mods of a group I'm in can use /watch."},
+		{"admins, mods", group, nil, true, "Sorry, I couldn't check who may use /watch right now."},
+		{"alice", group, nil, false, "echo {}"},
+		{"none", dm, []feature.Group{{ID: "g1", Admin: true}}, false, "/watch isn't open to you."},
+		{"", group, []feature.Group{{ID: "g1", Admin: true}}, false, "echo {}"}, // empty: admins and mods, as the setting
+		{"", group, []feature.Group{{ID: "g1"}}, false, "Only this group's admins and mods can use /watch."},
+		{"admins", feature.Chat{GroupID: "g1/7"}, []feature.Group{{ID: "g1", Admin: true}}, false, "echo {}"}, // a topic or thread of g1
+		{"admins", feature.Chat{GroupID: "g10/7"}, []feature.Group{{ID: "g1", Admin: true}}, false, "Only this group's admins can use /watch."},
+	} {
+		h, _, err := register(t, config(c.allowed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Shared = c.shared
+		if c.groupsErr {
+			h.GroupsErr = errors.New("down")
+		}
+		run := func(text string) string {
+			return h.Message(context.Background(), feature.Message{Chat: c.chat, Sender: "alice", Text: text, Addressed: true, Timestamp: 1}).Answer
+		}
+		if got := run("/watch"); got != c.want {
+			t.Errorf("%q in %+v with %+v: %q, want %q", c.allowed, c.chat, c.shared, got, c.want)
+		}
+		if got := run("/watch help"); got != "The watchlist" {
+			t.Errorf("%q: help %q", c.allowed, got)
+		}
+	}
+}
+
+// A schedule's run of a command its owner may no longer run, or of a bare
+// command that needs more, posts nothing in the chat: the owner is told by
+// DM instead.
+func TestCommandScheduledRefusals(t *testing.T) {
+	h, _, err := register(t, `{"mcpServers":{"fake":{"url":"`+serve(t, &fakeMCP{})+`","allowed_tools":["echo"],"chat_commands":{
+		"watch":{"tool":"echo","direct":true,"allowed":"admins"},
+		"say":{"tool":"echo","direct":true,"arg":"what","require_arg":true}}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Shared = []feature.Group{{ID: "g1"}}
+	for _, text := range []string{"/watch", "/say"} {
+		got := h.Message(context.Background(), feature.Message{Chat: feature.Chat{GroupID: "g1"}, Sender: "alice", Text: text, Addressed: true, Delivered: true})
+		if !got.Done || got.Answer != "" {
+			t.Errorf("%s: %+v", text, got)
+		}
+	}
+	want := []string{"Your scheduled /watch didn't post: Only this group's admins can use /watch.",
+		"Your scheduled /say didn't post: Put what you want after it, like /say <your request>."}
+	var got []string
+	for _, p := range h.Posts() {
+		got = append(got, p.Text)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("posts %q", got)
+	}
+}
+
+// With silent, a server's direct answers notify no one; without, they do.
+func TestPlainDirectSilent(t *testing.T) {
+	url := serve(t, &fakeMCP{})
+	for _, silent := range []bool{true, false} {
+		h, _, err := register(t, fmt.Sprintf(`{"mcpServers":{"fake":{"url":"%s","silent":%t,"chat_commands":{"say":{"tool":"echo","direct":true}}}}}`, url, silent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := h.Message(context.Background(), feature.Message{Chat: feature.Chat{User: "alice"}, Sender: "alice", Text: "/say", Addressed: true, Timestamp: 1})
+		if got.Answer != "echo {}" || got.Markup.Silent != silent {
+			t.Errorf("silent %t: %+v", silent, got)
+		}
+	}
+}
+
 // A server with only direct commands starts with no model, as they need
 // none; one with neither those nor an addon block doesn't.
 func TestPlainDirectNoModel(t *testing.T) {
@@ -771,6 +967,10 @@ func TestPlainDirectNoModel(t *testing.T) {
 	got := h.Message(context.Background(), feature.Message{Chat: feature.Chat{User: "a"}, Sender: "a", Text: "/status", Addressed: true})
 	if got.Answer != "All good" || strings.Contains(log.String(), "plain MCP") {
 		t.Fatalf("got %+v; log %q", got, log.String())
+	}
+	// With no tools for {tools}, the intro names its commands in a line.
+	if lines := h.IntroLines(); !slices.Equal(lines, []string{"**weather MCP**: /status"}) {
+		t.Errorf("intro lines %q", lines)
 	}
 }
 
@@ -1156,7 +1356,7 @@ func TestRerunShapes(t *testing.T) {
 		"say":{"tool":"echo","direct":true,"arg":"what"},
 		"photo":{"tool":"pic","direct":true}}}}}`
 	h, _, err := register(t, config, func(h *featuretest.Host) {
-		h.Bot.Caps.Buttons, h.Bot.Caps.Caption, h.Settings["STATE_DIRECTORY"] = true, 1024, t.TempDir()
+		h.Bot.Caps.Buttons, h.Bot.Caps.Caption, h.Bot.Caps.Text, h.Settings["STATE_DIRECTORY"] = true, 1024, 4096, t.TempDir()
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1182,6 +1382,8 @@ func TestRerunShapes(t *testing.T) {
 		want bool
 	}{
 		{feature.Action{Answer: "hi"}, true},
+		{feature.Action{Answer: strings.Repeat("é", 4096)}, true},
+		{feature.Action{Answer: strings.Repeat("😀", 2049)}, false}, // 4,098 UTF-16 units: split, so its buttons would be dead
 		{feature.Action{Answer: strings.Repeat("é", 1024), Pictures: make([]feature.Picture, 1)}, true},
 		{feature.Action{Answer: strings.Repeat("😀", 513), Pictures: make([]feature.Picture, 1)}, false}, // 1,026 UTF-16 units
 		{feature.Action{Answer: "two", Pictures: make([]feature.Picture, 2)}, false},

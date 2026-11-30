@@ -360,9 +360,10 @@ var commandName = regexp.MustCompile(`^[-_a-z0-9]{1,32}$`)
 
 // publishCommands makes the commands features registered Discord's slash
 // commands, each with what it is about, or its own name for a command with
-// no label, and one optional text option for its arguments; a name Discord
-// doesn't take is left out, as are any past its 100. A failure is only
-// logged: the commands still work when typed after the bot's @mention.
+// no label, and one optional text option for its arguments; a hidden one
+// (another name of a listed command, which still works typed), a name
+// Discord doesn't take, and any past its 100 are left out. A failure is
+// only logged: the commands still work when typed after the bot's @mention.
 func (c *Client) publishCommands() {
 	cmds, app := c.commands.Load(), c.appID()
 	if cmds == nil || app == "" {
@@ -372,7 +373,7 @@ func (c *Client) publishCommands() {
 	defer cancel()
 	list := []map[string]any{}
 	for _, cmd := range *cmds {
-		if commandName.MatchString(cmd.Name) && len(list) < 100 {
+		if !cmd.Hidden && commandName.MatchString(cmd.Name) && len(list) < 100 {
 			list = append(list, map[string]any{"name": cmd.Name, "description": txt.Clamp(cmp.Or(cmd.About, cmd.Name), 99), "type": 1,
 				"options": []map[string]any{{"type": 3, "name": "text", "description": "what to add", "required": false}}})
 		}

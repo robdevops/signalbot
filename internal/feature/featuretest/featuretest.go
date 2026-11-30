@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -47,7 +48,8 @@ type Host struct {
 	charged   []feature.Chat
 	asked     int // Groups calls
 	commands  feature.Commands
-	life      context.Context // what Go passes; ended by Stop
+	about     map[string]string // what Describe set, by command
+	life      context.Context   // what Go passes; ended by Stop
 	end       context.CancelFunc
 	running   sync.WaitGroup
 }
@@ -140,6 +142,24 @@ func (h *Host) ListCommands(label string, names ...string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.groups = append(h.groups, feature.ToolGroup{Names: []string{"**" + label + "**: /" + strings.Join(names, ", /")}})
+}
+
+// Describe records how a command shows in the menus.
+func (h *Host) Describe(name, about string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.about == nil {
+		h.about = map[string]string{}
+	}
+	h.about[name] = about
+}
+
+// Described is what Describe set, by command: "" for one left out of the
+// menus.
+func (h *Host) Described() map[string]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return maps.Clone(h.about)
 }
 
 func (h *Host) IntroLines() []string {

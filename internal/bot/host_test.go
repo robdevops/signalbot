@@ -156,6 +156,31 @@ func TestCommands(t *testing.T) {
 	}
 }
 
+// A command's place in the networks' menus: its ListCommands label, or
+// what Describe set, whichever order they came in; and a command Describe
+// gave no description, another name for one, goes to the network hidden,
+// so it is recognised but kept out of the menus, and it runs.
+func TestDescribe(t *testing.T) {
+	h := start(t, options{features: func(b *Bot) {
+		for _, n := range []string{"price", "compare", "jobs"} {
+			b.Command(n, func(context.Context, feature.Message, string) feature.Action { return feature.Action{Answer: "ok"} })
+		}
+		b.Describe("price", "A stock's price over time")
+		b.ListCommands("finance", "price", "jobs")
+		b.Describe("compare", "")
+	}})
+	h.net.mu.Lock()
+	w := h.net.watch
+	h.net.mu.Unlock()
+	if !slices.Equal(w.Commands, []Command{{Name: "compare", Hidden: true}, {Name: "jobs", About: "finance"}, {Name: "price", About: "A stock's price over time"}}) {
+		t.Fatalf("menu: %+v", w.Commands)
+	}
+	h.receive(dm("/compare"))
+	if s := h.nextSend(); s.text != "ok" {
+		t.Fatalf("sent %+v", s)
+	}
+}
+
 // A group with Keywords is offered when a message matches, and for the
 // TOOL_LINGER_ROUNDS (here 2) replies after one that matched or used its tools. A group with only
 // Names is kept for the prompt's list, but isn't in {tools}.
@@ -375,6 +400,8 @@ func TestNoModel(t *testing.T) {
 			switch {
 			case !m.Addressed:
 				return feature.Action{Context: "kept?"}
+			case m.Text == "/hi" && m.Delivered:
+				return feature.Action{Answer: "hello, delivered"}
 			case m.Text == "/hi":
 				return feature.Action{Answer: "hello"}
 			case m.Text == "/tool":
@@ -397,6 +424,10 @@ func TestNoModel(t *testing.T) {
 	}
 	h.b.Deliver(feature.Message{Chat: feature.Chat{GroupID: groupID}, Sender: aliceID, Name: "Alice", Text: "lunch is ready"})
 	if s := h.nextSend(); s.text != "lunch is ready" {
+		t.Fatalf("sent %+v", s)
+	}
+	h.b.Deliver(feature.Message{Chat: feature.Chat{GroupID: groupID}, Sender: aliceID, Name: "Alice", Text: "/hi"}) // hooks see it was delivered
+	if s := h.nextSend(); s.text != "hello, delivered" {
 		t.Fatalf("sent %+v", s)
 	}
 	h.b.Deliver(feature.Message{Chat: feature.Chat{GroupID: groupID}, Sender: aliceID, Name: "Alice", Text: "@Botty are you there?"})
