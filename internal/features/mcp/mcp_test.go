@@ -286,7 +286,7 @@ func TestLoad(t *testing.T) {
 		`{"mcpServers":{"w":{"url":"u","feed":{"command":"a"}}}}`:                                                            `: MCP server "w": feed needs a resource`,
 		`{"mcpServers":{"w":{"url":"u","feed":{"uri":"a"}}}}`:                                                                `: MCP server "w": feed: unknown setting "uri" (settings are resource, command)`,
 		`{"mcpServers":{"w":{"url":"u","allowedTools":["t"]}}}`:                                                              `: MCP server "w": unknown setting "allowedTools" (settings are url, headers, command, args, env, allowed_tools, blocked_tools, instructions, keywords, chat_commands, disabled, addon, name, feed, keyboard, silent)`,
-		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","requireArg":true}}}}}`:                              `: MCP server "w": chat command "x": unknown setting "requireArg" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource)`,
+		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","requireArg":true}}}}}`:                              `: MCP server "w": chat command "x": unknown setting "requireArg" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed)`,
 		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","timeout":"30s"}}}}}`:                                `: MCP server "w": chat command "x" has a timeout, which only a direct command takes`,
 		`{"mcpServers":{"w":{"command":"c","addon":{},"chat_commands":{"x":{"tool":"t","direct":true,"timeout":"3m"}}}}}`:    `: MCP server "w": chat command "x": timeout "3m" isn't a time from 1s to 2m, such as 15s or 1m`,
 		`{"mcpServers":{"w":{"command":"c","addon":{},"chat_commands":{"x":{"tool":"t","direct":true,"timeout":"500ms"}}}}}`: `: MCP server "w": chat command "x": timeout "500ms" isn't a time from 1s to 2m, such as 15s or 1m`,
@@ -817,6 +817,82 @@ func TestPlainDirectScheduled(t *testing.T) {
 	}
 }
 
+// A chat command's help answers "/name help" and is, by its first line, its
+// description in the menus; its aliases run it the same way and are left
+// out of the menus; an alias that can't be taken is skipped with a warning.
+func TestCommandHelpAndAliases(t *testing.T) {
+	h, log, err := register(t, `{"mcpServers":{"fake":{"url":"`+serve(t, &fakeMCP{})+`","allowed_tools":["echo"],"chat_commands":{
+		"say":{"tool":"echo","direct":true,"arg":"what","help":"  Echo what you say\nLike /say hello.","aliases":["/Repeat","parrot","bad name"]}}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := h.Described(); len(d) != 3 || d["say"] != "Echo what you say" || d["repeat"] != "" || d["parrot"] != "" {
+		t.Errorf("described %q", d)
+	}
+	if !strings.Contains(log.String(), "MCP server fake: alias of /say skipped: command /bad name: a name is") {
+		t.Errorf("log %q", log.String())
+	}
+	msg := func(text string) string {
+		return h.Message(context.Background(), feature.Message{Chat: feature.Chat{User: "alice"}, Sender: "alice", Text: text, Addressed: true, Timestamp: 1}).Answer
+	}
+	for text, want := range map[string]string{
+		"/say HELP":    "Echo what you say\nLike /say hello.\n\n/say is also /repeat, /parrot.",
+		"/repeat hi":   `echo {"what":"hi"}`,
+		"/parrot help": "Echo what you say\nLike /say hello.\n\n/say is also /repeat, /parrot.",
+		"/say help me": `echo {"what":"help me"}`,
+	} {
+		if got := msg(text); got != want {
+			t.Errorf("%s: %q, want %q", text, got, want)
+		}
+	}
+}
+
+// A chat command's allowed says who may run it, as SCHEDULE_ALLOWED_USERS
+// does: in a group, by their role there; in a DM, by their role in any
+// group they share with the bot; or listed. Its help is open to anyone.
+func TestCommandAllowed(t *testing.T) {
+	config := func(allowed string) string {
+		return `{"mcpServers":{"fake":{"url":"` + serve(t, &fakeMCP{}) + `","allowed_tools":["echo"],"chat_commands":{
+			"watch":{"tool":"echo","direct":true,"help":"The watchlist","allowed":"` + allowed + `"}}}}}`
+	}
+	group, dm := feature.Chat{GroupID: "g1"}, feature.Chat{User: "alice"}
+	for _, c := range []struct {
+		allowed   string
+		chat      feature.Chat
+		shared    []feature.Group
+		groupsErr bool
+		want      string
+	}{
+		{"admins, mods", group, []feature.Group{{ID: "g1", Mod: true}}, false, "echo {}"},
+		{"admins, mods", group, []feature.Group{{ID: "g1"}, {ID: "g2", Admin: true}}, false, "Only this group's admins and mods can use /watch."},
+		{"admins", group, []feature.Group{{ID: "g1", Mod: true}}, false, "Only this group's admins can use /watch."},
+		{"admins, mods", dm, []feature.Group{{ID: "g1"}, {ID: "g2", Admin: true}}, false, "echo {}"},
+		{"admins, mods", dm, nil, false, "Only admins and mods of a group I'm in can use /watch."},
+		{"admins, mods", group, nil, true, "Sorry, I couldn't check who may use /watch right now."},
+		{"alice", group, nil, false, "echo {}"},
+		{"none", dm, []feature.Group{{ID: "g1", Admin: true}}, false, "/watch isn't open to you."},
+		{"", group, []feature.Group{{ID: "g1", Admin: true}}, false, "echo {}"}, // empty: admins and mods, as the setting
+	} {
+		h, _, err := register(t, config(c.allowed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Shared = c.shared
+		if c.groupsErr {
+			h.GroupsErr = errors.New("down")
+		}
+		run := func(text string) string {
+			return h.Message(context.Background(), feature.Message{Chat: c.chat, Sender: "alice", Text: text, Addressed: true, Timestamp: 1}).Answer
+		}
+		if got := run("/watch"); got != c.want {
+			t.Errorf("%q in %+v with %+v: %q, want %q", c.allowed, c.chat, c.shared, got, c.want)
+		}
+		if got := run("/watch help"); got != "The watchlist" {
+			t.Errorf("%q: help %q", c.allowed, got)
+		}
+	}
+}
+
 // With silent, a server's direct answers notify no one; without, they do.
 func TestPlainDirectSilent(t *testing.T) {
 	url := serve(t, &fakeMCP{})
@@ -848,6 +924,10 @@ func TestPlainDirectNoModel(t *testing.T) {
 	got := h.Message(context.Background(), feature.Message{Chat: feature.Chat{User: "a"}, Sender: "a", Text: "/status", Addressed: true})
 	if got.Answer != "All good" || strings.Contains(log.String(), "plain MCP") {
 		t.Fatalf("got %+v; log %q", got, log.String())
+	}
+	// With no tools for {tools}, the intro names its commands in a line.
+	if lines := h.IntroLines(); !slices.Equal(lines, []string{"**weather MCP**: /status"}) {
+		t.Errorf("intro lines %q", lines)
 	}
 }
 

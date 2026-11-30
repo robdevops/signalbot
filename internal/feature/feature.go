@@ -349,6 +349,12 @@ type Host interface {
 	// list of what the bot has, as "**label**: /a, /b", so the model can
 	// point a near-miss to them.
 	ListCommands(label string, names ...string)
+	// Describe sets how /name shows in the networks' command menus
+	// (Telegram's "/" menu, Discord's slash commands, Slack's manifest):
+	// about, in place of the label of a ListCommands group that names it;
+	// with about "", not at all, as for another name of a command already
+	// listed.
+	Describe(name, about string)
 	// OfferTools offers a group of tools to the model, keeping only the
 	// tools the model's API can run; kept is false if it can run none.
 	OfferTools(ToolGroup) (kept bool)

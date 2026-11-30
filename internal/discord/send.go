@@ -26,8 +26,8 @@ const (
 	maxChars = 2000 // a message's limit
 	// maxPart is where a reply is split into messages, leaving room for
 	// the Markdown its styles turn back into.
-	maxPart = maxChars - 100
-	maxFiles = 10   // a message's attachments
+	maxPart  = maxChars - 100
+	maxFiles = 10 // a message's attachments
 	// maxReply caps a whole reply, so one request can't fan out into many
 	// messages.
 	maxReply  = 8000

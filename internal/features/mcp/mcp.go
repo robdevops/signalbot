@@ -22,6 +22,7 @@ import (
 
 	ext "github.com/robdevops/signalbot/addon"
 	"github.com/robdevops/signalbot/internal/feature"
+	"github.com/robdevops/signalbot/internal/kit/allow"
 	"github.com/robdevops/signalbot/internal/kit/httpx"
 	"github.com/robdevops/signalbot/internal/kit/img"
 	"github.com/robdevops/signalbot/internal/kit/logx"
@@ -76,8 +77,12 @@ type chatCommand struct {
 	Arg        string         `json:"arg"`      // the argument the text after the command fills
 	Values     []string       `json:"values"`   // the values arg may take; unset: any text
 	Resource   string         `json:"resource"` // a resource a plain server's direct command reads, in place of a tool
+	Help       string         `json:"help"`     // "/name help" answers this, and its first line is the command's menu description
+	Aliases    []string       `json:"aliases"`  // other names for it, which run it the same way but stay out of the menus
+	Allowed    *string        `json:"allowed"`  // who may run it, as SCHEDULE_ALLOWED_USERS says (all, none, admins, mods, IDs); unset: anyone
 
 	timeout time.Duration // Timeout, read; 0 if unset
+	allowed allow.Policy  // Allowed, read
 }
 
 // settings are the keys a server may have, and commandSettings a chat
@@ -87,7 +92,7 @@ var (
 	settings = []string{"url", "headers", "command", "args", "env", "allowed_tools", "blocked_tools",
 		"instructions", "keywords", "chat_commands", "disabled", "addon", "name", "feed", "keyboard", "silent"}
 	feedSettings    = []string{"resource", "command"}
-	commandSettings = []string{"tool", "require_arg", "example", "direct", "timeout", "args", "arg", "values", "resource"}
+	commandSettings = []string{"tool", "require_arg", "example", "direct", "timeout", "args", "arg", "values", "resource", "help", "aliases", "allowed"}
 	ignored         = []string{"type", "transport", "timeout", "alwaysAllow", "autoApprove", "description"}
 )
 
@@ -254,6 +259,10 @@ func load(path string) (map[string]server, error) {
 				return nil, bad("chat command %q: values without the arg they are for", txt.Clamp(n, 40))
 			case cc.Tool == "" && cc.Resource == "":
 				return nil, bad("chat command %q needs a tool", txt.Clamp(n, 40))
+			}
+			if cc.Allowed != nil {
+				cc.allowed = allow.Parse(*cc.Allowed)
+				s.ChatCommands[n] = cc
 			}
 			if _, set := c["timeout"]; set {
 				if !cc.Direct {
@@ -610,6 +619,9 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 				bare = append(bare, strings.TrimPrefix(cmd, "/"))
 			}
 			h.ListCommands(label, bare...)
+			// {tools} lists only groups with tools, so the intro names these
+			// in a line of their own, as it does a group's.
+			h.IntroLine("**" + label + "**: " + strings.Join(own, ", "))
 		}
 		if a != nil {
 			c.(*stdioConn).ready = a.ready
@@ -703,8 +715,17 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 	if !c.Direct {
 		bare += " Or just ask me in plain words."
 	}
-	err := h.Command(name, func(ctx context.Context, m feature.Message, args string) feature.Action {
+	var aliases []string // the other names taken, as "/name", set before the bot runs
+	run := func(ctx context.Context, m feature.Message, args string) feature.Action {
 		var act feature.Action
+		switch {
+		case c.Help != "" && strings.EqualFold(args, "help"):
+			return feature.Action{Answer: helpText(name, c.Help, aliases)}
+		case c.Allowed != nil:
+			if why := refusal(ctx, h, m, name, c.allowed); why != "" {
+				return feature.Action{Answer: why}
+			}
+		}
 		switch {
 		case c.RequireArg && args == "":
 			return feature.Action{Answer: bare}
@@ -717,15 +738,73 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		}
 		act.Markup.Silent = act.Markup.Silent || silent
 		return act
-	})
-	if err != nil {
+	}
+	if err := h.Command(name, run); err != nil {
 		logx.Warnf("MCP server %s: chat command skipped: %v", server, err)
 		return ""
+	}
+	if about, _, _ := strings.Cut(strings.TrimSpace(c.Help), "\n"); about != "" {
+		h.Describe(name, txt.Clamp(strings.TrimSpace(about), maxAbout))
+	}
+	for _, alias := range c.Aliases {
+		alias = strings.ToLower(strings.TrimPrefix(alias, "/"))
+		if err := h.Command(alias, run); err != nil {
+			logx.Warnf("MCP server %s: alias of /%s skipped: %v", server, txt.Clamp(name, 40), err)
+			continue
+		}
+		h.Describe(alias, "") // the menus list the command once, by its own name
+		aliases = append(aliases, "/"+alias)
 	}
 	if c.Direct && plain != nil && plain.again != nil {
 		plain.again.add(plain, name, c)
 	}
 	return "/" + name
+}
+
+// maxAbout caps a command's menu description, in characters: Discord's
+// limit, the shortest of the networks'.
+const maxAbout = 100
+
+// helpText is /name's answer to "/name help": its help, and its other
+// names, if it has any.
+func helpText(name, help string, aliases []string) string {
+	text := strings.TrimSpace(help)
+	if len(aliases) > 0 {
+		text += "\n\n/" + name + " is also " + strings.Join(aliases, ", ") + "."
+	}
+	return text
+}
+
+// refusal is why m's sender may not run /name, as p says, or "" if they
+// may: listed, or, if p lets admins or mods, one of the group's, or, in a
+// DM, of a group they share with the bot.
+func refusal(ctx context.Context, h feature.Host, m feature.Message, name string, p allow.Policy) string {
+	failed := false
+	role := func() (admin, mod bool) {
+		gs, err := h.Groups(ctx, m.Sender)
+		if err != nil {
+			logx.Ctx(ctx).Warnf("listing groups failed: %v", err)
+			failed = true
+			return false, false
+		}
+		for _, g := range gs {
+			if m.Chat.GroupID == "" || g.ID == m.Chat.GroupID {
+				admin, mod = admin || g.Admin, mod || g.Mod
+			}
+		}
+		return admin, mod
+	}
+	switch {
+	case p.Allows(role, m.Sender):
+		return ""
+	case failed:
+		return "Sorry, I couldn't check who may use /" + name + " right now."
+	case p.Who() == "":
+		return "/" + name + " isn't open to you."
+	case m.Chat.GroupID != "":
+		return "Only this group's " + p.Who() + " can use /" + name + "."
+	}
+	return "Only " + p.Who() + " of a group I'm in can use /" + name + "."
 }
 
 // connect starts the server, initializes it, and lists its tools by name,

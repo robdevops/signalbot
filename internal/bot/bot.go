@@ -121,6 +121,7 @@ type Bot struct {
 	turns      []func(context.Context, feature.Message) feature.Additions
 	groups     []feature.ToolGroup
 	commands   feature.Commands  // the command names taken
+	unlisted   map[string]bool   // commands Describe left out of the menus
 	about      map[string]string // a command's ListCommands label, by name
 	introLines []introLine       // features' lines for the introduction
 	stores     []string          // the names of the saved states features opened
@@ -182,7 +183,9 @@ func (b *Bot) Run() {
 	})
 	var cmds []Command
 	for _, n := range b.commands.Names() {
-		cmds = append(cmds, Command{Name: n, About: b.about[n]})
+		if !b.unlisted[n] {
+			cmds = append(cmds, Command{Name: n, About: b.about[n]})
+		}
 	}
 	b.net.Watch(Watch{Events: len(b.events) > 0, Commands: cmds})
 	b.net.Run(b.ctx, b.handle)
