@@ -93,8 +93,9 @@ type fakeMCP struct {
 	version  string // the bot's, as initialize sent it
 	network  string // the chat network, as initialize offered it
 	inits    int
-	badCalls int    // requests that carried the wrong session id
-	feed     string // the text of resource feed://items
+	badCalls int      // requests that carried the wrong session id
+	feed     string   // the text of resource feed://items
+	meta     []string // each call's _meta, as sent
 }
 
 func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -160,20 +161,24 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result = `{"contents":[{"uri":"status://now","mimeType":"text/plain","text":"All good"},{"uri":"status://now","mimeType":"image/png","blob":"` + tinyPNG() + `"}]}`
 	case "tools/call":
 		var p struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
+			Name      string          `json:"name"`
+			Arguments map[string]any  `json:"arguments"`
+			Meta      json.RawMessage `json:"_meta"`
 		}
 		json.Unmarshal(req.Params, &p)
+		f.meta = append(f.meta, string(p.Meta))
 		args, _ := json.Marshal(p.Arguments)
 		text, _ := json.Marshal("echo " + string(args))
-		switch p.Name {
-		case "fail":
+		switch {
+		case p.Arguments["empty"] == true:
+			result = `{"content":[]}`
+		case p.Name == "fail":
 			result = `{"content":[{"type":"text","text":"it broke"}],"isError":true}`
-		case "worded":
+		case p.Name == "worded":
 			result = `{"content":[{"type":"text","text":"{\"rain\":3}"},{"type":"text","text":"for the model","annotations":{"audience":["assistant"]}},` +
 				`{"type":"image","mimeType":"image/png","data":"` + tinyPNG() + `","annotations":{"audience":["assistant"]}},` +
 				`{"type":"text","text":"3 mm of rain","annotations":{"audience":["user"]}}]}`
-		case "pic":
+		case p.Name == "pic":
 			result = `{"content":[{"type":"image","data":"x"},{"type":"image","mimeType":"image/png","data":"` + tinyPNG() + `"},{"type":"text","text":"caption"}]}`
 		default:
 			result = `{"content":[{"type":"text","text":` + string(text) + `}]}`
@@ -721,6 +726,7 @@ func TestPlainDirect(t *testing.T) {
 			"status":{"resource":"status://now","direct":true},
 			"photo":{"tool":"pic","direct":true},
 			"broken":{"tool":"fail","direct":true},
+			"empty":{"tool":"echo","direct":true,"args":{"empty":true}},
 			"ghost":{"tool":"nope","direct":true}}}}}`)
 	if err != nil {
 		t.Fatal(err)
@@ -728,12 +734,13 @@ func TestPlainDirect(t *testing.T) {
 	if !strings.Contains(log.String(), `MCP server fake: chat command /ghost names tool "nope", which the server doesn't have; skipped`) {
 		t.Errorf("log %q", log.String())
 	}
-	dm := func(text string) feature.Message {
-		return feature.Message{Chat: feature.Chat{User: "alice"}, Sender: "alice", Text: text, Addressed: true}
+	dm := func(text string) feature.Message { // typed, so it has a time
+		return feature.Message{Chat: feature.Chat{User: "alice"}, Sender: "alice", Text: text, Addressed: true, Timestamp: 1}
 	}
 	ctx := logx.With(context.Background(), logx.For("slack")) // as the core's: the lines name the network
 	for text, want := range map[string]string{
 		"/rain":             `echo {"readings":["rain"]}`,
+		"/empty":            "Weather had nothing to show.",
 		"/rain 7D":          `echo {"period":"7d","readings":["rain"]}`,
 		"/rain 2w":          "Use /rain alone, or with one of: 1d, 7d.",
 		"/say  hello there": `echo {"what":"hello there"}`,
@@ -752,6 +759,61 @@ func TestPlainDirect(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "<6>Slack: MCP server fake: /status read a resource: ok in ") || strings.Contains(log.String(), "status://now") {
 		t.Errorf("log %q", log.String())
+	}
+}
+
+// A plain direct command a schedule runs (a message the bot made, with no
+// time) tells the server so in the call's _meta. Nothing to show posts
+// nothing, and a failure, or a usage the schedule's text got wrong, is
+// told to the schedule's owner by DM, not posted in the chat.
+func TestPlainDirectScheduled(t *testing.T) {
+	f := &fakeMCP{}
+	h, _, err := register(t, `{"mcpServers":{"fake":{"url":"`+serve(t, f)+`","name":"Weather","allowed_tools":["echo"],
+		"chat_commands":{
+			"rain":{"tool":"echo","direct":true,"arg":"period","values":["1d","7d"]},
+			"broken":{"tool":"fail","direct":true},
+			"empty":{"tool":"echo","direct":true,"args":{"empty":true}}}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := feature.Chat{GroupID: "g1"}
+	scheduled := func(text string) feature.Action {
+		return h.Message(context.Background(), feature.Message{Chat: group, Sender: "alice", Text: text, Addressed: true})
+	}
+	if got := scheduled("/rain 7d"); got.Answer != `echo {"period":"7d"}` {
+		t.Errorf("rain: %+v", got)
+	}
+	f.mu.Lock()
+	meta := slices.Clone(f.meta)
+	f.mu.Unlock()
+	if len(meta) != 1 || meta[0] != `{"`+ext.KeyScheduled+`":true}` {
+		t.Errorf("_meta %q", meta)
+	}
+	for _, text := range []string{"/empty", "/broken", "/rain 2w"} {
+		if got := scheduled(text); !got.Done || got.Answer != "" || len(got.Pictures) != 0 {
+			t.Errorf("%s: %+v", text, got)
+		}
+	}
+	want := []string{
+		"Your scheduled /broken didn't post: Weather couldn't do that just now.",
+		"Your scheduled /rain didn't post: Use /rain alone, or with one of: 1d, 7d.",
+	}
+	var got []string
+	for _, p := range h.Posts() {
+		if p.Chat != (feature.Chat{User: "alice"}) {
+			t.Errorf("posted in %+v", p.Chat)
+		}
+		got = append(got, p.Text)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("posts %q", got)
+	}
+	// Typed, the call has no _meta.
+	h.Message(context.Background(), feature.Message{Chat: group, Sender: "alice", Text: "/rain", Addressed: true, Timestamp: 1})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if last := f.meta[len(f.meta)-1]; last != "" {
+		t.Errorf("typed _meta %q", last)
 	}
 }
 

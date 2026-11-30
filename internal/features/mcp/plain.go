@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	ext "github.com/robdevops/signalbot/addon"
 	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/img"
 	"github.com/robdevops/signalbot/internal/kit/logx"
@@ -28,17 +29,31 @@ type plainDirect struct {
 	conn          conn
 	busy          chan struct{} // a place for each call in flight
 	again         *reruns       // its posts with buttons to make the call again; nil without buttons
+	h             feature.Host  // to tell a schedule's owner its run failed
 }
 
-func newPlainDirect(server, title string, c conn, again *reruns) *plainDirect {
-	return &plainDirect{server: server, title: title, conn: c, busy: make(chan struct{}, maxDirect), again: again}
+func newPlainDirect(h feature.Host, server, title string, c conn, again *reruns) *plainDirect {
+	return &plainDirect{h: h, server: server, title: title, conn: c, busy: make(chan struct{}, maxDirect), again: again}
 }
 
-// run answers /name in chat with text, the rest of the message, as call
-// does; where the network has buttons, under its post, to make the call
-// again.
-func (d *plainDirect) run(ctx context.Context, chat feature.Chat, name string, c chatCommand, text string) feature.Action {
-	act, done := d.call(ctx, name, c, text)
+// run answers m, /name with text, the rest of the message, as call does;
+// where the network has buttons, under its post, to make the call again.
+// A run a schedule made (m.Timestamp 0, the bot's own message) tells the
+// server so, posts nothing when the answer is empty, and, when it fails,
+// posts nothing in the chat and tells the schedule's owner by DM instead.
+func (d *plainDirect) run(ctx context.Context, m feature.Message, name string, c chatCommand, text string) feature.Action {
+	chat, scheduled := m.Chat, m.Timestamp == 0
+	act, done := d.call(ctx, name, c, text, scheduled)
+	switch {
+	case scheduled && !done:
+		if m.Sender != "" {
+			d.h.Post(feature.Post{Chat: feature.Chat{User: m.Sender}, Text: "Your scheduled /" + name + " didn't post: " + act.Answer})
+		}
+		return feature.Action{Done: true}
+	case scheduled && act.Answer == "" && len(act.Pictures) == 0:
+		return feature.Action{Done: true}
+	}
+	d.nothing(&act)
 	if done && d.again != nil {
 		value := "" // the arg's default, for a bare command: refresh makes it bare again
 		if args, _ := c.arguments(text); c.Arg != "" && strings.TrimSpace(text) != "" {
@@ -49,10 +64,18 @@ func (d *plainDirect) run(ctx context.Context, chat feature.Chat, name string, c
 	return act
 }
 
+// nothing says, in an empty answer, that the server had nothing to show.
+func (d *plainDirect) nothing(act *feature.Action) {
+	if act.Answer == "" && len(act.Pictures) == 0 {
+		act.Answer = d.title + " had nothing to show."
+	}
+}
+
 // call answers /name with text: c's tool called with c's args, the text
-// as its arg if it has one, or c's resource read. done is false if it
-// wasn't made, or failed, and the answer says so.
-func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text string) (act feature.Action, done bool) {
+// as its arg if it has one, or c's resource read, its _meta saying so when
+// a schedule made it. done is false if it wasn't made, or failed, and the
+// answer says so; an empty answer is the server's, which had nothing.
+func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text string, scheduled bool) (act feature.Action, done bool) {
 	args, usage := c.arguments(text)
 	if usage != "" {
 		return feature.Action{Answer: strings.ReplaceAll(usage, "{name}", name)}, false
@@ -71,6 +94,9 @@ func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text
 	if c.Resource != "" {
 		method, params, what = "resources/read", map[string]any{"uri": c.Resource}, "a resource"
 	}
+	if scheduled {
+		params["_meta"] = map[string]any{ext.KeyScheduled: true}
+	}
 	res, err := d.conn.call(ctx, method, params)
 	var r directResult
 	outcome := "ok"
@@ -86,11 +112,7 @@ func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text
 	if outcome != "ok" {
 		return feature.Action{Answer: d.title + " couldn't do that just now."}, false
 	}
-	act = r.action(logx.Ctx(ctx), d.server)
-	if act.Answer == "" && len(act.Pictures) == 0 {
-		act.Answer = d.title + " had nothing to show."
-	}
-	return act, true
+	return r.action(logx.Ctx(ctx), d.server), true
 }
 
 // arguments are the tool's arguments for text: c's args, with text as

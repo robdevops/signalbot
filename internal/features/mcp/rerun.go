@@ -217,10 +217,11 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 	case !slices.Contains(cmd.c.Values, value):
 		return "That choice no longer works.", true
 	}
-	act, done := cmd.d.call(ctx, post.Command, cmd.c, value)
+	act, done := cmd.d.call(ctx, post.Command, cmd.c, value, false)
 	if !done {
 		return act.Answer, true // told on the button, leaving the post as it was
 	}
+	cmd.d.nothing(&act)
 	next := post
 	next.Value, next.Picture = value, len(act.Pictures) > 0
 	switch {

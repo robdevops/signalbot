@@ -574,7 +574,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 		var own []string       // its chat commands, as "/name"
 		var plain *plainDirect // a server without an addon block; one whose addon features are off has no direct commands
 		if cfg.Addon == nil {
-			plain = newPlainDirect(name, cmp.Or(cfg.Name, hs.title, name), c, again)
+			plain = newPlainDirect(h, name, cmp.Or(cfg.Name, hs.title, name), c, again)
 		}
 		has := map[string]bool{}
 		for _, t := range listed {
@@ -705,7 +705,7 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		case c.RequireArg && args == "":
 			return feature.Action{Answer: bare}
 		case c.Direct && a == nil:
-			return plain.run(ctx, m.Chat, name, c, args)
+			return plain.run(ctx, m, name, c, args)
 		case c.Direct:
 			return a.direct(ctx, m, name, c, args)
 		}
