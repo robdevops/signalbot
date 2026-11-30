@@ -1085,6 +1085,39 @@ func TestSlashCommand(t *testing.T) {
 	f.waitCalls("DELETE /webhooks/app1/tok1250000000000000005/messages/@original", 1)
 }
 
+// A slash command or press run outside the bot's own DM with the user and
+// the servers it is in, as User Install lets one be, is acknowledged and
+// dropped: it isn't the user's DM with the bot, whose channel stays theirs.
+func TestInteractionElsewhereDropped(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	c.joinedFrom([]string{guild})
+	const other = "500000000000000099"
+	for i, where := range []string{`"channel_id":"` + other + `","context":2`, `"guild_id":"900000000000000099","channel_id":"` + other + `","context":0`} {
+		iid := fmt.Sprint(1250000000000000100 + i)
+		rs := c.events("INTERACTION_CREATE", json.RawMessage(`{"id":"`+iid+`","application_id":"app1","type":2,"token":"tok`+iid+`",`+where+
+			`,"user":{"id":"`+alice+`","username":"alice","global_name":"Alice"},"data":{"name":"hello","type":1}}`))
+		if len(rs) != 0 {
+			t.Fatalf("%s: handed on %+v", where, rs)
+		}
+		f.waitCalls("POST /interactions/"+iid+"/tok"+iid+"/callback", 1)
+		f.waitCalls("DELETE /webhooks/app1/tok"+iid+"/messages/@original", 1)
+	}
+	c.mu.Lock()
+	_, mapped := c.dmUsers[other]
+	c.mu.Unlock()
+	if mapped {
+		t.Fatal("another DM taken for the user's DM with the bot")
+	}
+	// In the bot's own DM, or a server it is in, it is handed on.
+	for _, where := range []string{inDM + `,"context":1`, inGuild + `,"context":0`} {
+		if rs := c.events("INTERACTION_CREATE", json.RawMessage(`{"id":"1250000000000000110","application_id":"app1","type":2,"token":"tok",`+where+
+			`,"user":{"id":"`+alice+`","username":"alice","global_name":"Alice"},"data":{"name":"hello","type":1}}`)); len(rs) != 1 {
+			t.Fatalf("%s: %+v", where, rs)
+		}
+	}
+}
+
 // Each slash command pending in a chat keeps its own interaction: only the
 // answer to it fills its "thinking…", and any other send in the chat, such
 // as a timer's post or the answer to someone else's message, is posted as

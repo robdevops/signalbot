@@ -20,7 +20,7 @@ import (
 const ManifestFile = "slack-manifest.json"
 
 // manifest is a Slack app manifest: the app's name, its bot user, its
-// slash commands, the scopes and events the bot needs, Socket Mode and
+// App Home's Messages tab (open for DMs), its slash commands, the scopes and events the bot needs, Socket Mode and
 // buttons. Slack's slash commands live only here, which a bot token can't
 // change, so the bot writes it for its owner to paste into the app's
 // settings.
@@ -33,6 +33,13 @@ type manifest struct {
 			DisplayName  string `json:"display_name"`
 			AlwaysOnline bool   `json:"always_online"`
 		} `json:"bot_user"`
+		// AppHome lets people DM the bot: Slack's default Messages tab is
+		// read-only.
+		AppHome struct {
+			HomeTabEnabled             bool `json:"home_tab_enabled"`
+			MessagesTabEnabled         bool `json:"messages_tab_enabled"`
+			MessagesTabReadOnlyEnabled bool `json:"messages_tab_read_only_enabled"`
+		} `json:"app_home"`
 		SlashCommands []slashCommand `json:"slash_commands,omitempty"`
 	} `json:"features"`
 	OAuthConfig struct {
@@ -70,6 +77,7 @@ func Manifest(name string, cmds []bot.Command) []byte {
 	m.DisplayInformation.Name = txt.Clamp(name, 35)
 	m.Features.BotUser.DisplayName = txt.Clamp(name, 80)
 	m.Features.BotUser.AlwaysOnline = true
+	m.Features.AppHome.MessagesTabEnabled = true
 	for _, c := range cmds {
 		if slashName.MatchString(c.Name) && len(m.Features.SlashCommands) < 50 {
 			m.Features.SlashCommands = append(m.Features.SlashCommands, slashCommand{Command: "/" + c.Name, Description: txt.Clamp(cmp.Or(c.About, c.Name), 2000)})
