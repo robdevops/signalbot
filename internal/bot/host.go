@@ -189,6 +189,28 @@ func (b *Bot) Groups(ctx context.Context, user string) ([]feature.Group, error) 
 	return b.net.Groups(ctx, user)
 }
 
+// Group asks the group's network for it directly if the network can
+// (Grouper), else finds it in what Groups lists.
+func (b *Bot) Group(ctx context.Context, user, id string) (feature.Group, bool, error) {
+	n := b.on(feature.Chat{GroupID: id})
+	if g, ok := n.(Grouper); ok {
+		return g.Group(ctx, user, id)
+	}
+	gs, err := n.Groups(ctx, user)
+	if i := slices.IndexFunc(gs, func(g feature.Group) bool { return g.ID == id }); i >= 0 {
+		return gs[i], true, nil
+	}
+	return feature.Group{}, false, err
+}
+
+// IDs are user and what else user's network knows them by (Aliaser).
+func (b *Bot) IDs(user string) []string {
+	if a, ok := b.on(feature.Chat{User: user}).(Aliaser); ok {
+		return a.IDs(user)
+	}
+	return []string{user}
+}
+
 // Deliver acts on msg, in its chat's mailbox, as if its sender had just
 // posted it.
 func (b *Bot) Deliver(msg feature.Message) {

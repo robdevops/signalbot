@@ -25,7 +25,9 @@ type Host struct {
 	API       func(ctx context.Context, path string, body map[string]any) (json.RawMessage, error) // what CallAPI returns; nil fails
 	Use       feature.Usage                                                                        // what Usage returns
 	Shared    []feature.Group                                                                      // what Groups returns
-	GroupsErr error                                                                                // if set, Groups fails with it
+	GroupsErr error                                                                                // if set, Groups and Group fail with it
+	Find      func(user, id string) (feature.Group, bool, error)                                   // what Group returns; nil: id's entry in Shared
+	Aliases   map[string][]string                                                                  // the IDs IDs adds after a user's own, such as a Signal number
 	TimerErr  error                                                                                // if set, At fails with it, as the core does at its cap
 	Redactor  func(string) string                                                                  // what Redact does; nil leaves text as it is
 	StoreErr  error                                                                                // if set, Store fails with it, as the core does with no usable state directory
@@ -321,7 +323,26 @@ func (h *Host) Groups(context.Context, string) ([]feature.Group, error) {
 	return h.Shared, nil
 }
 
-// GroupsAsked is how many times Groups has been called.
+// Group is what Find returns, else id's entry in Shared, or fails with
+// GroupsErr, and counts the call with Groups'.
+func (h *Host) Group(ctx context.Context, user, id string) (feature.Group, bool, error) {
+	if h.Find != nil {
+		h.mu.Lock()
+		h.asked++
+		h.mu.Unlock()
+		return h.Find(user, id)
+	}
+	gs, err := h.Groups(ctx, user)
+	if i := slices.IndexFunc(gs, func(g feature.Group) bool { return g.ID == id }); i >= 0 {
+		return gs[i], true, nil
+	}
+	return feature.Group{}, false, err
+}
+
+// IDs is user, then Aliases[user].
+func (h *Host) IDs(user string) []string { return append([]string{user}, h.Aliases[user]...) }
+
+// GroupsAsked is how many times Groups or Group has been called.
 func (h *Host) GroupsAsked() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()

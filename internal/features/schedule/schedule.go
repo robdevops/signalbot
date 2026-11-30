@@ -32,6 +32,10 @@ const (
 	// onTime is how late a repeating run may be and still count as on time;
 	// later than that it was missed, and is skipped.
 	onTime = time.Minute
+	// recheck is how long a one-off in a group waits to run again when
+	// whether its user may still post there couldn't be checked, while it
+	// is within grace of its time.
+	recheck = time.Minute
 	// stagger spaces runs due in the same minute in the same chat.
 	stagger = 5 * time.Second
 	// timerName is what the core logs for each run: never the text.
@@ -220,43 +224,108 @@ func (s *scheduler) arm(e *entry, t time.Time) error {
 }
 
 // run is e's timer, due at dueAt: it delivers e's text if settle says to,
-// and, in a group, if its user may still schedule posts there.
+// and, in a group, if its user may still schedule posts there. A one-off
+// is deleted only once that is decided: one whose user may no longer post
+// there is dropped, its owner told by DM; one where that couldn't be
+// checked runs again a minute later, while within grace of its time, and
+// is then dropped the same way. A repeat skips the run either way.
 func (s *scheduler) run(ctx context.Context, e *entry, dueAt time.Time) {
 	// A timer is no chat's, so its lines name the network of e's chat.
 	ctx = logx.With(ctx, logx.For(s.h.Net(e.chat()).Name))
+	log := logx.Ctx(ctx)
 	if !s.settle(ctx, e, dueAt) {
 		return
 	}
-	if e.Group != "" && !s.mayPost(ctx, e.User, e.Group) {
-		logx.Ctx(ctx).Infof("a scheduled post dropped: its user may no longer schedule posts in the group (SCHEDULE_ALLOWED_USERS)")
-		return
+	if e.Group != "" {
+		ok, err := s.mayPost(ctx, e.User, e.Group)
+		switch {
+		case ok:
+		case err != nil && e.every != nil:
+			log.Warnf("a scheduled post skipped: whether its user may still schedule posts in the group couldn't be checked: %v", err)
+			return
+		case err != nil && s.recheck(e):
+			log.Warnf("a one-off schedule waits %s: whether its user may still schedule posts in the group couldn't be checked: %v", recheck, err)
+			return
+		case err != nil:
+			log.Warnf("a one-off schedule was dropped: whether its user may still schedule posts in the group couldn't be checked: %v", err)
+			s.drop(ctx, e, "I couldn't check that you may still schedule posts there")
+			return
+		default:
+			log.Infof("a scheduled post dropped: its user may no longer schedule posts in the group (SCHEDULE_ALLOWED_USERS)")
+			if e.every == nil {
+				s.drop(ctx, e, "you may no longer schedule posts there")
+			}
+			return
+		}
+	}
+	if e.every == nil {
+		s.mu.Lock()
+		there := s.remove(ctx, e)
+		s.mu.Unlock()
+		if !there {
+			return // deleted while its group was asked about
+		}
 	}
 	s.h.Deliver(feature.Message{Chat: e.chat(), Sender: e.User, Text: e.Text})
 }
 
+// recheck sets one-off e to run again in a minute, if it is still saved
+// and that is within grace of its time, and reports whether it did.
+func (s *scheduler) recheck(e *entry) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at := s.now().Add(recheck)
+	if !slices.Contains(s.all, e) || at.Sub(e.start.at()) >= grace {
+		return false
+	}
+	return s.arm(e, at) == nil
+}
+
+// drop deletes one-off e, which didn't post in its group, if it is still
+// saved, and tells its owner why by DM.
+func (s *scheduler) drop(ctx context.Context, e *entry, why string) {
+	s.mu.Lock()
+	there := s.remove(ctx, e)
+	s.mu.Unlock()
+	if there {
+		s.h.Post(feature.Post{Chat: feature.Chat{User: e.User}, Text: "Your reminder \"" + txt.Clamp(strings.Join(strings.Fields(e.Text), " "), 80) +
+			"\" for " + e.when(e.start.at()) + " didn't post in " + e.GroupName + ": " + why + "."})
+	}
+}
+
+// remove deletes e, saving the rest, and reports whether it was there.
+// s.mu is held.
+func (s *scheduler) remove(ctx context.Context, e *entry) bool {
+	if !slices.Contains(s.all, e) {
+		return false
+	}
+	s.all = slices.DeleteFunc(s.all, func(x *entry) bool { return x == e })
+	if err := s.save(); err != nil {
+		logx.Ctx(ctx).Errorf("schedules not saved: %v", err)
+	}
+	return true
+}
+
 // mayPost reports whether user may schedule posts in group: by
-// SCHEDULE_ALLOWED_USERS, as listed or as one of its admins or mods.
-func (s *scheduler) mayPost(ctx context.Context, user, group string) bool {
-	return s.posts.Allows(func() (bool, bool) {
-		gs, err := s.h.Groups(ctx, user)
-		if err != nil {
-			logx.Ctx(ctx).Warnf("listing groups failed: %v", err)
-			return false, false
-		}
-		if i := slices.IndexFunc(gs, func(g feature.Group) bool { return g.ID == group }); i >= 0 {
-			return gs[i].Admin, gs[i].Mod
-		}
-		return false, false
-	}, user)
+// SCHEDULE_ALLOWED_USERS, as listed by any ID they go by, or as one of
+// its admins or mods, the group asked of its network directly. err is a
+// lookup that failed, which leaves it false but decides nothing.
+func (s *scheduler) mayPost(ctx context.Context, user, group string) (ok bool, err error) {
+	ok = s.posts.Allows(func() (bool, bool) {
+		var g feature.Group
+		g, _, err = s.h.Group(ctx, user, group)
+		return g.Admin, g.Mod
+	}, s.h.IDs(user)...)
+	return ok, err
 }
 
 // role is g's Admin and Mod, for Allows.
 func role(g feature.Group) func() (bool, bool) { return func() (bool, bool) { return g.Admin, g.Mod } }
 
 // settle settles e's run that was due at dueAt, and reports whether to
-// deliver it: a one-off is deleted, and dropped if it is an hour late, its
-// owner told by DM; a repeat is set again, worked out from the clock, and
-// skips a run it missed. A paused schedule delivers nothing: a repeat is
+// deliver it: a one-off is dropped if it is an hour late, its owner told
+// by DM, and is otherwise left for run to delete; a repeat is set again,
+// worked out from the clock, and skips a run it missed. A paused schedule delivers nothing: a repeat is
 // still set again, and a one-off is deleted, its owner not told, as they
 // paused it.
 func (s *scheduler) settle(ctx context.Context, e *entry, dueAt time.Time) (deliver bool) {
@@ -287,9 +356,8 @@ func (s *scheduler) settle(ctx context.Context, e *entry, dueAt time.Time) (deli
 		}
 		return true
 	}
-	s.all = slices.DeleteFunc(s.all, func(x *entry) bool { return x == e })
-	if err := s.save(); err != nil {
-		log.Errorf("schedules not saved: %v", err)
+	if e.Off || late >= grace {
+		s.remove(ctx, e)
 	}
 	if e.Off {
 		log.Debugf("a paused one-off schedule was dropped at its time")
@@ -425,7 +493,7 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 		if problem != "" {
 			return problem
 		}
-		if !s.posts.Allows(role(g), m.Sender) {
+		if !s.posts.Allows(role(g), s.h.IDs(m.Sender)...) {
 			if who := s.posts.Who(); who != "" {
 				return "Only " + g.Name + "'s " + who + " can schedule posts there."
 			}
@@ -573,6 +641,22 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 			}
 		}
 	}
+	asked, unsure := map[string]bool{}, map[string]bool{} // unsure: groups that couldn't be asked about
+	for _, e := range mine {
+		// Groups may list only some (on Telegram, those seen since the bot
+		// started), so one it leaves out is asked about directly.
+		if _, ok := current[e.Group]; e.Group == "" || ok || current == nil || asked[e.Group] {
+			continue
+		}
+		asked[e.Group] = true
+		switch g, in, err := s.h.Group(ctx, user, e.Group); {
+		case err != nil:
+			logx.Ctx(ctx).Warnf("looking up a group failed: %v", err)
+			unsure[e.Group] = true
+		case in:
+			current[e.Group] = g
+		}
+	}
 	now := s.now()
 	var b strings.Builder
 	b.WriteString("Your schedules:")
@@ -585,9 +669,9 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 		switch g, ok := current[e.Group]; {
 		case e.Group == "":
 			b.WriteString(", here")
-		case ok && !s.posts.Allows(role(g), user):
+		case ok && !s.posts.Allows(role(g), s.h.IDs(user)...):
 			b.WriteString(", in " + cmp.Or(g.Name, e.GroupName) + " (not posting: you may no longer schedule posts there)")
-		case ok || current == nil:
+		case ok || current == nil || unsure[e.Group]:
 			b.WriteString(", in " + cmp.Or(g.Name, e.GroupName))
 		default:
 			b.WriteString(", in " + e.GroupName + " (you've left it, so it won't post)")

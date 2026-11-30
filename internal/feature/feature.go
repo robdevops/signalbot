@@ -398,6 +398,16 @@ type Host interface {
 	React(chat Chat, msg Message, emoji string)
 	// Groups lists the groups the bot shares with user.
 	Groups(ctx context.Context, user string) ([]Group, error)
+	// Group is the group with ID id as the bot shares it with user, asked
+	// of the group's network directly where it can, so a group is found
+	// even if Groups wouldn't list it (on Telegram, one not seen since the
+	// bot started); in is false if user isn't in it. err is a failed
+	// lookup, which says nothing either way.
+	Group(ctx context.Context, user, id string) (g Group, in bool, err error)
+	// IDs are the IDs user goes by on their network, for a setting that
+	// lists people: user first, then any other the network knows, such as
+	// a Signal user's phone number.
+	IDs(user string) []string
 	// CallAPI posts body as JSON to path (such as "/images" or
 	// "/chat/completions") at the model's API and returns the response
 	// body. Inside a tool's Run, what it cost counts toward the reply and
