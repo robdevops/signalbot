@@ -811,16 +811,43 @@ func (c *Client) member(ctx context.Context, group, user string) bool {
 // isMember asks getChatMember whether user is in group, at the group's new
 // ID if it became a supergroup.
 func (c *Client) isMember(ctx context.Context, group, user string) (bool, error) {
+	there, _, err := c.memberStatus(ctx, group, user)
+	return there, err
+}
+
+// memberStatus asks getChatMember whether user is in group, and whether
+// they are its owner or an administrator, at the group's new ID if it
+// became a supergroup.
+func (c *Client) memberStatus(ctx context.Context, group, user string) (there, admin bool, err error) {
 	var m struct {
 		Status   string `json:"status"`
 		IsMember bool   `json:"is_member"`
 	}
 	params := map[string]string{"chat_id": group, "user_id": user}
-	err := c.retrying(ctx, group, func(to string) {
+	err = c.retrying(ctx, group, func(to string) {
 		params["chat_id"] = to
 		c.migrated(group, to)
 	}, func() error { return c.call(ctx, "getChatMember", params, &m) })
-	return err == nil && in(m.Status, m.IsMember), err
+	there = err == nil && in(m.Status, m.IsMember)
+	return there, there && isAdminStatus(m.Status), err
+}
+
+// Group asks getChatMember about user in the group with ID id, which
+// needn't have been seen since the bot started, as Groups' must: whether
+// they are in it, and Admin if they are its owner or an administrator. A
+// group the bot has left has no one in it.
+func (c *Client) Group(ctx context.Context, user, id string) (feature.Group, bool, error) {
+	c.mu.Lock()
+	name, left := c.groups[id], c.left[id]
+	c.mu.Unlock()
+	if left {
+		return feature.Group{}, false, nil
+	}
+	there, admin, err := c.memberStatus(ctx, id, user)
+	if err != nil || !there {
+		return feature.Group{}, false, err
+	}
+	return feature.Group{ID: id, Name: name, Admin: admin}, true, nil
 }
 
 // Groups lists the groups the bot shares with user, among those it has

@@ -1701,6 +1701,12 @@ func TestFeedGroupAdmins(t *testing.T) {
 		t.Errorf("no role may, yet the network was asked %d times", n)
 	}
 
+	h = start("none, +61400000000", false, false) // bob, on Signal by UUID, is listed by his number
+	h.Aliases = map[string][]string{"bob": {"+61400000000"}}
+	if a := ask(h, group, "bob", "/alerts on"); !strings.Contains(a, "On: Rain") {
+		t.Errorf("listed by number: %q", a)
+	}
+
 	h = start("admins, bob", true, false) // bob listed, alice by role
 	if a := ask(h, group, "bob", "/alerts on"); !strings.Contains(a, "On: Rain") || h.GroupsAsked() != 0 {
 		t.Errorf("listed, with a role named: %q, asked %d", a, h.GroupsAsked())

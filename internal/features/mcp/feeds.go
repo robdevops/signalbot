@@ -411,8 +411,9 @@ func (fs *feeds) chat(ctx context.Context, f *feed, m feature.Message, args stri
 
 // refusal is why user may not change chat's alerts; "" if they may. A
 // DM's owner manages their own; in a group, GROUP_ADMINS says who may: as
-// listed, or as one of that group's admins or mods, asked of the network
-// only then. Not under mu: the network may be slow to answer.
+// listed by any ID they go by (a Signal user's number too), or as one of
+// that group's admins or mods, asked of the network only then. Not under
+// mu: the network may be slow to answer.
 func (fs *feeds) refusal(ctx context.Context, chat feature.Chat, user string) string {
 	if chat.GroupID == "" {
 		return ""
@@ -433,7 +434,7 @@ func (fs *feeds) refusal(ctx context.Context, chat feature.Chat, user string) st
 		}
 		name = gs[i].Name
 		return gs[i].Admin, gs[i].Mod
-	}, user) {
+	}, fs.h.IDs(user)...) {
 		return ""
 	}
 	who := fs.admins.Who()

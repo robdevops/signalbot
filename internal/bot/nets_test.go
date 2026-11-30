@@ -119,7 +119,7 @@ func TestJoin(t *testing.T) {
 	}
 }
 
-// A post due before its chat's network is up waits for it, however long,
+// A post due before its chat's network is up waits for it, up to upWait,
 // rather than being dropped: the timers start once the first network is.
 func TestJoinWaitsForTheChatsNetwork(t *testing.T) {
 	a := &stubNet{name: "a", prefix: "a", known: make(chan struct{}), idv: "aid"}
@@ -223,5 +223,68 @@ func TestChatLog(t *testing.T) {
 	logx.Ctx(b.chatCtx(feature.Chat{GroupID: "a1"})).Infof("two")
 	if got := logs.String(); got != "<6>Zulu: one\n<6>Alpha: two\n" {
 		t.Fatalf("log %q", got)
+	}
+}
+
+// A post for a chat whose network never comes up waits at most upWait,
+// then is dropped with a warning, so it doesn't hold its chat's slot for
+// good while the other networks need slots.
+func TestJoinGivesUpOnADownNetwork(t *testing.T) {
+	defer func(d time.Duration) { upWait = d }(upWait)
+	upWait = 20 * time.Millisecond
+	buf := &logx.Buffer{}
+	t.Cleanup(logx.SetOutput(buf, buf, true))
+	a := &stubNet{name: "a", prefix: "a", known: make(chan struct{})} // never up
+	z := &stubNet{name: "z", prefix: "z", known: make(chan struct{}), idv: "zid"}
+	close(z.known)
+	j := Join(a, z)
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := j.Delivered(context.Background(), feature.Message{Chat: feature.Chat{User: "a1"}, Text: "due"})
+		done <- ok || j.Reachable(context.Background(), feature.Chat{GroupID: "a2"})
+	}()
+	select {
+	case ok := <-done:
+		if ok || len(a.got()) != 0 {
+			t.Fatalf("ok %v, a %q", ok, a.got())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting for a network that never came up")
+	}
+	if n := strings.Count(buf.String(), "a post dropped: its network isn't reachable"); n != 2 {
+		t.Fatalf("%d warnings: %q", n, buf.String())
+	}
+}
+
+// groupNet is a stubNet that looks up one group directly, and knows a
+// user's other IDs.
+type groupNet struct{ *stubNet }
+
+func (n groupNet) Group(_ context.Context, user, id string) (feature.Group, bool, error) {
+	n.log("group " + user + " " + id)
+	return feature.Group{ID: id, Admin: true}, true, nil
+}
+func (n groupNet) IDs(user string) []string { return []string{user, "+1555"} }
+
+// Host.Group asks the group's network directly where it can, else finds
+// the group in its Groups; Host.IDs adds what the user's network knows.
+func TestHostGroupAndIDs(t *testing.T) {
+	a := &stubNet{name: "a", prefix: "a", known: make(chan struct{})}
+	z := groupNet{&stubNet{name: "z", prefix: "z", known: make(chan struct{})}}
+	b, ctx := &Bot{net: Join(a, z)}, context.Background()
+	if g, in, err := b.Group(ctx, "z1", "zq"); !in || err != nil || !g.Admin || !slices.Equal(z.got(), []string{"group z1 zq"}) {
+		t.Fatalf("direct: %+v %v %v, z %q", g, in, err, z.got())
+	}
+	if g, in, err := b.Group(ctx, "a1", "ag"); !in || err != nil || g.ID != "ag" || !slices.Equal(a.got(), []string{"groups a1"}) {
+		t.Fatalf("listed: %+v %v %v, a %q", g, in, err, a.got())
+	}
+	if _, in, _ := b.Group(ctx, "a1", "a-other"); in {
+		t.Fatal("found a group not listed")
+	}
+	if got := b.IDs("z1"); !slices.Equal(got, []string{"z1", "+1555"}) {
+		t.Fatalf("IDs %q", got)
+	}
+	if got := b.IDs("a1"); !slices.Equal(got, []string{"a1"}) {
+		t.Fatalf("IDs %q", got)
 	}
 }
