@@ -203,7 +203,7 @@ func (c *Client) Prompt() string {
 // Caps is what Discord shows: buttons, silent messages, and an edit that
 // replaces a picture in place.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars}
+	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars, Text: maxPart}
 }
 
 // Watch says whether the core has an event hook, so reactions are handed

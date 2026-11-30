@@ -24,6 +24,9 @@ import (
 
 const (
 	maxChars = 2000 // a message's limit
+	// maxPart is where a reply is split into messages, leaving room for
+	// the Markdown its styles turn back into.
+	maxPart = maxChars - 100
 	maxFiles = 10   // a message's attachments
 	// maxReply caps a whole reply, so one request can't fan out into many
 	// messages.
@@ -149,7 +152,7 @@ func (c *Client) parts(text string, known map[string]string, lead bool) []part {
 		t = t.Slice(0, maxReply-utf8.RuneCountInString(truncated))
 		t.Add([]rune(truncated), 0)
 	}
-	return split(t, known, maxChars-100)
+	return split(t, known, maxPart)
 }
 
 // split cuts t into messages of at most maxChars once written as Discord's

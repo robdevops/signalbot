@@ -96,16 +96,18 @@ func (r *reruns) offer(act *feature.Action, chat feature.Chat, d *plainDirect, n
 	}
 }
 
-// oneMessage reports whether act goes out as one message: text alone, or
-// one picture with its text as the caption, where the network limits one.
-// Markdown can only shorten the text, so a fit counted before it is one.
+// oneMessage reports whether act goes out as one message: text the
+// network doesn't split, or one picture with its text as the caption, where
+// the network limits each. Markdown can only shorten the text, so a fit
+// counted before it is one.
 func (r *reruns) oneMessage(act feature.Action, chat feature.Chat) bool {
-	limit := r.h.Net(chat).Caps.Caption
+	caps := r.h.Net(chat).Caps
+	fits := func(limit int) bool { return limit == 0 || len(utf16.Encode([]rune(act.Answer))) <= limit }
 	switch len(act.Pictures) {
 	case 0:
-		return true
+		return fits(caps.Text)
 	case 1:
-		return limit == 0 || len(utf16.Encode([]rune(act.Answer))) <= limit
+		return fits(caps.Caption)
 	}
 	return false
 }

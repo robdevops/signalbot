@@ -1233,7 +1233,7 @@ func TestRerunShapes(t *testing.T) {
 		"say":{"tool":"echo","direct":true,"arg":"what"},
 		"photo":{"tool":"pic","direct":true}}}}}`
 	h, _, err := register(t, config, func(h *featuretest.Host) {
-		h.Bot.Caps.Buttons, h.Bot.Caps.Caption, h.Settings["STATE_DIRECTORY"] = true, 1024, t.TempDir()
+		h.Bot.Caps.Buttons, h.Bot.Caps.Caption, h.Bot.Caps.Text, h.Settings["STATE_DIRECTORY"] = true, 1024, 4096, t.TempDir()
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1259,6 +1259,8 @@ func TestRerunShapes(t *testing.T) {
 		want bool
 	}{
 		{feature.Action{Answer: "hi"}, true},
+		{feature.Action{Answer: strings.Repeat("é", 4096)}, true},
+		{feature.Action{Answer: strings.Repeat("😀", 2049)}, false}, // 4,098 UTF-16 units: split, so its buttons would be dead
 		{feature.Action{Answer: strings.Repeat("é", 1024), Pictures: make([]feature.Picture, 1)}, true},
 		{feature.Action{Answer: strings.Repeat("😀", 513), Pictures: make([]feature.Picture, 1)}, false}, // 1,026 UTF-16 units
 		{feature.Action{Answer: "two", Pictures: make([]feature.Picture, 2)}, false},
