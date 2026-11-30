@@ -90,9 +90,14 @@ const groupsShown = 100
 // and suggests the setting that lists the groups it is in now, with their
 // names, a line that can be pasted into an env file whole.
 func (c *Client) reportGroups(ctx context.Context) {
-	if !c.report.Swap(false) {
-		return
+	if c.report.Swap(false) {
+		c.logGroups(ctx)
 	}
+}
+
+// logGroups lists the groups the bot is in, as reportGroups does once a
+// run.
+func (c *Client) logGroups(ctx context.Context) {
 	if c.groupIDs.all {
 		log.Warnf("the bot answers in any group anyone adds it to, as SIGNAL_GROUP_IDS is unset or all; list the groups it should answer in")
 	}

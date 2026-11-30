@@ -222,8 +222,7 @@ func TestReportGroupsAll(t *testing.T) {
 
 	before := len(logs.String())
 	f.set("listGroups", `[{"id":"bGVmdA==","name":"Old","isMember":false}]`)
-	c.report.Store(true)
-	c.reportGroups(context.Background())
+	c.logGroups(context.Background())
 	if out := logs.String()[before:]; !strings.Contains(out, "<5>Signal: groups (0): none\n") || !strings.Contains(out, "<4>Signal: the bot is in no group yet") ||
 		strings.Contains(out, "SIGNAL_GROUP_IDS=") || strings.Contains(out, "Old") {
 		t.Fatalf("logs %q", out)
@@ -231,10 +230,9 @@ func TestReportGroupsAll(t *testing.T) {
 
 	before = len(logs.String())
 	f.set("listGroups", `{"error":"x"`) // not even JSON: the call times out
-	c.report.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	c.reportGroups(ctx)
+	c.logGroups(ctx)
 	if out := logs.String()[before:]; !strings.Contains(out, "answers in any group") ||
 		!strings.Contains(out, "<4>Signal: listGroups failed, so the groups the bot is in aren't listed, nor SIGNAL_GROUP_IDS suggested") ||
 		strings.Contains(out, "SIGNAL_GROUP_IDS=") || strings.Contains(out, "Signal: groups (") {
@@ -276,8 +274,7 @@ func TestReportGroupsListed(t *testing.T) {
 
 	before := len(logs.String())
 	c = connect(groupID, twoGroups)
-	c.report.Store(true)
-	c.reportGroups(context.Background())
+	c.logGroups(context.Background())
 	want := "<4>Signal: groups (2): Other (" + otherID + ") — not in SIGNAL_GROUP_IDS, ignored, Family (" + groupID + ")\n"
 	if out := logs.String()[before:]; !strings.Contains(out, want) || strings.Count(out, "Signal: groups (") != 1 {
 		t.Fatalf("logs %q, want %q", out, want)
@@ -285,18 +282,16 @@ func TestReportGroupsListed(t *testing.T) {
 
 	before = len(logs.String())
 	c = connect("none", twoGroups)
-	c.report.Store(true)
-	c.reportGroups(context.Background())
+	c.logGroups(context.Background())
 	if out := logs.String()[before:]; !strings.Contains(out, "<4>Signal: groups (2): ") || strings.Count(out, "not in SIGNAL_GROUP_IDS, ignored") != 2 {
 		t.Fatalf("logs %q", out)
 	}
 
 	before = len(logs.String())
 	c = connect(groupID, `{"error":"x"`) // not even JSON: the call times out
-	c.report.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	c.reportGroups(ctx)
+	c.logGroups(ctx)
 	if out := logs.String()[before:]; !strings.Contains(out, "<4>Signal: listGroups failed, so the groups the bot is in aren't listed: ") ||
 		strings.Contains(out, "Family") || strings.Contains(out, "SIGNAL_GROUP_IDS=") || strings.Contains(out, "Signal: groups (") {
 		t.Fatalf("logs %q", out)
