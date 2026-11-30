@@ -47,7 +47,7 @@ type entry struct {
 	Group     string `json:"group,omitempty"`      // the group's ID; "" for the DM
 	GroupName string `json:"group_name,omitempty"` // its name when scheduled, for when the user has left it
 	Text      string `json:"text"`
-	Start     string `json:"start"` // ISO 8601: without an offset, in the bot's time zone
+	Start     string `json:"start"` // ISO 8601: without an offset, in the bot's time zone; RFC 9557 with a [zone]
 	Every     string `json:"every,omitempty"`
 
 	start  stamp
@@ -315,15 +315,34 @@ func (s *scheduler) looksLikeASchedule(args string) bool {
 // example is the current time, as the help and the errors show a time.
 func (s *scheduler) example() string { return s.now().In(s.loc).Format(exampleLayout) }
 
+// examples are the help's schedules to copy, each at the current time:
+// one in New York's time zone, which keeps its clock through daylight
+// saving, and the same time at New York's offset now, which stays fixed;
+// every day, so they show a repeat. Where New York can't be loaded, they
+// are in the bot's zone, and at its offset now.
+func (s *scheduler) examples() []string {
+	loc, zone := s.loc, ""
+	if ny, err := time.LoadLocation("America/New_York"); err == nil {
+		loc, zone = ny, " [New York]"
+	}
+	now := s.now().In(loc)
+	return []string{
+		`/schedule "hello" ` + now.Format(exampleLayout) + zone + " every day",
+		`/schedule "hello" ` + now.Format(exampleLayout+"-07:00") + " every day",
+	}
+}
+
 func answer(text string) feature.Action { return feature.Action{Answer: text} }
 
 func (s *scheduler) help() string {
 	example := s.example()
 	return strings.Join([]string{
 		"Schedule a message, or a /command, to post as if you'd sent it:\n\n" + usage,
-		"Copy and edit this one, which has the time now:\n/schedule \"hello\" " + example,
+		"Copy and edit one of these, which have the time now, the first in a time zone and the second at a fixed offset:\n" +
+			strings.Join(s.examples(), "\n"),
 		"- The time is a date and time in my time zone (" + s.now().In(s.loc).Format("MST") +
-			"), or with an offset, like " + example + "+10:00.",
+			"), with an offset, like " + example + "+10:00, or in a time zone, like " + example +
+			" [New York] or " + example + "[America/New_York], which follows that zone's daylight saving.",
 		"- Without a group name it's posted here. A message that @mentions me gets my answer.",
 		"- A monthly schedule from the 31st runs on the last day of shorter months.",
 		"/schedule list: your schedules, numbered",
@@ -382,7 +401,7 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 	if e.Every != "" {
 		repeat = ", then every " + e.Every
 	}
-	return "Scheduled for " + first.Format(whenLayout) + repeat + ", " + where + "."
+	return "Scheduled for " + e.when(first) + repeat + ", " + where + "."
 }
 
 // schedulesItself reports whether text is /schedule, even after @mentions
@@ -460,6 +479,15 @@ func names(gs []feature.Group) string {
 	return strings.Join(out, ", ")
 }
 
+// when is t, one of e's runs, as the user is shown it: in e's own time zone,
+// named, if it has one, such as "Tue 1 Dec 2026 16:30 EST (New York time)".
+func (e *entry) when(t time.Time) string {
+	if name := zoneName(e.Start); name != "" {
+		return t.Format(whenLayout) + " (" + name + ")"
+	}
+	return t.Format(whenLayout)
+}
+
 // mine is the user's schedules, in order. s.mu is held.
 func (s *scheduler) mine(user string) []*entry {
 	var out []*entry
@@ -496,7 +524,7 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 	b.WriteString("Your schedules:")
 	for _, e := range mine {
 		text := txt.Clamp(strings.Join(strings.Fields(e.Text), " "), 80)
-		fmt.Fprintf(&b, "\n%d. \"%s\" %s", e.ID, text, e.first(now).Format(whenLayout))
+		fmt.Fprintf(&b, "\n%d. \"%s\" %s", e.ID, text, e.when(e.first(now)))
 		if e.Every != "" {
 			b.WriteString(", every " + e.Every)
 		}

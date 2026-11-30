@@ -49,6 +49,70 @@ func TestParseTime(t *testing.T) {
 	}
 }
 
+// An RFC 9557 time names its zone in brackets: by its IANA name in any
+// capitals, or its city. It is saved with the zone's IANA name, and read
+// back the same. An offset must be the zone's at that time; Local, an
+// unknown zone and a bad time are refused.
+func TestParseTimeZoned(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip("no tzdata:", err)
+	}
+	for _, c := range []struct{ in, saved string }{
+		{"2030-01-31T09:00[America/New_York]", "2030-01-31T09:00:00[America/New_York]"},
+		{"2030-01-31t09:00[america/new_york]", "2030-01-31T09:00:00[America/New_York]"},
+		{"2030-01-31T09:00[New York]", "2030-01-31T09:00:00[America/New_York]"},
+		{"2030-01-31T09:00[new_york]", "2030-01-31T09:00:00[America/New_York]"},
+		{"2030-01-31T09:00-05:00[America/New_York]", "2030-01-31T09:00:00[America/New_York]"},
+		{"2030-07-31T09:00-04:00[!America/New_York]", "2030-07-31T09:00:00[America/New_York]"},
+	} {
+		got, saved, ok := parseTime(c.in, time.UTC)
+		if !ok || saved != c.saved || got.loc.String() != "America/New_York" {
+			t.Errorf("%s: got %v %q %v", c.in, got, saved, ok)
+			continue
+		}
+		if back, again, _ := parseTime(saved, time.UTC); !back.at().Equal(got.at()) || again != saved {
+			t.Errorf("%s: read back as %v %q", c.in, back.at(), again)
+		}
+	}
+	if s, _, _ := parseTime("2030-07-31T09:00[New York]", time.UTC); !s.at().Equal(time.Date(2030, 7, 31, 9, 0, 0, 0, ny)) || s.at().UTC().Hour() != 13 {
+		t.Errorf("summer: %v", s.at().UTC())
+	}
+	for _, c := range []struct{ in, saved string }{
+		{"2030-01-31T09:00[London]", "2030-01-31T09:00:00[Europe/London]"},
+		{"2030-01-31T09:00[hong kong]", "2030-01-31T09:00:00[Asia/Hong_Kong]"},
+		{"2030-01-31T09:00[Sydney]", "2030-01-31T09:00:00[Australia/Sydney]"},
+		{"2030-01-31T09:00[utc]", "2030-01-31T09:00:00[UTC]"},
+	} {
+		if _, saved, ok := parseTime(c.in, time.UTC); !ok || saved != c.saved {
+			t.Errorf("%s: got %q %v", c.in, saved, ok)
+		}
+	}
+	for _, bad := range []string{
+		"2030-01-31T09:00-04:00[America/New_York]", // New York is -05:00 in January
+		"2030-01-31T09:00[Gotham]", "2030-01-31T09:00[Local]", "2030-01-31T09:00[]", "2030-01-31[America/New_York]",
+		"2030-01-31T09:00[../etc/passwd]", "1999-01-31T09:00[America/New_York]",
+	} {
+		if _, _, ok := parseTime(bad, time.UTC); ok {
+			t.Errorf("%s was read", bad)
+		}
+	}
+}
+
+// A schedule is named to the user by its zone's city, if it has a zone.
+func TestZoneName(t *testing.T) {
+	for in, want := range map[string]string{
+		"2030-01-31T09:00:00[America/New_York]": "New York time",
+		"2030-01-31T09:00:00[UTC]":              "UTC time",
+		"2030-01-31T09:00:00":                   "",
+		"2030-01-31T09:00:00+10:00":             "",
+	} {
+		if got := zoneName(in); got != want {
+			t.Errorf("%s: got %q", in, got)
+		}
+	}
+}
+
 // Runs are worked out from the start: a monthly schedule from the 31st runs
 // on each month's last day when it has no 31st, and is back on the 31st
 // after; a yearly one from 29 February runs on 28 February in other years.
