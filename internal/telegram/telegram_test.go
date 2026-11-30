@@ -622,6 +622,41 @@ func TestGroups(t *testing.T) {
 	}
 }
 
+// Group asks getChatMember about one group, though it hasn't been seen
+// since the bot started (as after a restart), Admin by the user's status
+// there; a group the bot was removed from has no one in it, without a
+// lookup; a failed lookup is an error, not a no.
+func TestGroup(t *testing.T) {
+	f := newFake(t)
+	f.results["getChatMember"] = `{"status":"administrator"}`
+	c := connected(f.client())
+	ctx := context.Background()
+	if gs, _ := c.Groups(ctx, "1111111"); len(gs) != 0 {
+		t.Fatalf("groups before any was seen %v", gs)
+	}
+	if g, in, err := c.Group(ctx, "1111111", groupS); !in || err != nil || g != (feature.Group{ID: groupS, Admin: true}) {
+		t.Fatalf("an admin: %+v %v %v", g, in, err)
+	}
+	f.results["getChatMember"] = `{"status":"member"}`
+	if g, in, err := c.Group(ctx, "1111111", groupS); !in || err != nil || g.Admin {
+		t.Fatalf("a member: %+v %v %v", g, in, err)
+	}
+	f.results["getChatMember"] = `{"status":"left"}`
+	if _, in, err := c.Group(ctx, "1111111", groupS); in || err != nil {
+		t.Fatalf("left: %v %v", in, err)
+	}
+	f.errs["getChatMember"] = `{"ok":false,"error_code":500,"description":"Internal"}`
+	if _, in, err := c.Group(ctx, "1111111", groupS); in || err == nil {
+		t.Fatalf("failed: %v %v", in, err)
+	}
+	delete(f.errs, "getChatMember")
+	c.event(parse(t, `{"update_id":2,"my_chat_member":{`+inGroup+`,"from":{"id":1111111,"first_name":"Alice"},"old_chat_member":{"status":"member"},"new_chat_member":{"status":"kicked","user":{"id":777000}}}}`))
+	n := len(f.callsTo("getChatMember"))
+	if _, in, err := c.Group(ctx, "1111111", groupS); in || err != nil || len(f.callsTo("getChatMember")) != n {
+		t.Fatalf("removed: %v %v, asked", in, err)
+	}
+}
+
 // With an event hook, reactions and member changes are events: a reaction
 // to the bot's own message says so; the bot added to a group is BotAdded.
 func TestEvents(t *testing.T) {

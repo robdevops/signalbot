@@ -3,6 +3,7 @@ package slack
 import (
 	"cmp"
 	"context"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -16,13 +17,15 @@ import (
 
 // The limits on what Delivered asks Slack for: how long a list is kept,
 // how many members of a channel and names in the workspace are read, how
-// many lists are kept at once, and how long one Delivered waits for them.
+// many lists are kept at once, how long one Delivered waits for them, and
+// how long one fetch of the workspace's names, in the background, may take.
 const (
 	rosterTTL   = 10 * time.Minute
 	maxMembers  = 5000
 	maxNames    = 10000
 	maxRoster   = 1000
 	rosterWait  = 30 * time.Second
+	namesWait   = 10 * time.Minute
 	rosterPage  = "200"
 	maxRosterPg = 50
 )
@@ -34,20 +37,15 @@ var (
 	channelID = regexp.MustCompile(`^[CG][A-Z0-9]{8,20}$`)
 )
 
-// namesKey is the roster's key for the workspace's names, which no
-// channelID matches.
-const namesKey = ""
-
-// roster keeps the lists Delivered asks Slack for, each for rosterTTL: by
-// the key "" the workspace's names, by a channel ID that channel's
-// members. Only one fetch of a key runs at a time; the others wait for it.
+// roster keeps the channels' member lists Delivered asks Slack for, each
+// for rosterTTL, by channel ID. Only one fetch of a key runs at a time; the
+// others wait for it.
 type roster struct {
 	mu      sync.Mutex
 	entries map[string]*rosterEntry
 }
 
-// rosterEntry is one list: for the workspace, user ID to name; for a
-// channel, its members' IDs, each to "".
+// rosterEntry is one list: a channel's members' IDs, each to "".
 type rosterEntry struct {
 	busy chan struct{}     // held while the list is fetched
 	at   time.Time         // when it was fetched, zero before; under roster.mu
@@ -125,8 +123,7 @@ func (c *Client) members(ctx context.Context, channel string) []bot.Member {
 	}
 	c.mu.Unlock()
 	if !channelID.MatchString(channel) {
-		// Nothing Slack could list, nor to be taken for namesKey: the
-		// people seen alone.
+		// Nothing Slack could list: the people seen alone.
 	} else if listed, err := c.listed(ctx, channel); err != nil {
 		if code(err) == "missing_scope" {
 			c.membersWarn.Do(func() {
@@ -159,7 +156,7 @@ func (c *Client) listed(ctx context.Context, channel string) (map[string]string,
 	if err != nil {
 		return nil, err
 	}
-	names, err := c.roster.get(ctx, namesKey, c.workspaceNames)
+	names, err := c.wsNames.get(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -220,13 +217,104 @@ func paged[T interface{ next() string }](ctx context.Context, c *Client, method 
 	return nil
 }
 
-// workspaceNames are the workspace's people, by ID to display name, by
-// users.list, page by page, at most maxNames: a display name, else a real
-// name, else the user name, made safe. Deleted users and bots, Slackbot
-// among them, are left out.
-func (c *Client) workspaceNames(ctx context.Context) (map[string]string, error) {
-	out := map[string]string{}
-	err := paged(ctx, c, "users.list", url.Values{"limit": {rosterPage}}, maxRosterPg, func(r *struct {
+// names are the workspace's names, by user ID, kept for rosterTTL. They
+// are fetched in the background, within namesWait rather than a
+// Delivered's own deadline, as a large workspace takes many rate-limited
+// users.list pages: a Delivered waits for the fetch as long as its context
+// lets it, then goes on with the names read so far. A fetch that fails
+// keeps the pages it read, and the next one carries on from its cursor.
+type names struct {
+	mu      sync.Mutex
+	val     map[string]string // the last full list
+	at      time.Time         // when val was read, zero before
+	partial map[string]string // the pages the fetch under way, or one cut short, has read
+	cursor  string            // where a fetch cut short carries on
+	done    chan struct{}     // closed when the fetch under way ends; nil while none is
+	err     error             // why the last fetch failed
+}
+
+// get is the workspace's names, by c, fetched again when they are older
+// than rosterTTL: the last full list, with any newer pages over it, once
+// the fetch under way ends or ctx does. It fails only with nothing to give.
+func (n *names) get(ctx context.Context, c *Client) (map[string]string, error) {
+	n.mu.Lock()
+	if !n.at.IsZero() && time.Since(n.at) < rosterTTL {
+		defer n.mu.Unlock()
+		return n.val, nil
+	}
+	if n.done == nil {
+		n.done = make(chan struct{})
+		go n.fetch(c, n.done)
+	}
+	done := n.done
+	n.mu.Unlock()
+	var err error
+	select {
+	case <-done:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.at.IsZero() && time.Since(n.at) < rosterTTL {
+		return n.val, nil
+	}
+	out := maps.Clone(n.val)
+	if out == nil {
+		out = map[string]string{}
+	}
+	maps.Copy(out, n.partial)
+	if len(out) > 0 {
+		return out, nil
+	}
+	return nil, cmp.Or(err, n.err)
+}
+
+// fetch reads the workspace's names by users.list, from the cursor a fetch
+// cut short left, and closes done when it ends.
+func (n *names) fetch(c *Client, done chan struct{}) {
+	ctx, cancel := context.WithTimeout(context.Background(), namesWait)
+	defer cancel()
+	n.mu.Lock()
+	vals := url.Values{"limit": {rosterPage}}
+	if n.cursor != "" {
+		vals.Set("cursor", n.cursor)
+	}
+	if n.partial == nil {
+		n.partial = map[string]string{}
+	}
+	n.mu.Unlock()
+	err := c.workspaceNames(ctx, vals, func(page map[string]string, next string) bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		for u, name := range page {
+			if len(n.partial) < maxNames {
+				n.partial[u] = name
+			}
+		}
+		n.cursor = next
+		return len(n.partial) >= maxNames
+	})
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if err == nil {
+		n.val, n.at = n.partial, time.Now()
+		n.partial, n.cursor = nil, ""
+	} else if code(err) == "invalid_cursor" {
+		n.partial, n.cursor = nil, ""
+	}
+	n.err = err
+	close(done)
+	n.done = nil
+}
+
+// workspaceNames reads the workspace's people by users.list, page by page
+// from vals, at most maxRosterPg pages, handing each page's to each with
+// the next cursor, until it returns true: by ID, a display name, else a
+// real name, else the user name, made safe. Deleted users and bots,
+// Slackbot among them, are left out.
+func (c *Client) workspaceNames(ctx context.Context, vals url.Values, each func(page map[string]string, next string) bool) error {
+	return paged(ctx, c, "users.list", vals, maxRosterPg, func(r *struct {
 		page
 		Members []struct {
 			ID       string `json:"id"`
@@ -240,18 +328,15 @@ func (c *Client) workspaceNames(ctx context.Context) (map[string]string, error) 
 			} `json:"profile"`
 		} `json:"members"`
 	}) bool {
+		page := map[string]string{}
 		for _, u := range r.Members {
-			if u.Deleted || u.IsBot || u.ID == "USLACKBOT" || !userID.MatchString(u.ID) || len(out) >= maxNames {
+			if u.Deleted || u.IsBot || u.ID == "USLACKBOT" || !userID.MatchString(u.ID) {
 				continue
 			}
 			if n := txt.SafeName(cmp.Or(u.Profile.DisplayName, u.Profile.RealName, u.RealName, u.Name)); n != "" {
-				out[u.ID] = n
+				page[u.ID] = n
 			}
 		}
-		return len(out) >= maxNames
+		return each(page, r.next())
 	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }

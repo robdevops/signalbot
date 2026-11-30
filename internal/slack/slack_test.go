@@ -66,11 +66,11 @@ type fakeSlack struct {
 	t       *testing.T
 	srv     *httptest.Server
 	mu      sync.Mutex
-	results map[string]string // method to a response's fields, without "ok"
-	errs    map[string]string // method to an error, given once
-	convs   map[string]string // users.conversations' answers, by "user cursor" (the bot's: no user)
-	pages   map[string]string // conversations.members' and users.list's answers, by "method channel cursor"
-	infos   map[string]string // users.info's answers, by user, instead of the usual ones
+	results map[string]string   // method to a response's fields, without "ok"
+	errs    map[string][]string // method to errors, each given once, in turn
+	convs   map[string]string   // users.conversations' answers, by "user cursor" (the bot's: no user)
+	pages   map[string]string   // conversations.members' and users.list's answers, by "method channel cursor"
+	infos   map[string]string   // users.info's answers, by user, instead of the usual ones
 	calls   []call
 	acks    []string
 	opens   int
@@ -87,7 +87,7 @@ func newFake(t *testing.T) *fakeSlack {
 	f := &fakeSlack{t: t, results: map[string]string{
 		"auth.test":          `"user_id":"UBOT00001","user":"botty"`,
 		"conversations.open": `"channel":{"id":"D0ALICEDM1"}`,
-	}, errs: map[string]string{}, conns: make(chan *wstest.Conn, 4)}
+	}, errs: map[string][]string{}, conns: make(chan *wstest.Conn, 4)}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -146,8 +146,10 @@ func (f *fakeSlack) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.record(c)
 	f.mu.Lock()
-	res, errCode := f.results[method], f.errs[method]
-	delete(f.errs, method)
+	res, errCode := f.results[method], ""
+	if q := f.errs[method]; len(q) > 0 {
+		errCode, f.errs[method] = q[0], q[1:]
+	}
 	switch method {
 	case "apps.connections.open":
 		f.opens++
@@ -206,10 +208,10 @@ func (f *fakeSlack) callsTo(method string) []call {
 	return out
 }
 
-func (f *fakeSlack) fail(method, code string) {
+func (f *fakeSlack) fail(method string, codes ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.errs[method] = code
+	f.errs[method] = codes
 }
 
 func (f *fakeSlack) client(t *testing.T) *Client {
@@ -426,9 +428,28 @@ func TestReactions(t *testing.T) {
 	f.calls = nil
 	f.mu.Unlock()
 	f.fail("reactions.add", "invalid_name")
-	c.React(ch, feature.Message{Timestamp: 1700000000000200}, "🦜🏽")
+	if on, refused := c.React(ch, feature.Message{Timestamp: 1700000000000200}, "🦜🏽"); !on || refused {
+		t.Fatalf("a skin tone refused: %v, %v", on, refused)
+	}
 	if r := f.callsTo("reactions.add"); len(r) != 2 || r[0].Params["name"] != "parrot::skin-tone-4" || r[1].Params["name"] != "parrot" {
 		t.Fatalf("a skin tone refused %v", r)
+	}
+	// An emoji in the table that this Slack doesn't know yet, with or
+	// without a skin tone, is refused, as Telegram's and Discord's are, so
+	// it goes as a message instead.
+	f.fail("reactions.add", "invalid_name")
+	if on, refused := c.React(ch, feature.Message{Timestamp: 1700000000000200}, "❤"); on || !refused {
+		t.Fatalf("an emoji Slack doesn't know: %v, %v", on, refused)
+	}
+	f.mu.Lock()
+	f.calls = nil
+	f.mu.Unlock()
+	f.fail("reactions.add", "invalid_name", "invalid_name") // the retry without the tone as well
+	if on, refused := c.React(ch, feature.Message{Timestamp: 1700000000000200}, "🦜🏽"); on || !refused {
+		t.Fatalf("a toned emoji Slack doesn't know: %v, %v", on, refused)
+	}
+	if r := f.callsTo("reactions.add"); len(r) != 2 {
+		t.Fatalf("a toned emoji Slack doesn't know %v", r)
 	}
 	if on, refused := c.React(ch, feature.Message{Timestamp: 1700000000000200}, ":party_parrot:"); on || !refused { // another network's own emoji, as it names it
 		t.Fatalf("an unknown emoji: %v, %v", on, refused)
@@ -663,6 +684,19 @@ func TestSocket(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), `"command": "/hello"`) || !strings.Contains(string(data), `"description": "About the bot"`) ||
 		!strings.Contains(string(data), `"name": "Botty"`) {
 		t.Fatalf("manifest %s %v", data, err)
+	}
+	// People can DM the bot: Slack makes the App Home Messages tab
+	// read-only unless the manifest says otherwise.
+	var mf struct {
+		Features struct {
+			AppHome map[string]bool `json:"app_home"`
+		} `json:"features"`
+	}
+	if json.Unmarshal(data, &mf) != nil || !mf.Features.AppHome["messages_tab_enabled"] || mf.Features.AppHome["messages_tab_read_only_enabled"] {
+		t.Fatalf("app_home %s", data)
+	}
+	if v, ok := mf.Features.AppHome["messages_tab_read_only_enabled"]; !ok || v {
+		t.Fatalf("app_home leaves read-only unsaid: %s", data)
 	}
 	if !strings.Contains(logs.String(), "the commands changed: paste") {
 		t.Fatalf("no notice:\n%s", logs.String())
@@ -912,6 +946,9 @@ func TestDeliveredMembersCached(t *testing.T) {
 		e.at = e.at.Add(-11 * time.Minute)
 	}
 	c.roster.mu.Unlock()
+	c.wsNames.mu.Lock()
+	c.wsNames.at = c.wsNames.at.Add(-11 * time.Minute)
+	c.wsNames.mu.Unlock()
 	c.Delivered(context.Background(), msg)
 	if m, u := count(); m != 4 || u != 4 {
 		t.Fatalf("calls after 10 minutes %d %d", m, u)
@@ -924,8 +961,7 @@ func TestDeliveredMembersCached(t *testing.T) {
 	}
 }
 
-// A chat whose channel isn't one Slack could list is never looked up, so
-// the workspace's names, cached under "", are never taken for its members;
+// A chat whose channel isn't one Slack could list is never looked up;
 // Delivered drops a message for one.
 func TestDeliveredMembersNotAChannel(t *testing.T) {
 	f := newFake(t)
@@ -945,6 +981,30 @@ func TestDeliveredMembersNotAChannel(t *testing.T) {
 	}
 	if n := len(f.callsTo("conversations.members")); n != 2 {
 		t.Fatalf("members calls %d", n)
+	}
+}
+
+// A Delivered whose deadline ends while the workspace's names are being
+// read, such as when Slack rate-limits users.list, goes on with the names
+// read so far; the fetch carries on in the background, and the next
+// Delivered has them all, without reading the first page again.
+func TestDeliveredNamesOutlastDeadline(t *testing.T) {
+	f := newFake(t)
+	f.pages = rosterPages()
+	f.fail("users.list", "", "ratelimited") // the second page waits a second
+	c := connected(f.client(t))
+	msg := feature.Message{Chat: feature.Chat{GroupID: "slack:" + channel}, Sender: "slack:" + alice, Text: "hi"}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if r, ok := c.Delivered(ctx, msg); !ok || !reflect.DeepEqual(r.Members, []bot.Member{{Name: "Alice", ID: "slack:" + alice}}) {
+		t.Fatalf("ready before the names were read %+v", r)
+	}
+	r, ok := c.Delivered(context.Background(), msg)
+	if want := []bot.Member{{Name: "Alice", ID: "slack:" + alice}, {Name: "Bob", ID: "slack:" + bob}}; !ok || !reflect.DeepEqual(r.Members, want) {
+		t.Fatalf("ready %+v", r)
+	}
+	if u := f.callsTo("users.list"); len(u) != 3 || u[1].Params["cursor"] != "u2" || u[2].Params["cursor"] != "u2" {
+		t.Fatalf("users.list calls %v", u)
 	}
 }
 

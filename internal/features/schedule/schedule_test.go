@@ -763,3 +763,113 @@ func TestSubcommands(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// A one-off whose user may no longer post in its group is dropped at its
+// time, and they are told by DM, not left to wonder.
+func TestOneOffLostAccess(t *testing.T) {
+	w := newWorld(t).start()
+	w.dm(`/schedule "hi all" 2030-01-15T13:00 family`)
+	w.h.Shared[0].Admin = false
+	w.now = date("2030-01-15T13:00").Add(time.Second)
+	w.fire()
+	if got := w.h.Delivered(); len(got) != 0 {
+		t.Fatalf("delivered %+v", got)
+	}
+	posts := w.h.Posts()
+	if len(posts) != 1 || posts[0].Chat != (feature.Chat{User: alice}) ||
+		posts[0].Text != `Your reminder "hi all" for Tue 15 Jan 2030 13:00 UTC didn't post in 🏡 Family 🎉: you may no longer schedule posts there.` {
+		t.Fatalf("posts %+v", posts)
+	}
+	if len(w.saved()) != 0 || len(w.h.Timers()) != 0 {
+		t.Fatalf("left %+v %+v", w.saved(), w.h.Timers())
+	}
+	w.noTextLogged("hi all")
+}
+
+// When whether its user may still post in the group can't be checked, a
+// one-off is kept and tried again a minute later, within the hour, then
+// dropped with a DM; a repeat skips that run. Neither is taken for a
+// refusal.
+func TestGroupLookupFails(t *testing.T) {
+	w := newWorld(t).start()
+	w.dm(`/schedule "hi all" 2030-01-15T13:00 family`)
+	w.h.GroupsErr = errors.New("timeout")
+	w.now = date("2030-01-15T13:00").Add(time.Second)
+	w.fire()
+	if got := w.h.Delivered(); len(got) != 0 {
+		t.Fatalf("delivered %+v", got)
+	}
+	if len(w.saved()) != 1 || len(w.h.Posts()) != 0 {
+		t.Fatalf("saved %+v, posts %+v", w.saved(), w.h.Posts())
+	}
+	equal(t, "dues", w.dues(), []string{"2030-01-15T13:01"})
+	if !strings.Contains(w.logs.String(), "couldn't be checked: timeout") || strings.Contains(w.logs.String(), "may no longer schedule") {
+		t.Fatalf("log %q", w.logs.String())
+	}
+	w.h.GroupsErr = nil
+	w.now = date("2030-01-15T13:01").Add(time.Second)
+	w.fire()
+	if got := w.h.Delivered(); len(got) != 1 || got[0].Text != "hi all" || len(w.saved()) != 0 {
+		t.Fatalf("delivered %+v, saved %+v", got, w.saved())
+	}
+
+	w = newWorld(t).start()
+	w.dm(`/schedule "hi all" 2030-01-15T13:00 family`)
+	w.h.GroupsErr = errors.New("timeout")
+	w.now = date("2030-01-15T13:59").Add(time.Second) // the next try would be over the hour
+	w.fire()
+	if posts := w.h.Posts(); len(w.saved()) != 0 || len(posts) != 1 ||
+		!strings.HasSuffix(posts[0].Text, "didn't post in 🏡 Family 🎉: I couldn't check that you may still schedule posts there.") {
+		t.Fatalf("saved %+v, posts %+v", w.saved(), posts)
+	}
+
+	w = newWorld(t).start()
+	w.dm(`/schedule "daily" 2030-01-15T13:00 every day family`)
+	w.h.GroupsErr = errors.New("timeout")
+	w.now = date("2030-01-15T13:00").Add(time.Second)
+	w.fire()
+	if len(w.h.Delivered()) != 0 || len(w.saved()) != 1 || len(w.h.Posts()) != 0 {
+		t.Fatalf("delivered %+v, saved %+v, posts %+v", w.h.Delivered(), w.saved(), w.h.Posts())
+	}
+	equal(t, "dues", w.dues(), []string{"2030-01-16T13:00"})
+}
+
+// At a run, the group is asked about directly, not found among the user's
+// groups: on Telegram after a restart, those list only groups seen since.
+func TestRunAsksTheGroup(t *testing.T) {
+	w := newWorld(t).start()
+	w.dm(`/schedule "daily" 2030-01-15T13:00 every day family`)
+	w.h.Shared = nil // not seen since the restart
+	w.h.Find = func(user, id string) (feature.Group, bool, error) {
+		return feature.Group{ID: id, Admin: user == alice && id == "g-family"}, true, nil
+	}
+	if got := w.dm("/schedule list"); !strings.Contains(got, "in 🏡 Family 🎉") || strings.Contains(got, "left it") {
+		t.Fatalf("list %q", got)
+	}
+	w.now = date("2030-01-15T13:00").Add(time.Second)
+	w.fire()
+	if got := w.h.Delivered(); len(got) != 1 || got[0].Chat.GroupID != "g-family" {
+		t.Fatalf("delivered %+v", got)
+	}
+}
+
+// A Signal user listed in SCHEDULE_ALLOWED_USERS by number may schedule
+// posts, though they post by UUID.
+func TestListedByNumber(t *testing.T) {
+	w := newWorld(t)
+	w.h.Shared[1].Admin = false
+	w.h.Settings["SCHEDULE_ALLOWED_USERS"] = "+61400000000"
+	w.h.Aliases = map[string][]string{alice: {"+61400000000"}}
+	w.start()
+	if got := w.dm(`/schedule "hi" 2030-01-15T13:00 work`); !strings.HasPrefix(got, "Scheduled") {
+		t.Fatalf("got %q", got)
+	}
+	if got := w.dm("/schedule list"); strings.Contains(got, "not posting") {
+		t.Fatalf("list %q", got)
+	}
+	w.now = date("2030-01-15T13:00").Add(time.Second)
+	w.fire()
+	if got := w.h.Delivered(); len(got) != 1 {
+		t.Fatalf("delivered %+v", got)
+	}
+}
