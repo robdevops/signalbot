@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -200,6 +202,16 @@ func TestInitializeAndTools(t *testing.T) {
 	resp, _ := c.reply(c.request("nope", struct{}{}))
 	if resp.Error == nil || resp.Error.Code != codeNoMethod {
 		t.Errorf("unknown method %+v", resp)
+	}
+}
+
+// With no Version, an addon says the one go build stamped, never nothing.
+func TestBuildVersion(t *testing.T) {
+	if v := New(Config{Name: "game"}).cfg.Version; v == "" || v != buildVersion() {
+		t.Errorf("version %q", v)
+	}
+	if v := New(Config{Name: "game", Version: "2"}).cfg.Version; v != "2" {
+		t.Errorf("set version %q", v)
 	}
 }
 
@@ -519,6 +531,52 @@ func TestCanSample(t *testing.T) {
 	}
 }
 
+// The bot's initialize says whether its network shows buttons, and a press
+// is a call of the onPress tool with Press as its arguments and the
+// presser's context.
+func TestButtons(t *testing.T) {
+	got := make(chan Press, 1)
+	s := New(Config{Name: "geo", Tools: []Tool{{Name: "geo_press", Visibility: []string{"bot"},
+		Call: func(_ context.Context, c *Context, args json.RawMessage) (Result, error) {
+			var p Press
+			if err := DecodeArgs(args, &p); err != nil || c == nil || c.Sender != "u_one" {
+				return Result{}, errors.New("no press")
+			}
+			got <- p
+			return Text("Starting!"), nil
+		}}}})
+	c := start(t, s)
+	initialize(c, "signal")
+	if s.Buttons() {
+		t.Error("buttons on Signal")
+	}
+	c.result("initialize", map[string]any{"protocolVersion": Protocol, "capabilities": map[string]any{
+		"experimental": map[string]any{KeyAddon: Capability{Version: Version, Network: "telegram", Buttons: true}}}}, nil)
+	if !s.Buttons() {
+		t.Error("no buttons on Telegram")
+	}
+	var r Result
+	c.result("tools/call", map[string]any{"name": "geo_press", "arguments": Press{Press: "start:g1"},
+		"_meta": map[string]any{KeyContext: Context{Chat: "c_one", Sender: "u_one", Ref: "r_one", Addressed: true, Group: true}}}, &r)
+	if p := <-got; p != (Press{Press: "start:g1"}) || len(r.Content) != 1 || r.Content[0].Text != "Starting!" {
+		t.Errorf("press %+v, result %+v", p, r)
+	}
+}
+
+// A result's buttons go on the wire under the extension's keys.
+func TestResultButtonsWire(t *testing.T) {
+	r := Text("hi")
+	r.Meta = &ResultMeta{Buttons: [][]Button{{{Label: "▶️ Start", Data: "start:g1"}}}, OnPress: "geo_press"}
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"content":[{"type":"text","text":"hi"}],"_meta":{"io.github.robdevops.signalbot/buttons":[[{"label":"▶️ Start","data":"start:g1"}]],"io.github.robdevops.signalbot/onPress":"geo_press"}}`
+	if string(b) != want {
+		t.Errorf("got %s\nwant %s", b, want)
+	}
+}
+
 // Sample before Run fails at once.
 func TestSampleBeforeRun(t *testing.T) {
 	if _, err := New(Config{Name: "game"}).Sample(context.Background(), "c_one", question); err == nil {
@@ -702,4 +760,42 @@ func TestSampleInACall(t *testing.T) {
 		}
 	}
 	inW.Close()
+}
+
+// A bot on several networks names them all; Network is the first.
+func TestInitializeNetworks(t *testing.T) {
+	s := New(Config{Name: "game", Version: "1", Tools: []Tool{echoTool()}})
+	c := start(t, s)
+	var r map[string]any
+	c.result("initialize", map[string]any{
+		"protocolVersion": Protocol,
+		"capabilities": map[string]any{"experimental": map[string]any{KeyAddon: Capability{Version: Version,
+			Network: "signal", Networks: []string{"signal", "telegram"}}}},
+	}, &r)
+	if s.Network() != "signal" || !slices.Equal(s.Networks(), []string{"signal", "telegram"}) {
+		t.Errorf("network %q, networks %q", s.Network(), s.Networks())
+	}
+}
+
+// A buttons op, such as a lobby's Start once enough have joined, reaches
+// the bot with its watch and rows.
+func TestQueueButtons(t *testing.T) {
+	s := New(Config{Name: "game"})
+	c := start(t, s)
+	initialize(c, "")
+	rows := [][]Button{{{Label: "▶️ Start", Data: "start:g1"}, {Label: "✖️ Cancel", Data: "cancel:g1"}}}
+	if err := s.Queue(Op{Op: "buttons", Chat: "c_one", Watch: "lobby1", Buttons: rows}); err != nil {
+		t.Fatal(err)
+	}
+	var r struct {
+		Contents []resourceContent
+	}
+	c.result("resources/read", uriParams{OutboxURI + "/0"}, &r)
+	var p Page
+	if len(r.Contents) != 1 || json.Unmarshal([]byte(r.Contents[0].Text), &p) != nil || len(p.Ops) != 1 {
+		t.Fatalf("read %+v", r)
+	}
+	if o := p.Ops[0]; o.Op != "buttons" || o.Chat != "c_one" || o.Watch != "lobby1" || !reflect.DeepEqual(o.Buttons, rows) {
+		t.Errorf("op %+v", o)
+	}
 }

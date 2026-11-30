@@ -42,10 +42,22 @@ type Network interface {
 	// first message sent replies to the bot's own message in chat that an
 	// earlier Send returned it for; one the network can't find is sent
 	// without it. audio, if not nil, is one MP3 clip sent with the text,
-	// as audio to play, with no title of its own.
-	Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte) (sent []int64)
-	// React puts emoji on msg in chat, as a reaction from the bot.
-	React(chat feature.Chat, msg feature.Message, emoji string)
+	// as audio to play, with no title of its own. mk is shown where the
+	// network can (Caps), and left off where it can't.
+	Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64)
+	// Edit replaces the bot's own message in chat that Send returned sent
+	// for with text, pics and mk's buttons, and returns the timestamps that
+	// now stand for it: sent, or a new message's where the network can't
+	// edit it in place; none if it failed, which is logged.
+	Edit(chat feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64
+	// Caps is what the network can show and do beyond plain messages; it
+	// never blocks.
+	Caps() feature.Caps
+	// React puts emoji on msg in chat, as a reaction from the bot, and
+	// says whether it went on, or the network refused it: it won't take
+	// that emoji as a reaction, and sends nothing in its place. Any other
+	// failure is logged, with neither on nor refused.
+	React(chat feature.Chat, msg feature.Message, emoji string) (on, refused bool)
 	Typing(chat feature.Chat) (stop func())
 	// Delivered readies a posted message in its slot. ok is false, logged,
 	// if msg is dropped.
@@ -69,9 +81,14 @@ type Network interface {
 
 // Watch is what the network should look out for, set once before Run.
 type Watch struct {
-	Events   bool     // a feature has an OnEvent hook
-	Commands []string // the commands features registered, lowercase, without "/"
+	Events   bool      // a feature has an OnEvent hook
+	Commands []Command // the commands features registered
 }
+
+// Command is a command a feature registered: its name, lowercase, without
+// "/", and what it is about, for a network's command menu (Telegram's "/"
+// menu): the label of its ListCommands group, or "" for none.
+type Command struct{ Name, About string }
 
 // Member is a group member: a display name and the network's ID for them,
 // "" if they can never be linked.
@@ -103,11 +120,14 @@ type Bot struct {
 	messages   []func(context.Context, feature.Message) feature.Action
 	turns      []func(context.Context, feature.Message) feature.Additions
 	groups     []feature.ToolGroup
-	commands   feature.Commands // the command names taken
-	introLines []introLine      // features' lines for the introduction
-	stores     []string         // the names of the saved states features opened
+	commands   feature.Commands  // the command names taken
+	about      map[string]string // a command's ListCommands label, by name
+	introLines []introLine       // features' lines for the introduction
+	stores     []string          // the names of the saved states features opened
 	events     []func(context.Context, feature.Event) string
+	presses    []func(context.Context, feature.Press) (string, bool)
 	now        func() time.Time // the clock history and the budget go by
+	keys       *keyboards       // each DM's reply keyboard
 }
 
 // New makes the bot on net and reads what the model can do, so features
@@ -115,7 +135,7 @@ type Bot struct {
 // answered. Work in progress ends with ctx, which should outlive the
 // shutdown signal so that Shutdown can let replies finish.
 func New(ctx context.Context, cfg *config.Config, net Network) *Bot {
-	b := &Bot{cfg: cfg, net: net, timers: timers.New(), slots: make(chan struct{}, cfg.MaxConcurrency), ctx: ctx, now: time.Now}
+	b := &Bot{cfg: cfg, net: net, timers: timers.New(), slots: make(chan struct{}, cfg.MaxConcurrency), ctx: ctx, now: time.Now, keys: newKeyboards(cfg.StateDir)}
 	b.chats = chats.New(cfg.HistoryMax, b.work, b.spawn)
 	b.chats.SetEvicted(func(r Received) { b.dropped(r, errMadeRoom) })
 	b.timerCtx, b.stopTimers = context.WithCancel(ctx)
@@ -160,7 +180,11 @@ func (b *Bot) Run() {
 			b.timers.Run(b.timerCtx)
 		}
 	})
-	b.net.Watch(Watch{Events: len(b.events) > 0, Commands: b.commands.Names()})
+	var cmds []Command
+	for _, n := range b.commands.Names() {
+		cmds = append(cmds, Command{Name: n, About: b.about[n]})
+	}
+	b.net.Watch(Watch{Events: len(b.events) > 0, Commands: cmds})
 	b.net.Run(b.ctx, b.handle)
 	b.stopTimers()
 	b.running.Wait()
@@ -186,7 +210,8 @@ func (b *Bot) Shutdown(d time.Duration) {
 // handle runs on the network's reader goroutine for everything received (a
 // member change comes from another of its goroutines), so it never blocks
 // or calls the network. An Incoming message and, with a hook for them, a
-// Happened event go to their chat's mailbox; Chatter goes to the OnMessage
+// Happened event and a Pressed button go to their chat's mailbox (a press
+// with no hook is answered at once); Chatter goes to the OnMessage
 // hooks here, and is never logged. (Posted, Outgoing and Reacted come from
 // Deliver, Post and React, never from the network.)
 func (b *Bot) handle(r Received) {
@@ -203,11 +228,18 @@ func (b *Bot) handle(r Received) {
 		}
 		b.chats.Forget(r.Chat.Key(), ref(sender, r.Sent), r.At)
 	case Chatter:
-		b.overhear(r.Message)
+		b.overhear(b.chatCtx(r.Message.Chat), r.Message)
 	case Happened:
 		if len(b.events) > 0 { // with no hook, nothing would read it
 			b.post(r)
 		}
+	case Pressed:
+		r.Answer = onceAnswer(r.Answer)
+		if len(b.presses) == 0 { // with no hook, nothing would take it
+			r.Answer("")
+			return
+		}
+		b.post(r)
 	case Incoming:
 		b.post(r)
 	}
@@ -215,9 +247,9 @@ func (b *Bot) handle(r Received) {
 
 // overhear runs the OnMessage hooks for an unaddressed group message, and keeps
 // the Context one returns in history, unless it is Done, which keeps nothing.
-func (b *Bot) overhear(msg feature.Message) {
+func (b *Bot) overhear(ctx context.Context, msg feature.Message) {
 	b.replaced(msg)
-	if a := b.onMessage(b.ctx, msg); a.Context != "" && !a.Done && b.ai != nil { // with no model, nothing would read it
+	if a := b.onMessage(ctx, msg); a.Context != "" && !a.Done && b.ai != nil { // with no model, nothing would read it
 		b.chats.Add(msg.Chat.Key(), b.now(), msg.Expires, chats.Entry{Role: "user", Content: a.Context, Context: true, Refs: refs(msg)})
 	}
 }
@@ -246,7 +278,7 @@ func (b *Bot) pending() chats.Ref {
 // and returns Send's timestamps. History is kept first so a message
 // arriving while the send is out lands after the turn, not before it.
 func (b *Bot) sendKept(key string, p chats.Ref, chat feature.Chat, text string, pics []feature.Picture, known map[string]string) []int64 {
-	sent := b.net.Send(chat, text, pics, known, 0, nil)
+	sent := b.net.Send(chat, text, pics, known, 0, nil, feature.Markup{})
 	b.chats.Retag(key, p.ID, botRefs(sent))
 	return sent
 }
@@ -286,7 +318,11 @@ func refs(msgs ...feature.Message) []chats.Ref {
 // gone reports whether m was deleted, or replaced by a later edit, since it
 // arrived.
 func (b *Bot) gone(m feature.Message) bool {
-	return b.chats.Gone(m.Chat.Key(), ref(m.Sender, m.Timestamp), version(m))
+	sender := m.Sender
+	if m.Bot {
+		sender = botSender
+	}
+	return b.chats.Gone(m.Chat.Key(), ref(sender, m.Timestamp), version(m))
 }
 
 // replaced forgets the versions of the message an edit replaces, in history
@@ -320,6 +356,16 @@ func (b *Bot) post(r Received) {
 // chat's mailbox.
 var errMadeRoom = errors.New("made room in its chat for a message")
 
+// chatCtx is the bot's context carrying the log of chat's network
+// (logx.With), for the work done for chat: the core's own lines about it,
+// and the hooks, tools and model calls that work runs.
+func (b *Bot) chatCtx(chat feature.Chat) context.Context {
+	return logx.With(b.ctx, b.log(chat))
+}
+
+// log is the log of chat's network, whose lines start with its name.
+func (b *Bot) log(chat feature.Chat) logx.L { return logx.For(b.on(chat).Name()) }
+
 // dropped logs that r was dropped for err, saying what it was, and tells a
 // post's feature.
 func (b *Bot) dropped(r Received, err error) {
@@ -333,20 +379,27 @@ func (b *Bot) dropped(r Received, err error) {
 		if n := len(r.Reactions); n > 1 {
 			what = fmt.Sprintf("%d reactions", n)
 		}
+	case Pressed:
+		what = "a press"
+		r.Answer("")
 	}
+	l := b.log(r.chat())
 	if errors.Is(err, chats.ErrNoSlot) {
-		logx.Warnf("dropped %s: all %d worker slots are busy (raise MAX_CONCURRENCY)", what, b.cfg.MaxConcurrency)
+		l.Warnf("dropped %s: all %d worker slots are busy (raise MAX_CONCURRENCY)", what, b.cfg.MaxConcurrency)
 	} else {
-		logx.Warnf("dropped %s: %v", what, err)
+		l.Warnf("dropped %s: %v", what, err)
 	}
 }
 
 // abandon tells the posts among rs, left waiting when shutdown began, that
-// they were dropped.
+// they were dropped, and answers the presses.
 func abandon(rs []Received) {
 	for _, r := range rs {
-		if o, ok := r.(Outgoing); ok {
-			o.Post.OnSent(nil, true)
+		switch r := r.(type) {
+		case Outgoing:
+			r.Post.OnSent(nil, true)
+		case Pressed:
+			r.Answer("")
 		}
 	}
 }
@@ -355,12 +408,17 @@ func abandon(rs []Received) {
 // messages are answered together, as one turn, so "actually" and "forget
 // it" get one reply that sees both; each run stays within one message's
 // picture limits. On its own goes a message a hook acts on (a command or
-// an answer), a delivered one, a post, the bot's reactions, and one that
+// an answer), a delivered one, a post, the bot's reactions, a press, and one that
 // waited for the bot's ID and was not addressed after all. A panic loses
 // only the message or turn that caused it, and nothing new starts once
 // shutdown begins; a post left waiting then, or a hook's answer not yet
 // sent, is told it was dropped.
 func (b *Bot) work(rs []Received) {
+	if len(rs) == 0 {
+		return
+	}
+	ctx := b.chatCtx(rs[0].chat()) // every one is for the same chat
+	l := logx.Ctx(ctx)
 	var batch []feature.Message
 	flush := func() {
 		// One deleted, or replaced by an edit, since it arrived is left
@@ -368,7 +426,7 @@ func (b *Bot) work(rs []Received) {
 		run := slices.DeleteFunc(batch, b.gone)
 		batch = nil
 		if len(run) > 0 && !b.closing.Load() {
-			safely(func() { m, text := merge(run); b.respond(m, feature.Action{}, text, refs(run...)) })
+			safely(l, func() { m, text := merge(run); b.respond(ctx, m, feature.Action{}, text, refs(run...)) })
 		}
 	}
 	alone := func(fn func()) {
@@ -382,35 +440,39 @@ func (b *Bot) work(rs []Received) {
 			abandon(rs[i:])
 			return
 		}
-		safely(func() {
+		safely(l, func() {
 			var p Incoming
 			switch r := r.(type) {
 			case Happened:
-				alone(func() { b.event(r.Event) })
+				alone(func() { b.event(ctx, r.Event) })
 				return
 			case Posted:
-				alone(func() { b.delivered(r.Message) })
+				alone(func() { b.delivered(ctx, r.Message) })
 				return
 			case Outgoing:
-				alone(func() { b.say(r.Post) })
+				alone(func() { b.say(ctx, r.Post) })
 				r.Post.OnSent(nil, true) // if shutdown began first
 				return
 			case Reacted:
 				alone(func() { b.react(r) })
+				return
+			case Pressed:
+				alone(func() { b.pressed(ctx, r) })
+				r.Answer("") // if shutdown began first
 				return
 			case Incoming:
 				p = r
 			default:
 				return
 			}
-			msg, ok := b.load(p)
+			msg, ok := b.load(ctx, p)
 			switch {
 			case !ok:
 			case !msg.Addressed:
-				alone(func() { b.overhear(msg) })
+				alone(func() { b.overhear(ctx, msg) })
 			default:
-				if act := b.hooked(msg); !act.IsZero() {
-					alone(func() { b.respond(msg, act, prompt(msg), refs(msg)) })
+				if act := b.hooked(ctx, msg); !act.IsZero() {
+					alone(func() { b.respond(ctx, msg, act, prompt(msg), refs(msg)) })
 					if act.OnSent != nil {
 						act.OnSent(nil, true) // if shutdown began first
 					}
@@ -426,10 +488,11 @@ func (b *Bot) work(rs []Received) {
 	flush()
 }
 
-// safely runs fn, logging a panic without its value rather than letting it
-// end the rest of the work.
-func safely(fn func()) {
-	defer logx.Recover("handling a message")
+// safely runs fn, logging a panic to l without its value rather than
+// letting it end the rest of the work. Like logx.Recover, but on the chat's
+// network's log.
+func safely(l logx.L, fn func()) {
+	defer l.Recover("handling a message")
 	fn()
 }
 
@@ -505,22 +568,29 @@ func merge(msgs []feature.Message) (feature.Message, string) {
 	return m, strings.Join(lines, "\n")
 }
 
-// load completes a message in its chat's slot. An addressed one is logged
-// as it arrives, and reported false if it is a repeat.
-func (b *Bot) load(r Incoming) (feature.Message, bool) {
+// load completes a message in its chat's slot, ctx carrying its log. An
+// addressed one is logged as it arrives, and reported false if it is a
+// repeat.
+func (b *Bot) load(ctx context.Context, r Incoming) (feature.Message, bool) {
 	key := r.Chat.Key()
-	msg, ok := r.Load(b.ctx, func(name, id string) { b.chats.Learn(key, name, id) })
+	l := logx.Ctx(ctx)
+	msg, ok := r.Load(ctx, func(name, id string) { b.chats.Learn(key, name, id) })
 	if !ok || !msg.Addressed {
 		return msg, ok // only one that arrived before the bot's ID was known can be unaddressed
+	}
+	if msg.Chat.GroupID == "" && msg.Edited == 0 && len(msg.Media) == 0 {
+		if cmd, ok := b.keys.command(key, msg.Text); ok { // a key of the DM's keyboard
+			msg.Text = cmd
+		}
 	}
 	edit := ""
 	if msg.Edited != 0 {
 		edit = " (edit)"
 	}
 	if msg.Chat.GroupID != "" {
-		logx.Infof("received group chat%s", edit)
+		l.Infof("received group chat%s", edit)
 	} else {
-		logx.Infof("received dm%s", edit)
+		l.Infof("received dm%s", edit)
 	}
 	// Neither a renamed sender nor two different photos are a repeat.
 	id := msg.Sender + "\x00" + msg.Name + "\x00" + msg.Text
@@ -528,11 +598,11 @@ func (b *Bot) load(r Incoming) (feature.Message, bool) {
 		id += fmt.Sprintf("\x00%s:%t", m.ID, m.Sticker)
 	}
 	if b.gone(msg) {
-		logx.Debugf("ignored a message deleted or edited before it was answered")
+		l.Debugf("ignored a message deleted or edited before it was answered")
 		return msg, false
 	}
 	if b.chats.Repeat(key, id) {
-		logx.Debugf("ignored duplicate")
+		l.Debugf("ignored duplicate")
 		return msg, false
 	}
 	b.replaced(msg)
@@ -560,7 +630,7 @@ const slowHooks = time.Second
 // If the hooks haven't returned after slowHooks, the chat sees the bot
 // typing until they do, as it would while the model answers; quick ones
 // show nothing.
-func (b *Bot) hooked(msg feature.Message) feature.Action {
+func (b *Bot) hooked(ctx context.Context, msg feature.Message) feature.Action {
 	var mu sync.Mutex
 	var stop func()
 	done := false
@@ -580,7 +650,7 @@ func (b *Bot) hooked(msg feature.Message) feature.Action {
 			stop()
 		}
 	}()
-	act := b.onMessage(b.ctx, msg)
+	act := b.onMessage(ctx, msg)
 	if act.OnSent != nil {
 		act.OnSent = once(act.OnSent)
 	}

@@ -1,0 +1,90 @@
+// Package usage answers "/usage", and its aliases "/credits" and
+// "/tokens", without the model: what the model has cost in this chat
+// today, against the daily budget, and the API key's totals for each
+// period the API reports.
+package usage
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/robdevops/signalbot/internal/feature"
+)
+
+// Register adds /usage, /credits and /tokens to h.
+func Register(h feature.Host) error {
+	answer := func(ctx context.Context, m feature.Message, args string) feature.Action {
+		if args != "" {
+			return feature.Action{} // only the command itself; anything more carries on
+		}
+		if h.Info().Model == "" {
+			return feature.Action{Answer: "There's no model, so nothing is spent."}
+		}
+		return feature.Action{Answer: report(h.Usage(ctx, m.Chat, true))}
+	}
+	names := []string{"usage", "credits", "tokens"}
+	for _, n := range names {
+		if err := h.Command(n, answer); err != nil {
+			return err
+		}
+	}
+	h.ListCommands("usage and credits", names...)
+	return nil
+}
+
+// report is the answer: this chat's day, then the key's totals for each
+// period the API reports.
+func report(u feature.Usage) string {
+	var lines []string
+	if u.Tracked {
+		pct := 0.0
+		if u.Limit > 0 {
+			pct = 100 * u.Spent / u.Limit
+		}
+		lines = append(lines, fmt.Sprintf("**This chat today:** $%.2f of $%.2f (%.0f%%) · resets in %s", u.Spent, u.Limit, pct, until(u.Resets)))
+	} else {
+		lines = append(lines, "**This chat today:** not counted, as there's no daily budget (DAILY_BUDGET)")
+	}
+	k := u.Key
+	if k == nil {
+		return strings.Join(append(lines, "**Account:** the API doesn't say what the key has spent"), "\n")
+	}
+	var parts []string
+	for _, p := range []struct {
+		v    *float64
+		name string
+	}{{k.Today, "today"}, {k.Week, "this week"}, {k.Month, "this month"}, {k.Total, "all time"}} {
+		if p.v != nil {
+			parts = append(parts, fmt.Sprintf("$%.2f %s", *p.v, p.name))
+		}
+	}
+	if k.Limit != nil && k.Remaining != nil {
+		left := fmt.Sprintf("$%.2f of $%.2f left", *k.Remaining, *k.Limit)
+		if k.Reset != "" {
+			left += " (resets " + k.Reset + ")"
+		}
+		parts = append(parts, left)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "no figures reported")
+	}
+	return strings.Join(append(lines, "**Account:** "+strings.Join(parts, " · ")), "\n")
+}
+
+// until is d in whole hours, or minutes under an hour.
+func until(d time.Duration) string {
+	if d >= time.Hour {
+		h := int((d + 30*time.Minute) / time.Hour)
+		if h == 1 {
+			return "1 hour"
+		}
+		return fmt.Sprintf("%d hours", h)
+	}
+	m := max(int(d/time.Minute), 1)
+	if m == 1 {
+		return "1 minute"
+	}
+	return fmt.Sprintf("%d minutes", m)
+}

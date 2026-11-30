@@ -21,15 +21,18 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/config"
 	"github.com/robdevops/signalbot/internal/feature"
+	"github.com/robdevops/signalbot/internal/kit/allow"
 	"github.com/robdevops/signalbot/internal/kit/img"
 	"github.com/robdevops/signalbot/internal/kit/logx"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
+
+// log is the network's log: its every line starts with "Signal: ".
+var log = logx.For("signal")
 
 // maxLine caps one JSON-RPC frame from signal-cli, whose bodies, mentions
 // and quotes the sender controls: room for a getAttachment result, the
@@ -60,7 +63,12 @@ type rpcMsg struct {
 // Client is a JSON-RPC client for a signal-cli daemon socket.
 type Client struct {
 	addr         string
-	allowed      map[string]bool // who may DM the bot, by ACI or number
+	dm           allow.Policy  // who may DM the bot (SIGNAL_DM_USERS)
+	groupIDs     groupSet      // the groups the bot answers in (SIGNAL_GROUP_IDS)
+	ignored      ignored       // the unlisted groups a message was ignored in, logged once each
+	refused      allow.Refused // the senders a DM was refused from, logged once each
+	report       atomic.Bool   // the groups the bot is in are yet to be logged this run
+	verdicts     verdicts      // whether a DM's sender is a group admin, lately asked
 	typingEvery  time.Duration
 	writeTimeout time.Duration // writeTimeout; a test's shorter
 	backoff      time.Duration // the first wait before reconnecting; a test's shorter
@@ -82,33 +90,31 @@ type Client struct {
 
 // New makes the client its settings say: SIGNALCLI_SOCKET, host:port
 // (signal-cli's daemon --tcp on this host by default) or a unix socket path,
-// and SIGNAL_DM_USER_IDS, who may DM the bot.
+// SIGNAL_DM_USERS, who may DM the bot: by default a group's admins, and
+// SIGNAL_GROUP_IDS, the groups it answers in: by default any.
 func New(test *config.Test) *Client {
 	addr := config.Env("SIGNALCLI_SOCKET", "127.0.0.1:7583")
-	allowed := map[string]bool{}
-	// Commas, semicolons or any white space, so a CRLF env file or a tab
-	// can't leave an unmatchable ID.
-	for _, id := range strings.FieldsFunc(config.Env("SIGNAL_DM_USER_IDS", ""), func(r rune) bool {
-		return r == ',' || r == ';' || unicode.IsSpace(r)
-	}) {
-		allowed[id] = true
+	dm := allow.Parse(config.Env("SIGNAL_DM_USERS", ""))
+	if dm.None() {
+		log.Warnf("DMs are off: SIGNAL_DM_USERS is none; the bot answers only in groups")
 	}
-	if len(allowed) == 0 {
-		logx.Warnf("DMs are off: SIGNAL_DM_USER_IDS is empty; the bot answers only in groups")
-	} else {
-		ids := fmt.Sprintf("%d IDs", len(allowed))
-		if len(allowed) == 1 {
-			ids = "1 ID"
-		}
-		logx.Noticef("DMs: allowed from %s (SIGNAL_DM_USER_IDS)", ids)
+	c := newClient(addr, dm, test)
+	c.groupIDs = parseGroups(config.Env("SIGNAL_GROUP_IDS", "all"))
+	c.report.Store(true) // once connected, the groups it is in
+	switch {
+	case c.groupIDs.all: // once connected, it warns, with the line to set
+	case len(c.groupIDs.ids) == 0:
+		log.Warnf("groups are off: SIGNAL_GROUP_IDS is none; the bot answers only in DMs")
+	default:
+		log.Noticef("groups: answering in %d listed in SIGNAL_GROUP_IDS, and ignoring any other", len(c.groupIDs.ids))
 	}
-	return newClient(addr, allowed, test)
+	return c
 }
 
 // newClient is New with its settings given.
-func newClient(addr string, allowed map[string]bool, test *config.Test) *Client {
-	c := &Client{addr: addr, allowed: allowed, typingEvery: 10 * time.Second, writeTimeout: writeTimeout, backoff: time.Second, pending: map[string]chan *rpcMsg{},
-		known: make(chan struct{}), test: test}
+func newClient(addr string, dm allow.Policy, test *config.Test) *Client {
+	c := &Client{addr: addr, dm: dm, groupIDs: groupSet{all: true}, typingEvery: 10 * time.Second, writeTimeout: writeTimeout, backoff: time.Second, pending: map[string]chan *rpcMsg{},
+		known: make(chan struct{}), refused: allow.Refused{Setting: "SIGNAL_DM_USERS", L: log}, test: test}
 	c.members.c = c
 	c.names.byID, c.names.numbers, c.names.minRefresh = map[string]rankedName{}, map[string]string{}, 15*time.Second
 	if test != nil && test.ReloadGap > 0 {
@@ -151,7 +157,7 @@ func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
 	for ctx.Err() == nil {
 		conn, err := net.DialTimeout(c.network(), c.addr, 10*time.Second)
 		if err != nil {
-			logx.Warnf("signal-cli connect failed: %v; retrying in %s", err, backoff)
+			log.Warnf("signal-cli connect failed: %v; retrying in %s", err, backoff)
 		} else {
 			began := time.Now()
 			c.serve(ctx, conn, handle)
@@ -173,7 +179,7 @@ func (c *Client) serve(ctx context.Context, conn net.Conn, handle func(bot.Recei
 	c.mu.Lock()
 	c.conn = conn
 	c.mu.Unlock()
-	logx.Noticef("connected to signal-cli at %s", c.addr)
+	log.Noticef("connected to signal-cli at %s", c.addr)
 
 	defer context.AfterFunc(ctx, func() { conn.Close() })()
 	go func() {
@@ -181,22 +187,23 @@ func (c *Client) serve(ctx context.Context, conn net.Conn, handle func(bot.Recei
 		defer cancel()
 		id, err := c.listAccounts(rctx)
 		if err != nil {
-			logx.Errorf("listAccounts failed: %v", err)
+			log.Errorf("listAccounts failed: %v", err)
 			conn.Close()
 			return
 		}
 		c.id.Store(id)
 		c.knownOnce.Do(func() { close(c.known) })
-		logx.Noticef("bot account %s", id)
+		log.Noticef("connected as %s", id)
 		c.refreshSoon() // names, on every (re)connect
 		mctx, mcancel := context.WithTimeout(ctx, 15*time.Second)
 		defer mcancel()
 		c.members.start(mctx, handle) // so the first group update can be told apart
+		c.reportGroups(ctx)
 	}()
 
 	err := readFrames(conn, maxLine, func(line []byte) { c.dispatch(line, handle) }, c.skipped)
 	if err != nil && !errors.Is(err, io.EOF) && ctx.Err() == nil {
-		logx.Warnf("signal-cli read failed: %v; reconnecting", err)
+		log.Warnf("signal-cli read failed: %v; reconnecting", err)
 	}
 	conn.Close()
 	c.mu.Lock()
@@ -249,7 +256,7 @@ func last(b []byte, n int) []byte { return b[max(0, len(b)-n):] }
 // skipped fails the request a frame over maxLine answers, if its ID is
 // found in tail, the frame's end.
 func (c *Client) skipped(tail []byte) {
-	logx.Warnf("signal-cli sent a frame over %d MiB, skipped", maxLine>>20)
+	log.Warnf("signal-cli sent a frame over %d MiB, skipped", maxLine>>20)
 	m := frameID.FindSubmatch(tail)
 	if m == nil {
 		return
@@ -264,10 +271,10 @@ func (c *Client) skipped(tail []byte) {
 }
 
 func (c *Client) dispatch(line []byte, handle func(bot.Received)) {
-	defer logx.Recover("reading a message")
+	defer log.Recover("reading a message")
 	var m rpcMsg
 	if err := json.Unmarshal(line, &m); err != nil {
-		logx.Warnf("bad JSON from signal-cli (%d bytes), ignored", len(line)) // not err: it can quote the frame
+		log.Warnf("bad JSON from signal-cli (%d bytes), ignored", len(line)) // not err: it can quote the frame
 		return
 	}
 	switch {
@@ -299,7 +306,7 @@ func (c *Client) dispatch(line []byte, handle func(bot.Received)) {
 // sendReaction.
 func unmatched(m *rpcMsg) {
 	if m.Error != nil {
-		logx.Errorf("signal-cli request %s failed: %s", m.ID, txt.Clamp(m.Error.Message, 200))
+		log.Errorf("signal-cli request %s failed: %s", m.ID, txt.Clamp(m.Error.Message, 200))
 		return
 	}
 	var r struct {
@@ -312,7 +319,7 @@ func unmatched(m *rpcMsg) {
 	}
 	for _, res := range r.Results {
 		if res.Type != "" && res.Type != "SUCCESS" {
-			logx.Warnf("signal-cli request %s not delivered: %s", m.ID, txt.SafeName(res.Type))
+			log.Warnf("signal-cli request %s not delivered: %s", m.ID, txt.SafeName(res.Type))
 		}
 	}
 }
@@ -464,6 +471,7 @@ type group struct {
 	Name     string   `json:"name"`
 	IsMember bool     `json:"isMember"`
 	Members  []member `json:"members"`
+	Admins   []member `json:"admins"`
 }
 
 type member struct {
@@ -471,23 +479,27 @@ type member struct {
 	Number string `json:"number"`
 }
 
-// groups lists the groups the bot shares with user (an ACI or a number).
+// groups lists the groups the bot shares with user (an ACI or a number),
+// of those it answers in (SIGNAL_GROUP_IDS).
 func (c *Client) groups(ctx context.Context, user string) ([]group, error) {
 	var gs []group
 	if err := c.call(ctx, "listGroups", nil, &gs); err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(gs, func(g group) bool {
-		return !g.IsMember || g.ID == "" || !slices.ContainsFunc(g.Members, func(m member) bool { return is(user, m.UUID, m.Number) })
+		return !g.IsMember || g.ID == "" || !c.groupIDs.has(g.ID) || !slices.ContainsFunc(g.Members, func(m member) bool { return is(user, m.UUID, m.Number) })
 	}), nil
 }
 
-// Groups lists the groups the bot shares with user (an ACI or a number).
+// Groups lists the groups the bot shares with user (an ACI or a number),
+// of those it answers in (SIGNAL_GROUP_IDS), with Admin if user is one
+// of its admins; Signal groups have no mods.
 func (c *Client) Groups(ctx context.Context, user string) ([]feature.Group, error) {
 	gs, err := c.groups(ctx, user)
 	var out []feature.Group
 	for _, g := range gs {
-		out = append(out, feature.Group{ID: g.ID, Name: txt.SafeName(g.Name)})
+		admin := slices.ContainsFunc(g.Admins, func(m member) bool { return is(user, m.UUID, m.Number) })
+		out = append(out, feature.Group{ID: g.ID, Name: txt.SafeName(g.Name), Admin: admin})
 	}
 	return out, err
 }

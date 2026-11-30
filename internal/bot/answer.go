@@ -2,6 +2,7 @@ package bot
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -66,7 +67,14 @@ const (
 // is the message as the model sees it, prompt(msg) for one message; tools
 // are offered by msg.Text alone, what was typed, never a sender's name or a
 // quote. refs names the messages answered, for history (see Forget).
-func (b *Bot) respond(msg feature.Message, act feature.Action, text string, refs []chats.Ref) {
+//
+// ctx carries the chat's log, for the core's lines, the hooks and the model.
+func (b *Bot) respond(ctx context.Context, msg feature.Message, act feature.Action, text string, refs []chats.Ref) {
+	l := logx.Ctx(ctx)
+	if a, ok := b.on(msg.Chat).(Answerer); ok {
+		a.Answering(msg.Chat, msg.Timestamp)
+		defer a.Answered(msg.Chat) // also if nothing is sent, or something below panics
+	}
 	if act.OnSent != nil { // made once by hooked
 		defer act.OnSent(nil, true) // if nothing is sent, also if something below panics
 	}
@@ -75,7 +83,8 @@ func (b *Bot) respond(msg feature.Message, act feature.Action, text string, refs
 		return
 	case act.Answer != "" || len(act.Pictures) > 0:
 		text, _ := captioned(act.Answer, act.Pictures)
-		sent := b.net.Send(msg.Chat, text, act.Pictures, b.chats.Names(msg.Chat.Key()), 0, nil)
+		sent := b.net.Send(msg.Chat, text, act.Pictures, b.chats.Names(msg.Chat.Key()), 0, nil, act.Markup)
+		b.keyboard(l, feature.Post{Chat: msg.Chat, Markup: act.Markup}, sent)
 		if act.OnSent != nil {
 			act.OnSent(sent, len(sent) == 0)
 		}
@@ -89,10 +98,10 @@ func (b *Bot) respond(msg feature.Message, act feature.Action, text string, refs
 	if b.budget != nil {
 		if over, left := b.budget.over(key); over {
 			if b.budget.markTold(key) { // once a day; then a ⏳ until midnight
-				logx.Warnf("a chat reached its daily budget; it is answered again at midnight")
-				b.net.Send(msg.Chat, limitNotice(left), nil, b.chats.Names(key), 0, nil)
+				l.Warnf("a chat reached its daily budget; it is answered again at midnight")
+				b.net.Send(msg.Chat, limitNotice(left), nil, b.chats.Names(key), 0, nil, feature.Markup{})
 			} else if msg.Timestamp != 0 { // a scheduled post can't be reacted to
-				b.net.React(msg.Chat, msg, waiting)
+				b.reactOrSend(msg, waiting)
 			}
 			return
 		}
@@ -109,16 +118,16 @@ func (b *Bot) respond(msg feature.Message, act feature.Action, text string, refs
 	for {
 		if act.ToolChoice != "" && !b.callsTools.Load() {
 			stop()
-			b.net.Send(msg.Chat, noTools, nil, b.chats.Names(key), 0, nil)
+			b.net.Send(msg.Chat, noTools, nil, b.chats.Names(key), 0, nil, feature.Markup{})
 			return
 		}
-		if t = b.buildTurn(msg, text); t.empty(msg) {
+		if t = b.buildTurn(ctx, msg, text); t.empty(msg) {
 			return
 		}
 		var tools []feature.Tool
 		offered, tools = b.offer(key, msg.Text, act.ToolChoice, t.content)
-		reply, err = b.ai.Ask(b.ctx, model.Request{
-			System:     b.system(offered, msg.Chat.GroupID == ""),
+		reply, err = b.ai.Ask(ctx, model.Request{
+			System:     b.system(msg.Chat, offered),
 			History:    contextBlocks(b.chats.History(key)),
 			Text:       strings.TrimSpace(t.asked) + nudge,
 			Images:     t.images,
@@ -129,11 +138,11 @@ func (b *Bot) respond(msg feature.Message, act feature.Action, text string, refs
 		if b.budget != nil && reply.Costed { // every request counts, a failed or rejected one too
 			b.budget.add(key, reply.Cost)
 		}
-		off, again := b.fallBack(err, imagesOff)
+		off, again := b.fallBack(l, err, imagesOff)
 		if err == nil && nudge == "" && b.ignoredRequest(offered, msg, reply) {
 			// The words that offered a tool ask for something, so a lone
 			// emoji would leave the request unanswered: once more, told so.
-			logx.Infof("a lone emoji for a message that matched a tool's words; asking again")
+			l.Infof("a lone emoji for a message that matched a tool's words; asking again")
 			nudge = "\n" + askedForMore
 			continue
 		}
@@ -144,12 +153,12 @@ func (b *Bot) respond(msg feature.Message, act feature.Action, text string, refs
 	}
 	stop()
 	if err != nil {
-		logx.Errorf("model error after %.1fs: %v", time.Since(start).Seconds(), err)
+		l.Errorf("model error after %.1fs: %v", time.Since(start).Seconds(), err)
 		answer := sorry
 		if errors.Is(err, model.ErrTooManyRounds) {
 			answer = tooManyRounds
 		}
-		b.net.Send(msg.Chat, answer, nil, b.chats.Names(key), 0, nil)
+		b.net.Send(msg.Chat, answer, nil, b.chats.Names(key), 0, nil, feature.Markup{})
 		return
 	}
 	b.followUp(key, offered, msg.Text, reply.ToolsUsed)
@@ -160,8 +169,8 @@ func (b *Bot) respond(msg feature.Message, act feature.Action, text string, refs
 		emoji := strings.TrimSpace(reply.Text)
 		b.chats.Add(key, start, msg.Expires, chats.Entry{Role: "user", Content: strings.TrimSpace(t.kept), Refs: refs},
 			chats.Entry{Role: "assistant", Content: "[reacted " + emoji + "]"})
-		logx.Infof("reacting instead of replying")
-		b.net.React(msg.Chat, msg, emoji)
+		l.Infof("reacting instead of replying")
+		b.reactOrSend(msg, emoji)
 		return
 	}
 	sent, kept := captioned(reply.Text, reply.Pictures)
@@ -218,10 +227,10 @@ type turn struct {
 // buildTurn asks the OnTurn hooks what msg carries, text being the message
 // as the model sees it, and leaves out what the model can't take now:
 // images or files once off, and files past maxFileBytes, with a note.
-func (b *Bot) buildTurn(msg feature.Message, text string) turn {
+func (b *Bot) buildTurn(ctx context.Context, msg feature.Message, text string) turn {
 	t := turn{asked: text, kept: text}
 	for _, fn := range b.turns {
-		a := fn(b.ctx, msg)
+		a := fn(ctx, msg)
 		if a.Note != "" {
 			t.asked, t.kept, t.added = t.asked+"\n"+a.Note, t.kept+"\n"+cmp.Or(a.HistoryNote, a.Note), true
 		}
@@ -237,7 +246,7 @@ func (b *Bot) buildTurn(msg feature.Message, text string) turn {
 	}
 	var left int
 	if t.files, left = fitFiles(t.files); left > 0 {
-		logx.Warnf("%d of the files left out: together they are over %d MB", left, maxFileBytes>>20)
+		logx.Ctx(ctx).Warnf("%d of the files left out: together they are over %d MB", left, maxFileBytes>>20)
 		note := fmt.Sprintf("[%d of the files attached left out: together they are over %d MB]", left, maxFileBytes>>20)
 		t.asked, t.kept = t.asked+"\n"+note, t.kept+"\n"+note
 	}
@@ -258,8 +267,9 @@ func (t turn) empty(msg feature.Message) bool {
 // files; if this turn turned images off (imagesOff) and the request without
 // them is rejected for its files or tools, they are turned back on, since
 // they weren't the problem. That ends: what is off is never sent again, and
-// images come back once.
-func (b *Bot) fallBack(err error, imagesOff bool) (off string, again bool) {
+// images come back once. It logs to l, the log of the chat whose request
+// it was.
+func (b *Bot) fallBack(l logx.L, err error, imagesOff bool) (off string, again bool) {
 	on, what := &b.images, "images"
 	switch {
 	case errors.Is(err, model.ErrFiles), errors.Is(err, model.ErrTools):
@@ -270,7 +280,7 @@ func (b *Bot) fallBack(err error, imagesOff bool) (off string, again bool) {
 		}
 		if imagesOff {
 			b.images.Store(true)
-			logx.Infof("images are on again: the request without them was rejected too")
+			l.Infof("images are on again: the request without them was rejected too")
 		}
 	case !errors.Is(err, model.ErrImages):
 		return "", false
@@ -278,7 +288,7 @@ func (b *Bot) fallBack(err error, imagesOff bool) (off string, again bool) {
 	if !on.CompareAndSwap(true, false) {
 		return "", true
 	}
-	logx.Warnf("the model's API rejected a request with %s, so %s are off: %v", what, what, err)
+	l.Warnf("the model's API rejected a request with %s, so %s are off: %v", what, what, err)
 	return what, true
 }
 
@@ -401,12 +411,14 @@ func contextBlocks(h []chats.Entry) []chats.Entry {
 	return out
 }
 
-// system is the system prompt: the base rules with the network's line (and
-// the source rule when there are tools), the tools line, the offered groups' lines, MODEL_SYSTEM_PROMPT and the intro,
-// the DM's one if dm.
-func (b *Bot) system(offered []int, dm bool) string {
+// system is the system prompt for chat: the base rules with its network's
+// line (and the source rule when there are tools), the tools line, the
+// offered groups' lines, MODEL_SYSTEM_PROMPT and the intro there, the DM's
+// one in a DM.
+func (b *Bot) system(chat feature.Chat, offered []int) string {
+	net, dm := b.on(chat), chat.GroupID == ""
 	p := basePrompt
-	if n := b.net.Prompt(); n != "" {
+	if n := net.Prompt(); n != "" {
 		p += " " + n
 	}
 	p += " " + mentionPrompt
@@ -437,13 +449,16 @@ func (b *Bot) system(offered []int, dm bool) string {
 	// the API's cache; the intro last, for its tests.
 	p += "\nToday is " + b.now().Format("Monday 2 January 2006 (MST)") + "."
 	// Quoted, so a newline or quote in the name or INTRO can't escape it.
-	return p + "\nIf asked to introduce yourself, reply with exactly this text and nothing else: " + strconv.Quote(b.intro(dm))
+	return p + "\nIf asked to introduce yourself, reply with exactly this text and nothing else: " + strconv.Quote(b.introOn(net, dm))
 }
 
 // intro is INTRO with {name}, {model}, {tools} and {more} filled in, with
 // the DM-only lines if dm: what the model says when asked to introduce
-// itself, which features may also send.
-func (b *Bot) intro(dm bool) string {
+// itself, which features may also send. On several networks, the first's
+// name; introOn is a network's.
+func (b *Bot) intro(dm bool) string { return b.introOn(b.net, dm) }
+
+func (b *Bot) introOn(net Network, dm bool) string {
 	model := b.cfg.Model[strings.LastIndex(b.cfg.Model, "/")+1:] // without the provider
 	if b.ai == nil {
 		model = "no model"
@@ -455,7 +470,7 @@ func (b *Bot) intro(dm bool) string {
 		}
 	}
 	more := "\n\n" + strings.Join(lines, "\n\n") + "\n\n" // each feature line padded with blank lines
-	s := strings.NewReplacer("{name}", b.net.BotName(), "{model}", model, "{more}", more,
+	s := strings.NewReplacer("{name}", net.BotName(), "{model}", model, "{more}", more,
 		"{tools}", cmp.Or(strings.Join(b.toolNames(false), "\n\n"), "none")).Replace(b.cfg.Intro)
 	s = lineEnds.ReplaceAllString(s, "\n")
 	return strings.TrimSpace(blankLines.ReplaceAllString(s, "\n\n")) // never two blank lines in a row
@@ -465,3 +480,13 @@ var (
 	lineEnds   = regexp.MustCompile(`[ \t]*\n[ \t]*`) // spaces either side of a line break
 	blankLines = regexp.MustCompile(`\n{3,}`)         // two or more blank lines in a row
 )
+
+// reactOrSend puts the core's own emoji on msg, or, where the network
+// refuses it as a reaction (Telegram allows only some), sends it as a
+// message instead, so it is still seen. A reaction that failed otherwise
+// (logged by the network) posts nothing.
+func (b *Bot) reactOrSend(msg feature.Message, emoji string) {
+	if _, refused := b.net.React(msg.Chat, msg, emoji); refused {
+		b.net.Send(msg.Chat, emoji, nil, nil, 0, nil, feature.Markup{})
+	}
+}

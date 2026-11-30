@@ -76,12 +76,12 @@ func TestImports(t *testing.T) {
 				ok = under(imp, "addon")
 			case under(dir, "internal/feature"):
 				ok = under(imp, "internal/feature") || under(imp, "internal/kit")
-			case under(dir, "internal/signal"), under(dir, "internal/telegram"):
+			case under(dir, "internal/signal"), under(dir, "internal/telegram"), under(dir, "internal/discord"), under(dir, "internal/slack"):
 				ok = under(imp, "internal/feature") || under(imp, "internal/kit") || imp == "internal/config" || imp == "internal/bot"
 			case under(dir, "internal/kit"), dir == "internal/config":
 				ok = under(imp, "internal/kit")
 			default:
-				ok = dir == "." || !under(imp, "internal/features") && !under(imp, "internal/signal") && !under(imp, "internal/telegram")
+				ok = dir == "." || !under(imp, "internal/features") && !under(imp, "internal/signal") && !under(imp, "internal/telegram") && !under(imp, "internal/discord") && !under(imp, "internal/slack")
 			}
 			if !ok {
 				t.Errorf("%s imports %s", p, imp)
@@ -117,6 +117,27 @@ func TestNoFeatureWordsInTheCore(t *testing.T) {
 	}
 }
 
+// No Go file, core or feature, test or not, is written for one bot built on
+// signalbot: a role is an MCP server and its config, served by the
+// features any bot can use.
+func TestNoRolesInTheCode(t *testing.T) {
+	roles := regexp.MustCompile(`(?i)ecobot|finbot|ecobridge`)
+	for _, p := range goFiles(t) {
+		if p == "internal/arch/arch_test.go" {
+			continue
+		}
+		data, err := os.ReadFile(root + "/" + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if w := roles.FindString(line); w != "" {
+				t.Errorf("%s:%d mentions %q", p, i+1, w)
+			}
+		}
+	}
+}
+
 // Every setting the bot reads is in docs/CONFIGURATION.md's table: each
 // one its code names to Env, the core's (and number's, in config) and each
 // feature's.
@@ -139,7 +160,7 @@ func TestSettingsAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"MAX_CONCURRENCY", "SIGNAL_DM_USER_IDS", "MCP_CONFIG"} { // one each from config, signal and a feature
+	for _, s := range []string{"MAX_CONCURRENCY", "SIGNAL_DM_USERS", "MCP_CONFIG"} { // one each from config, signal and a feature
 		if !slices.Contains(settings, s) {
 			t.Fatalf("%s not found in %v", s, settings)
 		}

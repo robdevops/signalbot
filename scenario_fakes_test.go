@@ -44,6 +44,7 @@ const (
 	idAlice = "3b1f6c2e-7a4d-4e58-9c13-0d2a5b8e71f4"
 	idBob   = "99999999-8888-7777-6666-555555555555"
 	idGroup = "dGVzdC1ncm91cC1pZC1maXh0dXJlLTAwMDAwMDAwMDA="
+	idOther = "b3RoZXItZ3JvdXAtaWQtZml4dHVyZS0wMDAwMDAwMDA=" // a second group, which listGroups lists with OtherGroup
 
 	// scenarioModel is the model the bot runs unless a scenario sets MODEL.
 	scenarioModel = "test/test-model"
@@ -58,8 +59,8 @@ const (
 // world is what a scenario starts the bot in.
 type world struct {
 	// Env holds the bot's settings as environment variables. MODEL defaults
-	// to scenarioModel and SIGNAL_DM_USER_IDS to Alice; everything else to
-	// the bot's own defaults.
+	// to scenarioModel, SIGNAL_DM_USERS to Alice and SIGNAL_GROUP_IDS to the
+	// test group; everything else to the bot's own defaults.
 	Env map[string]string
 	// Vision says the model list shows the model accepting images.
 	Vision bool
@@ -109,6 +110,16 @@ type world struct {
 	// Members are who listGroups lists in the test group at first: Alice,
 	// Bob and the bot if unset.
 	Members []string
+	// Admins are who listGroups lists as the test group's admins at first;
+	// no one if unset.
+	Admins []string
+	// OtherGroup makes listGroups list a second group the bot is in,
+	// idOther, "Other group", with Alice, Bob and the bot, and OtherAdmins
+	// its admins.
+	OtherGroup  bool
+	OtherAdmins []string
+	// GroupsFail makes every listGroups fail.
+	GroupsFail bool
 }
 
 // harness is a running bot and its fakes.
@@ -120,6 +131,7 @@ type harness struct {
 	mu        sync.Mutex
 	conn      net.Conn          // the bot's current signal-cli connection
 	members   []string          // who listGroups lists in the test group; nil for Alice, Bob and the bot
+	admins    []string          // who listGroups lists as its admins
 	conns     int               // connections accepted
 	calls     []rpcCall         // every request the bot made to signal-cli
 	contacts  map[string]string // the contact list, by id
@@ -199,7 +211,7 @@ func newHarness(t *testing.T, w world) *harness {
 	if w.StateDir == "" {
 		w.StateDir = t.TempDir()
 	}
-	h := &harness{t: t, w: w, contacts: map[string]string{}, handled: make(chan struct{}, 64)}
+	h := &harness{t: t, w: w, contacts: map[string]string{}, admins: w.Admins, handled: make(chan struct{}, 64)}
 	h.keepExact("My Daily Life", "❤️", "🕵️") // the sticker pack the fake signal-cli lists
 	if !w.NoBotName {
 		h.contacts[idBot] = "Botty"
@@ -219,7 +231,11 @@ func newHarness(t *testing.T, w world) *harness {
 // env is the bot's settings: the scenario's, over the harness defaults,
 // with the state directory always w.StateDir.
 func (h *harness) env() map[string]string {
-	e := map[string]string{"MODEL": scenarioModel, "SIGNAL_DM_USER_IDS": idAlice}
+	// SCHEDULE_ALLOWED_USERS is all, so group schedules don't wait on a
+	// network's admins; scenarios of who may schedule set it themselves.
+	// SIGNAL_GROUP_IDS lists the test group, as recommended, so startup
+	// logs no suggestion; scenarios of it set it themselves.
+	e := map[string]string{"MODEL": scenarioModel, "SIGNAL_DM_USERS": idAlice, "SCHEDULE_ALLOWED_USERS": "all", "SIGNAL_GROUP_IDS": idGroup}
 	maps.Copy(e, h.w.Env)
 	e["STATE_DIRECTORY"] = h.w.StateDir
 	return e
@@ -291,11 +307,27 @@ func (h *harness) serveSignal(c net.Conn) {
 			result = `[{"packId":"0000aaaa","title":"Dogs","stickers":[]},` +
 				`{"packId":"00aabbccddeeff00","title":"My Daily Life","stickers":[{"id":1,"emoji":"❤️"},{"id":2,"emoji":"🕵️"}]}]`
 		case "listGroups":
+			if h.w.GroupsFail {
+				h.write(c, fmt.Sprintf(`{"jsonrpc":"2.0","error":{"code":-1,"message":"Failed to list groups"},"id":%s}`, req.ID))
+				continue
+			}
 			var ms []string
 			for _, id := range h.groupMembers() {
 				ms = append(ms, `{"uuid":"`+id+`"}`)
 			}
-			result = `[{"id":"` + idGroup + `","name":"Test group","isMember":true,"members":[` + strings.Join(ms, ",") + `]}]`
+			var as []string
+			for _, id := range h.groupAdmins() {
+				as = append(as, `{"number":null,"uuid":"`+id+`"}`)
+			}
+			result = `[{"id":"` + idGroup + `","name":"Test group","isMember":true,"members":[` + strings.Join(ms, ",") + `],"admins":[` + strings.Join(as, ",") + `]}`
+			if h.w.OtherGroup {
+				var oas []string
+				for _, id := range h.w.OtherAdmins {
+					oas = append(oas, `{"number":null,"uuid":"`+id+`"}`)
+				}
+				result += `,{"id":"` + idOther + `","name":"Other group","isMember":true,"members":[{"uuid":"` + idAlice + `"},{"uuid":"` + idBob + `"},{"uuid":"` + idBot + `"}],"admins":[` + strings.Join(oas, ",") + `]}`
+			}
+			result += "]"
 		case "send":
 			if fail {
 				h.write(c, fmt.Sprintf(`{"jsonrpc":"2.0","error":{"code":-1,"message":"Failed to send message"},"id":%s}`, req.ID))
@@ -442,6 +474,20 @@ func (h *harness) groupMembers() []string {
 		return h.w.Members
 	}
 	return []string{idAlice, idBob, idBot}
+}
+
+// groupAdmins is who listGroups lists as the test group's admins.
+func (h *harness) groupAdmins() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.admins
+}
+
+// setAdmins sets who the fake signal-cli lists as the test group's admins.
+func (h *harness) setAdmins(ids ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.admins = ids
 }
 
 // setMembers sets who the fake signal-cli lists in the test group.
@@ -606,6 +652,10 @@ func (h *harness) startModel() {
 		}
 		if r.Header.Get("Authorization") != want {
 			http.Error(w, `{"error":{"message":"no auth"}}`, http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/key") { // OpenRouter's key usage
+			io.WriteString(w, `{"data":{"usage":40,"usage_daily":3.41,"usage_weekly":12.8,"usage_monthly":18.2,"limit":100,"limit_remaining":81.8,"limit_reset":"monthly"}}`)
 			return
 		}
 		if r.Method == http.MethodGet {
@@ -1075,19 +1125,33 @@ func containsAll(s string, parts []string) bool {
 	return true
 }
 
+// A network's name before a line, and the core's lines about a chat that
+// must start with one.
+var (
+	netPrefix   = `(Signal|Telegram|Discord|Slack): `
+	twoPrefixes = regexp.MustCompile(`^` + netPrefix + netPrefix)
+	chatLine    = regexp.MustCompile(`received (dm|group chat)|^(\S+: )?reply [0-9.]+s, tokens`)
+	chatLineOK  = regexp.MustCompile(`^` + netPrefix + `(received (dm|group chat)( \(edit\))?|reply [0-9.]+s, tokens .*)$`)
+)
+
 // checkNoSecretsLogged fails if any message or reply text reached the log,
 // or anyone's name or ID but the bot's, except the ID in a line about a DM
-// from someone not in SIGNAL_DM_USER_IDS.
+// from someone SIGNAL_DM_USERS doesn't allow. It also fails if a line
+// starts with a network's name twice, or a "received" or "reply" line
+// doesn't start with one.
 func (h *harness) checkNoSecretsLogged() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, l := range h.logs {
+		if twoPrefixes.MatchString(l.Text) || chatLine.MatchString(l.Text) && !chatLineOK.MatchString(l.Text) {
+			h.t.Errorf("a line not prefixed exactly once with its network: %q", l.Text)
+		}
 		for _, s := range h.secrets {
 			if strings.Contains(l.Text, s) {
 				h.t.Errorf("message text %q reached the log: %q", s, l.Text)
 			}
 		}
-		if strings.Contains(l.Text, "not in SIGNAL_DM_USER_IDS") {
+		if strings.Contains(l.Text, "SIGNAL_DM_USERS doesn't allow it") {
 			continue
 		}
 		for p := range h.people {

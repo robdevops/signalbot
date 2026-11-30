@@ -52,19 +52,29 @@ type server struct {
 	Instructions *string                `json:"instructions"` // a system-prompt line while its tools are offered; unset: the server's own, "": none
 	Keywords     []string               `json:"keywords"`     // if set, its tools are offered only when a message has one of these words
 	Addon        *addonConfig           `json:"addon"`        // set for an addon
+	Name         string                 `json:"name"`         // its name for people, in messages and lists; unset: the server's title, else its key
+	Feed         *feedConfig            `json:"feed"`         // a resource of items it posts to the chats that subscribe
+	Keyboard     [][]string             `json:"keyboard"`     // labels and the commands they send, on a DM's reply keyboard
 }
 
 // chatCommand makes "/name ..." a turn in which the model must call tool,
-// or, if direct, an addon's tool the bot calls itself, without the model.
+// or, if direct, a tool the bot calls itself, without the model: an
+// addon's, given the text and the chat's context, or a plain server's,
+// given args, with the text after the command as arg (one of values, if
+// set), or a resource the bot reads.
 // With require_arg, a bare "/name" is answered by the bot, not the model,
 // showing example if set. A direct command's timeout is how long its call
 // may take, from 1s to 2m; unset, directTimeout.
 type chatCommand struct {
-	Tool       string `json:"tool"`
-	RequireArg bool   `json:"require_arg"`
-	Example    string `json:"example"`
-	Direct     bool   `json:"direct"`
-	Timeout    string `json:"timeout"`
+	Tool       string         `json:"tool"`
+	RequireArg bool           `json:"require_arg"`
+	Example    string         `json:"example"`
+	Direct     bool           `json:"direct"`
+	Timeout    string         `json:"timeout"`
+	Args       map[string]any `json:"args"`     // a plain server's direct tool's arguments
+	Arg        string         `json:"arg"`      // the argument the text after the command fills
+	Values     []string       `json:"values"`   // the values arg may take; unset: any text
+	Resource   string         `json:"resource"` // a resource a plain server's direct command reads, in place of a tool
 
 	timeout time.Duration // Timeout, read; 0 if unset
 }
@@ -74,8 +84,9 @@ type chatCommand struct {
 // MCP clients write that the bot has no use for, so a pasted entry starts.
 var (
 	settings = []string{"url", "headers", "command", "args", "env", "allowed_tools", "blocked_tools",
-		"instructions", "keywords", "chat_commands", "disabled", "addon"}
-	commandSettings = []string{"tool", "require_arg", "example", "direct", "timeout"}
+		"instructions", "keywords", "chat_commands", "disabled", "addon", "name", "feed", "keyboard"}
+	feedSettings    = []string{"resource", "command"}
+	commandSettings = []string{"tool", "require_arg", "example", "direct", "timeout", "args", "arg", "values", "resource"}
 	ignored         = []string{"type", "transport", "timeout", "alwaysAllow", "autoApprove", "description"}
 )
 
@@ -102,8 +113,8 @@ func Register(h feature.Host) error {
 		return err
 	}
 	if h.Info().Model == "" {
-		logx.Warnf("MCP_CONFIG is set but no model is configured, so only addon servers were started")
-		maps.DeleteFunc(servers, func(_ string, s server) bool { return s.Addon == nil })
+		logx.Warnf("MCP_CONFIG is set but no model is configured, so only addon servers and those with direct commands were started")
+		maps.DeleteFunc(servers, func(_ string, s server) bool { return s.Addon == nil && s.Feed == nil && !plainDirects(s) })
 	}
 	addons := false
 	for _, s := range servers {
@@ -124,22 +135,53 @@ func Register(h feature.Host) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.Go(func(life context.Context) { <-life.Done(); cancel() })
-	if err := start(ctx, h, path, servers, k); err != nil {
+	var again *reruns // with buttons, direct commands' and feed charts' posts, to make again
+	if h.Info().Caps.Buttons && slices.ContainsFunc(slices.Collect(maps.Values(servers)), func(s server) bool { return plainDirects(s) || s.Feed != nil }) {
+		if store, err := h.Store("mcp-posts"); err != nil {
+			logx.Errorf("direct commands and feed charts have no buttons: their posts can't be kept: %v", err)
+		} else {
+			again = newReruns(h, store)
+			h.OnPress(again.press)
+		}
+	}
+	var fd *feeds // the servers' feeds, and the chats subscribed
+	if slices.ContainsFunc(slices.Collect(maps.Values(servers)), func(s server) bool { return s.Feed != nil }) {
+		if store, err := h.Store("mcp-feeds"); err != nil {
+			logx.Errorf("feeds are off: what they sent and who subscribed can't be kept: %v", err)
+		} else {
+			fd = newFeeds(h, store)
+			fd.again = again
+			h.OnPress(fd.press)
+			h.OnMessage(fd.seen)
+		}
+	}
+	if err := start(ctx, h, path, servers, k, again, fd); err != nil {
 		return err
 	}
+	keyboard(h, servers)
 	if k != nil && len(k.addons) > 0 {
 		// After the chat commands, so a command is never a watch's.
-		h.OnMessage(func(_ context.Context, m feature.Message) feature.Action {
+		h.OnMessage(func(ctx context.Context, m feature.Message) feature.Action {
 			for _, a := range k.addons {
-				if act := a.claim(m); !act.IsZero() {
+				if act := a.claim(ctx, m); !act.IsZero() {
 					return act
 				}
 			}
 			return feature.Action{}
 		})
-		h.OnEvent(func(_ context.Context, e feature.Event) string {
+		if h.Info().Caps.Buttons {
+			h.OnPress(func(ctx context.Context, p feature.Press) (string, bool) {
+				for _, a := range k.addons {
+					if answer, ok := a.press(ctx, p); ok {
+						return answer, true
+					}
+				}
+				return "", false
+			})
+		}
+		h.OnEvent(func(ctx context.Context, e feature.Event) string {
 			for _, a := range k.addons {
-				if a.reacted(e) {
+				if a.reacted(ctx, e) {
 					break
 				}
 			}
@@ -148,6 +190,11 @@ func Register(h feature.Host) error {
 		h.Go(k.run)
 	}
 	return nil
+}
+
+// plainDirects reports whether s is a plain server with direct commands.
+func plainDirects(s server) bool {
+	return s.Addon == nil && slices.ContainsFunc(slices.Collect(maps.Values(s.ChatCommands)), func(c chatCommand) bool { return c.Direct })
 }
 
 func load(path string) (map[string]server, error) {
@@ -196,8 +243,16 @@ func load(path string) (map[string]server, error) {
 				return nil, bad("chat command %q: %v", txt.Clamp(n, 40), err)
 			}
 			cc := s.ChatCommands[n]
-			if cc.Direct && s.Addon == nil {
-				return nil, bad("chat command %q is direct, which needs an addon block", txt.Clamp(n, 40))
+			plain := cc.Args != nil || cc.Arg != "" || cc.Values != nil || cc.Resource != ""
+			switch {
+			case plain && (!cc.Direct || s.Addon != nil):
+				return nil, bad("chat command %q: args, arg, values and resource are for a direct command of a server without an addon block", txt.Clamp(n, 40))
+			case cc.Resource != "" && (cc.Tool != "" || cc.Arg != "" || cc.Args != nil):
+				return nil, bad("chat command %q: a resource takes no tool, arg or args", txt.Clamp(n, 40))
+			case cc.Values != nil && cc.Arg == "":
+				return nil, bad("chat command %q: values without the arg they are for", txt.Clamp(n, 40))
+			case cc.Tool == "" && cc.Resource == "":
+				return nil, bad("chat command %q needs a tool", txt.Clamp(n, 40))
 			}
 			if _, set := c["timeout"]; set {
 				if !cc.Direct {
@@ -209,6 +264,19 @@ func load(path string) (map[string]server, error) {
 				}
 				cc.timeout = d
 				s.ChatCommands[n] = cc
+			}
+		}
+		if why := checkKeyboard(s.Keyboard); why != "" {
+			return nil, bad("%s", why)
+		}
+		if s.Feed != nil {
+			var entry map[string]json.RawMessage
+			json.Unmarshal(raw.Servers[name]["feed"], &entry)
+			if err := unknown(entry, feedSettings); err != nil {
+				return nil, bad("feed: %v", err)
+			}
+			if s.Feed.Resource == "" {
+				return nil, bad("feed needs a resource")
 			}
 		}
 		switch {
@@ -282,16 +350,19 @@ const maxInstructions = 1000
 type handshake struct {
 	instructions string
 	title        string // its name for people, its title or else its name; "" if neither
+	version      string // the version it says it is; "" if none
 	addon        bool   // it speaks signalbot's extension, at the bot's version
 	subscribe    bool   // it takes resource subscriptions
 }
 
 // botInfo is what the bot tells a server of itself in the handshake.
 type botInfo struct {
-	version string // the bot's version, "dev" if unknown
-	network string // the chat network, as Info names it, for addons
-	addon   bool   // the server has an addon block: offer what addons get
-	sample  bool   // the addon may ask the bot's model: offer sampling
+	version  string   // the bot's version, "dev" if unknown
+	network  string   // the chat network, as Info names it, for addons; on several, the first
+	networks []string // every network, when on more than one
+	addon    bool     // the server has an addon block: offer what addons get
+	buttons  bool     // a network of the bot's shows buttons under a post
+	sample   bool     // the addon may ask the bot's model: offer sampling
 }
 
 // initialize performs the MCP handshake, as self, offering signalbot's
@@ -300,7 +371,7 @@ type botInfo struct {
 // server said of itself.
 func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	caps := map[string]any{"experimental": map[string]any{
-		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, WatchReplies: self.addon, WatchReactions: self.addon},
+		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons},
 	}}
 	if self.sample {
 		caps["sampling"] = map[string]any{}
@@ -316,8 +387,9 @@ func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	var r struct {
 		Instructions string `json:"instructions"`
 		ServerInfo   struct {
-			Name  string `json:"name"`
-			Title string `json:"title"`
+			Name    string `json:"name"`
+			Title   string `json:"title"`
+			Version string `json:"version"`
 		} `json:"serverInfo"`
 		Capabilities struct {
 			Experimental map[string]json.RawMessage `json:"experimental"`
@@ -332,6 +404,7 @@ func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	return handshake{
 		instructions: strings.TrimSpace(r.Instructions),
 		title:        txt.SafeName(cmp.Or(r.ServerInfo.Title, r.ServerInfo.Name)),
+		version:      txt.Clamp(txt.SafeName(r.ServerInfo.Version), 60),
 		addon:        addon,
 		subscribe:    r.Capabilities.Resources.Subscribe,
 	}, c.notify(ctx, "notifications/initialized", nil)
@@ -378,9 +451,12 @@ func modelName(server, tool string) string {
 // While the model can't call tools, only direct commands are registered;
 // with no model, no tools are offered. k keeps the addons' state, nil to
 // run addons as plain servers; each addon started joins it.
-func start(ctx context.Context, h feature.Host, path string, servers map[string]server, k *keeper) error {
+func start(ctx context.Context, h feature.Host, path string, servers map[string]server, k *keeper, again *reruns, fd *feeds) error {
 	info := h.Info()
-	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network}
+	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons}
+	if len(info.Networks) > 1 {
+		base.networks = info.Networks
+	}
 	type owner struct{ server, tool string }
 	taken := map[string]owner{} // the model's names for tools, and whose they are
 	var cmds []string           // for the startup line
@@ -426,8 +502,10 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 		if err != nil {
 			gt.open(nil)
 			logx.Errorf("MCP server %s unavailable, its tools are left out: %s", name, describe(err, cfg.Addon != nil))
+			delete(servers, name) // so no key of its keyboard sends a command it never registered
 			continue
 		}
+		logx.Noticef("MCP server %s: version %s", name, cmp.Or(hs.version, "unknown"))
 		for list, names := range map[string][]string{"allowed_tools": cfg.AllowedTools, "blocked_tools": cfg.BlockedTools} {
 			for _, want := range names {
 				if !slices.ContainsFunc(listed, func(t tool) bool { return t.Name == want }) {
@@ -442,14 +520,17 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 		case !hs.addon:
 			logx.Warnf("MCP server %s has an addon block but doesn't speak signalbot's addon extension (version %d), so it runs as a plain server", name, ext.Version)
 		case k != nil:
-			bot := map[string]bool{}
+			bot, only := map[string]bool{}, map[string]bool{}
 			for _, t := range listed {
 				if t.forBot() {
 					bot[t.Name] = true
+					only[t.Name] = !t.forModel()
 				}
 			}
-			a = newAddon(name, cmp.Or(hs.title, name), *cfg.Addon, k.doc.Secret, c, bot)
+			a = newAddon(name, cmp.Or(cfg.Name, hs.title, name), *cfg.Addon, k.doc.Secret, c, bot)
+			a.only = only
 			a.host, a.changed, a.dirty = h, k.changed, c.(*stdioConn).updated
+			a.networks = len(info.Networks) > 1
 			a.restore(k.doc.Addons[name])
 			gt.open(a)
 			k.addons = append(k.addons, a)
@@ -490,13 +571,26 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 		if a != nil {
 			logx.Noticef("%s: an addon, with tools for the bot: %s", label, cmp.Or(strings.Join(slices.Sorted(maps.Keys(a.bot)), ", "), "none"))
 		}
-		var own []string // its chat commands, as "/name"
+		var own []string       // its chat commands, as "/name"
+		var plain *plainDirect // a server without an addon block; one whose addon features are off has no direct commands
+		if cfg.Addon == nil {
+			plain = newPlainDirect(name, cmp.Or(cfg.Name, hs.title, name), c, again)
+		}
+		has := map[string]bool{}
+		for _, t := range listed {
+			has[t.Name] = true
+		}
 		for _, n := range slices.Sorted(maps.Keys(cfg.ChatCommands)) {
 			cc := cfg.ChatCommands[n]
 			if !cc.Direct && !info.CallsTools {
 				continue // a command would force a tool the model can't call
 			}
-			if cmd := command(h, name, n, cc, models, a); cmd != "" {
+			if cmd := command(h, name, n, cc, models, a, plain, has); cmd != "" {
+				own = append(own, cmd)
+			}
+		}
+		if cfg.Feed != nil && fd != nil {
+			if cmd := fd.add(name, cmp.Or(cfg.Name, hs.title, name), *cfg.Feed, c, has); cmd != "" {
 				own = append(own, cmd)
 			}
 		}
@@ -581,13 +675,17 @@ func keywords(words []string) *regexp.Regexp {
 // bot may call; any other has the model call a tool it is offered. One that
 // can't be used (such a tool missing, or a bad or taken name) is logged and
 // skipped, returning "".
-func command(h feature.Host, server, n string, c chatCommand, models map[string]string, a *addon) string {
+func command(h feature.Host, server, n string, c chatCommand, models map[string]string, a *addon, plain *plainDirect, has map[string]bool) string {
 	name := strings.ToLower(strings.TrimPrefix(n, "/"))
 	model, offered := models[c.Tool]
 	switch {
-	case c.Direct && a == nil:
+	case c.Direct && a == nil && plain == nil:
 		logx.Warnf("MCP server %s: chat command /%s is direct, but the server's addon features are off; skipped", server, txt.Clamp(name, 40))
 		return ""
+	case c.Direct && a == nil && c.Tool != "" && !has[c.Tool]:
+		logx.Warnf("MCP server %s: chat command /%s names tool %q, which the server doesn't have; skipped", server, txt.Clamp(name, 40), txt.Clamp(c.Tool, 64))
+		return ""
+	case c.Direct && a == nil:
 	case c.Direct && !a.bot[c.Tool]:
 		logx.Warnf("MCP server %s: chat command /%s names tool %q, which the bot may not call; skipped", server, txt.Clamp(name, 40), txt.Clamp(c.Tool, 64))
 		return ""
@@ -606,6 +704,8 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		switch {
 		case c.RequireArg && args == "":
 			return feature.Action{Answer: bare}
+		case c.Direct && a == nil:
+			return plain.run(ctx, m.Chat, name, c, args)
 		case c.Direct:
 			return a.direct(ctx, m, name, c, args)
 		}
@@ -614,6 +714,9 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 	if err != nil {
 		logx.Warnf("MCP server %s: chat command skipped: %v", server, err)
 		return ""
+	}
+	if c.Direct && plain != nil && plain.again != nil {
+		plain.again.add(plain, name, c)
 	}
 	return "/" + name
 }
@@ -710,8 +813,9 @@ func call(ctx context.Context, c conn, name, arguments string) (string, []featur
 	return out, pics, nil
 }
 
-// toolResult is a tools/call result. An addon's _meta may make a watch,
-// for a direct command, or ask for a reaction, for a watch's call.
+// toolResult is a tools/call result. An addon's _meta may make a watch or
+// put buttons under the answer, for a direct command, or ask for a
+// reaction, for a watch's call.
 type toolResult struct {
 	Content []struct {
 		Type     string `json:"type"`
@@ -721,7 +825,9 @@ type toolResult struct {
 	} `json:"content"`
 	IsError bool `json:"isError"`
 	Meta    struct {
-		Watch *ext.Watch `json:"io.github.robdevops.signalbot/watch"`
-		React string     `json:"io.github.robdevops.signalbot/react"` // an emoji to put on the message
+		Watch   *ext.Watch     `json:"io.github.robdevops.signalbot/watch"`
+		React   string         `json:"io.github.robdevops.signalbot/react"`   // an emoji to put on the message
+		Buttons [][]ext.Button `json:"io.github.robdevops.signalbot/buttons"` // a direct command's, under its answer
+		OnPress string         `json:"io.github.robdevops.signalbot/onPress"` // the tool their presses call
 	} `json:"_meta"`
 }

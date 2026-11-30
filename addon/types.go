@@ -27,14 +27,17 @@ const (
 
 // The extension's keys: the capability both sides offer in initialize, and
 // the _meta keys on a call (the context), a tool (who may call it), a
-// result (a watch to start, a reaction to put on the message) and a
-// sampling request (the chat that pays).
+// result (a watch to start, a reaction to put on the message, buttons
+// under the answer and the tool their presses call) and a sampling request
+// (the chat that pays).
 const (
 	KeyAddon      = Vendor + "addon"
 	KeyContext    = Vendor + "context"
 	KeyVisibility = Vendor + "visibility"
 	KeyWatch      = Vendor + "watch"
 	KeyReact      = Vendor + "react"
+	KeyButtons    = Vendor + "buttons"
+	KeyOnPress    = Vendor + "onPress"
 	KeyChat       = Vendor + "chat"
 )
 
@@ -42,10 +45,15 @@ const (
 // KeyAddon. The bot offers its chat network and what it can do; an addon
 // answers with the version alone.
 type Capability struct {
-	Version        int    `json:"version"`
-	Network        string `json:"network,omitempty"`        // the bot's chat network, as it names itself: "signal", "telegram"
-	WatchReplies   bool   `json:"watchReplies,omitempty"`   // the bot's: it takes a watch with Replies
-	WatchReactions bool   `json:"watchReactions,omitempty"` // the bot's: it takes a watch with Reactions
+	Version        int      `json:"version"`
+	Network        string   `json:"network,omitempty"`        // the bot's chat network, as it names itself: "signal", "telegram"; on several, the first
+	Networks       []string `json:"networks,omitempty"`       // every chat network the bot is on, when it is on more than one
+	WatchReplies   bool     `json:"watchReplies,omitempty"`   // the bot's: it takes a watch with Replies
+	WatchReactions bool     `json:"watchReactions,omitempty"` // the bot's: it takes a watch with Reactions
+	// Buttons is the bot's: its network shows buttons under a post
+	// (Telegram, Discord, Slack); on several networks, any of them. The bot
+	// leaves them off in a chat whose network has none.
+	Buttons bool `json:"buttons,omitempty"`
 }
 
 // Context is the message a call the bot makes came from, in the call's
@@ -62,6 +70,12 @@ type Context struct {
 	Edited    int64  `json:"edited"`             // when the bot got the edit; 0 for an original
 	Name      string `json:"name,omitempty"`     // the sender's display name, with the names permission
 	Deadline  int64  `json:"deadline,omitempty"` // a direct call's: when the bot stops waiting, in Unix seconds
+	Network   string `json:"network,omitempty"`  // the chat's network, when the bot is on more than one
+	// Buttons is whether this chat's network shows buttons under a post: a
+	// direct command's result may then have ResultMeta.Buttons that people
+	// see. On a bot on several networks, Server.Buttons is any of them;
+	// this is the chat's own.
+	Buttons bool `json:"buttons,omitempty"`
 }
 
 // Watch is what a direct command's result asks for, in its _meta under
@@ -79,7 +93,8 @@ type Watch struct {
 	Replies bool   `json:"replies,omitempty"` // only replies to the command's answer and the addon's posts in the chat while it lives; in a DM, every message
 	// Reactions: also reactions put on, or taken off, the command's answer
 	// and the addon's posts in the chat while it lives, each a call of Tool
-	// with {"reaction": emoji, "removed": bool} and the reactor's context.
+	// with {"reaction": emoji, "removed": bool} and the reactor's context;
+	// a Discord server's or Slack workspace's own emoji is ":name:".
 	// Offer it only to a bot whose Capability has WatchReactions.
 	Reactions bool `json:"reactions,omitempty"`
 	// Over is the answer, for an hour after the watch ends, to a message
@@ -120,6 +135,30 @@ type Result struct {
 type ResultMeta struct {
 	Watch *Watch `json:"io.github.robdevops.signalbot/watch,omitempty"` // a direct command's only
 	React string `json:"io.github.robdevops.signalbot/react,omitempty"` // a watch's call's only: an emoji for the message it took
+	// Buttons, a direct command's only: at most 5 rows of 5 under the
+	// answer's last message, where the chat's network shows them (the
+	// bot's Capability has Buttons); elsewhere they are left off, so offer
+	// a typed command too.
+	Buttons [][]Button `json:"io.github.robdevops.signalbot/buttons,omitempty"`
+	// OnPress, with Buttons and only with them: one of the addon's tools for
+	// the bot alone, called with each press, with Press as its arguments
+	// and the presser's context in _meta.
+	OnPress string `json:"io.github.robdevops.signalbot/onPress,omitempty"`
+}
+
+// Button is a button under a direct command's answer.
+type Button struct {
+	Label string `json:"label"` // what it shows: 1 to 32 characters, with no space around them
+	Data  string `json:"data"`  // what a press passes to OnPress: 1 to 64 bytes
+}
+
+// Press is the arguments of a result's OnPress tool when one of its
+// buttons is pressed. The presser's context is in the call's _meta under
+// KeyContext, as a direct command's: its Ref is the message pressed. The
+// result's text, if any, is shown to the presser for a moment, at most 200
+// characters; the call has 5 seconds.
+type Press struct {
+	Press string `json:"press"` // the button's Data
 }
 
 // Text is a result of words alone.
@@ -128,15 +167,27 @@ func Text(s string) Result { return Result{Content: []Content{{Type: "text", Tex
 // Op is one thing an addon's outbox asks the bot to do.
 type Op struct {
 	ID      string  `json:"id"`
-	Op      string  `json:"op"`                // "post", "react" or "unwatch"
-	Chat    string  `json:"chat,omitempty"`    // a post's or unwatch's chat pseudonym
-	Text    string  `json:"text,omitempty"`    // a post's, with {u_…} placeholders the bot fills in with names
+	Op      string  `json:"op"`                // "post", "react", "unwatch" or "buttons"
+	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's or reaction-to-a-post's chat pseudonym
+	Text    string  `json:"text,omitempty"`    // a post's, with {u_…} placeholders the bot fills in with names; or a buttons op's: its answer's new text
 	Images  []Image `json:"images,omitempty"`  // a post's: at most 2, 2 MB in all
-	Ref     string  `json:"ref,omitempty"`     // a reaction's message
+	Ref     string  `json:"ref,omitempty"`     // a reaction's message: a context's ref; or else Post
 	Emoji   string  `json:"emoji,omitempty"`   // a reaction's
-	Watch   string  `json:"watch,omitempty"`   // the ID of the watch an unwatch ends
+	Watch   string  `json:"watch,omitempty"`   // the ID of the watch an unwatch ends, or whose answer a buttons op is for
 	ReplyTo string  `json:"replyTo,omitempty"` // a post's: the ID of an earlier post of the addon's in the same chat, which it is sent as a reply to
 	Audio   *Audio  `json:"audio,omitempty"`   // a post's: one clip to play, MP3, at most 2 MB
+	// Post is a reaction's, in place of Ref: the ID of an earlier post of
+	// the addon's in Chat, as ReplyTo names it, so the bot reacts to its
+	// own message, such as ⏰ on a question whose time runs out.
+	Post string `json:"post,omitempty"`
+	// Buttons is a buttons op's: at most 5 rows of 5 that replace the
+	// buttons under the addon's direct answer whose result started Watch
+	// in Chat and had buttons, its presses still calling its OnPress and
+	// its text kept unless the op has Text, which replaces it (filled in
+	// and clamped as a post's, and kept by later buttons ops), such as a lobby's Start once enough players have joined.
+	// An answer the bot doesn't remember, such as after a restart or where
+	// its network shows no buttons, is left as it is.
+	Buttons [][]Button `json:"buttons,omitempty"`
 }
 
 // Audio is a clip in a post, sent to play, with no title of its own: on

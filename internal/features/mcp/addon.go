@@ -20,6 +20,7 @@ import (
 
 	ext "github.com/robdevops/signalbot/addon"
 	"github.com/robdevops/signalbot/internal/feature"
+	"github.com/robdevops/signalbot/internal/kit/logx"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
@@ -71,10 +72,11 @@ var (
 // (a test keeps them in step): an addon is given the variables that start
 // with its prefix, so no prefix may start one of these.
 var coreSettings = []string{
-	"SIGNALCLI_SOCKET", "SIGNAL_DM_USER_IDS", "TELEGRAM_BOT_TOKEN", "TELEGRAM_DM_USER_IDS", "TELEGRAM_API_URL",
+	"SIGNALCLI_SOCKET", "SIGNAL_DM_USERS", "SIGNAL_GROUP_IDS", "TELEGRAM_BOT_TOKEN", "TELEGRAM_API_URL", "TELEGRAM_DM_USERS",
+	"DISCORD_BOT_TOKEN", "DISCORD_API_URL", "DISCORD_DM_USERS", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_API_URL", "SLACK_DM_USERS",
 	"MODEL", "MODEL_API_KEY", "MODEL_API_URL", "MODEL_REASONING", "MODEL_SEARCH", "MODEL_SYSTEM_PROMPT",
-	"CHARTS", "IMAGE_MODEL", "IMAGE_QUALITY", "DAILY_BUDGET", "DARKMODE", "FILES", "GROUP_CONTEXT", "HISTORY_MAX",
-	"INTRO", "MAX_CONCURRENCY", "MCP_CONFIG", "STATE_DIRECTORY", "TOOL_LINGER_ROUNDS", "TZ",
+	"CHARTS", "IMAGE_MODEL", "IMAGE_QUALITY", "DAILY_BUDGET", "DARKMODE", "FILES", "GROUP_ADMINS", "GROUP_CONTEXT", "HISTORY_MAX",
+	"INTRO", "MAX_CONCURRENCY", "MCP_CONFIG", "SCHEDULE_ALLOWED_USERS", "STATE_DIRECTORY", "TOOL_LINGER_ROUNDS", "TZ",
 }
 
 // envPrefix is what an addon server's settings start with: its name in
@@ -265,23 +267,25 @@ const (
 // keeps for it. Its watches, claims, leases and outbox cursor are saved,
 // by the keeper; the rest is in memory only.
 type addon struct {
-	server  string // its name in MCP_CONFIG
-	title   string // its name for people, as it gave it
-	cfg     addonConfig
-	key     []byte          // HMAC(secret, server): its pseudonyms' key
-	conn    conn            // where to call it
-	bot     map[string]bool // the tools the bot may call itself
-	busy    chan struct{}   // a place for each direct call in flight
-	now     func() time.Time
-	host    feature.Host  // where it posts and reacts; set before it runs
-	changed func()        // its saved state changed: save it soon, without waiting
-	dirty   chan struct{} // its outbox has news: read it
-	up      chan struct{} // it has started again
-	settled chan struct{} // its posts read from the outbox have all been sent or dropped
-	matches chan match    // matched messages, for the watch worker
-	posts   *limiter      // its posts and reactions, per chat
-	calls   *limiter      // the watch worker's calls, per chat
-	asks    *limiter      // its requests to the model, all chats as one; nil without the permission
+	server   string // its name in MCP_CONFIG
+	title    string // its name for people, as it gave it
+	cfg      addonConfig
+	key      []byte          // HMAC(secret, server): its pseudonyms' key
+	conn     conn            // where to call it
+	bot      map[string]bool // the tools the bot may call itself
+	only     map[string]bool // those for the bot alone, never the model: a press's
+	networks bool            // the bot is on several networks: each context names its chat's
+	busy     chan struct{}   // a place for each direct call in flight
+	now      func() time.Time
+	host     feature.Host  // where it posts and reacts; set before it runs
+	changed  func()        // its saved state changed: save it soon, without waiting
+	dirty    chan struct{} // its outbox has news: read it
+	up       chan struct{} // it has started again
+	settled  chan struct{} // its posts read from the outbox have all been sent or dropped
+	matches  chan match    // matched messages, for the watch worker
+	posts    *limiter      // its posts and reactions, per chat
+	calls    *limiter      // the watch worker's calls, per chat
+	asks     *limiter      // its requests to the model, all chats as one; nil without the permission
 
 	mu      sync.Mutex
 	refs    map[string]ref         // by ref
@@ -300,6 +304,7 @@ type addon struct {
 	failed  map[string]failure     // post ops dropped before they were sent, by ID
 	waiting map[string][]*outgoing // by chat pseudonym, while a post of its waits in the chat's mailbox: those held to send after it, in turn
 	posted  map[string]posted      // the post ops it sent, by ID, for a later post's replyTo
+	presses []pressPost            // its direct answers with buttons, oldest first; in memory only
 }
 
 // ref is the message a ref stands for: who sent it, where and when.
@@ -324,6 +329,15 @@ func newAddon(server, title string, cfg addonConfig, secret []byte, c conn, bot 
 		refs: map[string]ref{}, names: map[string]seen{}, watches: map[string][]*watch{}, claims: map[claimKey]claim{},
 		leases: map[string]lease{}, tombs: map[string]time.Time{}, done: map[string]bool{},
 		sending: map[string]bool{}, failed: map[string]failure{}, waiting: map[string][]*outgoing{}, posted: map[string]posted{}}
+}
+
+// logFor is the log for a line about chat, outside the core's work for it
+// (which carries its own, logx.Ctx): prefixed with chat's network.
+func (a *addon) logFor(chat feature.Chat) logx.L {
+	if a.host == nil {
+		return logx.L{}
+	}
+	return logx.For(a.host.Net(chat).Name)
 }
 
 // allows reports whether the addon may be used in chat.
@@ -373,12 +387,18 @@ func (a *addon) context(m feature.Message, at time.Time) ext.Context {
 			delete(a.names, k)
 		}
 	}
-	a.refs[id] = ref{feature.Message{Chat: m.Chat, Sender: m.Sender, Timestamp: m.Timestamp, Edited: m.Edited}, now.Add(refLife)}
+	a.refs[id] = ref{feature.Message{Chat: m.Chat, Sender: m.Sender, Timestamp: m.Timestamp, Edited: m.Edited, Bot: m.Bot}, now.Add(refLife)}
 	if m.Name != "" {
 		a.names[m.Chat.Key()+"\x00"+user] = seen{m.Name, now.Add(nameLife)}
 	}
 	a.mu.Unlock()
 	c := ext.Context{Chat: a.chatID(m.Chat), Sender: user, Ref: id, Addressed: m.Addressed, Group: m.Chat.GroupID != "", Sent: at.Unix()}
+	if a.networks {
+		c.Network = a.host.Net(m.Chat).Name
+	}
+	if a.host != nil {
+		c.Buttons = a.host.Net(m.Chat).Caps.Buttons
+	}
 	if m.Edited != 0 {
 		c.Edited = c.Sent
 	}

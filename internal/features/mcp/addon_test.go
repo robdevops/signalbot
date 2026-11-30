@@ -42,6 +42,8 @@ var (
 // _meta.
 var addonTools = map[string]string{
 	"play":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"lobby":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"pressed": `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
 	"both":    `{"io.github.robdevops.signalbot/visibility":["model","bot"]}`,
 	"plain":   ``,
 	"app":     `{"ui":{"visibility":["app"]}}`,
@@ -169,6 +171,12 @@ func TestAddonProcess(t *testing.T) {
 					reply(id, text(strings.Join(names, ",")))
 				case "empty":
 					reply(id, `"result":{"content":[]}`)
+				case "lobby":
+					reply(id, `"result":{"content":[{"type":"text","text":"Starts in 60s"}],"_meta":{"io.github.robdevops.signalbot/buttons":[[{"label":"▶️ Start","data":"start:g1"}]],"io.github.robdevops.signalbot/onPress":"pressed"}}`)
+				case "pressed":
+					var meta map[string]ext.Context
+					json.Unmarshal(p.Meta, &meta)
+					reply(id, text(p.Arguments["press"]+" by {"+meta[ext.KeyContext].Sender+"}"))
 				case "round", "guess", "queue", "epoch", "crash":
 					reply(id, box.call(p.Name, p.Arguments, p.Meta))
 				case "spawn":
@@ -289,7 +297,6 @@ func TestAddonLoad(t *testing.T) {
 		`{"mcpServers":{"geo":{"command":"x","env":{"A":"b"},"addon":{}}}}`:                                 `: MCP server "geo": an addon server takes no env block: put its settings in the bot's environment, starting with GEO_, and it gets them`,
 		`{"mcpServers":{"model":{"command":"x","addon":{}}}}`:                                               `: MCP server "model": an addon's settings start with MODEL_, as the bot's own MODEL_API_KEY does; rename the server`,
 		`{"mcpServers":{"Daily":{"command":"x","addon":{}}}}`:                                               `: MCP server "Daily": an addon's settings start with DAILY_, as the bot's own DAILY_BUDGET does; rename the server`,
-		`{"mcpServers":{"geo":{"command":"x","chat_commands":{"geo":{"tool":"geo","direct":true}}}}}`:       `: MCP server "geo": chat command "geo" is direct, which needs an addon block`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"chat":["all"]}}}}`:                                   `: MCP server "geo": addon: unknown setting "chat" (settings are chats, dms, post, react, watch, watch_max, names, global_ids, rate, model)`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"perMinute":1}}}}}`:                           `: MCP server "geo": addon rate: unknown setting "perMinute" (settings are per_minute, burst)`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["Family"]}}}}`:                               `: MCP server "geo": addon chats: "Family" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or use "all"`,
@@ -299,7 +306,7 @@ func TestAddonLoad(t *testing.T) {
 		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"perHour":1}}}}}`:                            `: MCP server "geo": addon model: unknown setting "perHour" (settings are per_hour, max_tokens)`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"per_hour":-1}}}}}`:                          `: MCP server "geo": addon model: per_hour and max_tokens can't be below 0`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"max_tokens":40000}}}}}`:                     `: MCP server "geo": addon model: max_tokens can't be over 32000`,
-		`{"mcpServers":{"geo":{"command":"x","chat_commands":{"g":{"tool":"g","drect":true}},"addon":{}}}}`: `: MCP server "geo": chat command "g": unknown setting "drect" (settings are tool, require_arg, example, direct, timeout)`,
+		`{"mcpServers":{"geo":{"command":"x","chat_commands":{"g":{"tool":"g","drect":true}},"addon":{}}}}`: `: MCP server "geo": chat command "g": unknown setting "drect" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource)`,
 	} {
 		p := writeConfig(t, bad)
 		if _, err := load(p); err == nil || err.Error() != p+want {
@@ -416,7 +423,7 @@ func TestDirect(t *testing.T) {
 	}
 	for _, want := range []string{
 		"<5>game MCP: app_too, both, plain\n",
-		"<5>game MCP: an addon, with tools for the bot: app_too, big, both, context, crash, empty, env, epoch, fail, guess, hang, huge, pics, play, queue, round, rpcfail, spawn\n",
+		"<5>game MCP: an addon, with tools for the bot: app_too, big, both, context, crash, empty, env, epoch, fail, guess, hang, huge, lobby, pics, play, pressed, queue, round, rpcfail, spawn\n",
 		`<4>MCP server game: chat command /app names tool "app", which the bot may not call; skipped`,
 		`<4>MCP server game: chat command /plain names tool "plain", which the bot may not call; skipped`,
 	} {
@@ -424,7 +431,7 @@ func TestDirect(t *testing.T) {
 			t.Errorf("log %q, want %q", log.String(), want)
 		}
 	}
-	ctx := context.Background()
+	ctx := logx.With(context.Background(), logx.For("signal")) // as the core's, naming the chat's network
 	if got := h.Message(ctx, in(inA, "/play 3m")); got.Answer != "you said 3m\n@Alice plays" || got.Done || len(got.Pictures) != 0 {
 		t.Fatalf("play: %+v", got)
 	}
@@ -451,8 +458,9 @@ func TestDirect(t *testing.T) {
 	if strings.Contains(got.Answer, "alice-id") || strings.Contains(got.Answer, groupA) || strings.Contains(got.Answer, "Alice") {
 		t.Fatalf("a real name or ID reached the addon: %s", got.Answer)
 	}
-	// Each call is logged by tool, outcome and size only.
-	if !regexp.MustCompile(`<6>MCP server game: /play called play: ok in \d+ms, \d+ bytes\n`).MatchString(log.String()) {
+	// Each call is logged by tool, outcome and size only, with the chat's
+	// network.
+	if !regexp.MustCompile(`<6>Signal: MCP server game: /play called play: ok in \d+ms, \d+ bytes\n`).MatchString(log.String()) {
 		t.Errorf("log %q", log.String())
 	}
 }
@@ -470,7 +478,8 @@ func TestDirectNoModel(t *testing.T) {
 	if got := h.Message(context.Background(), in(inDM, "/play")); got.Answer != "you said \n@Alice plays" {
 		t.Fatalf("play: %+v", got)
 	}
-	if l := log.String(); !strings.HasPrefix(l, "<4>MCP_CONFIG is set but no model is configured, so only addon servers were started\n") || strings.Contains(l, "other") {
+	// (An earlier test's addon may count its stderr into this log first.)
+	if l := log.String(); !strings.Contains(l, "<4>MCP_CONFIG is set but no model is configured, so only addon servers and those with direct commands were started\n") || strings.Contains(l, "other") {
 		t.Fatalf("log %q", l)
 	}
 }
@@ -483,15 +492,15 @@ func TestDirectResults(t *testing.T) {
 	defer func(d time.Duration) { directTimeout = d }(directTimeout)
 	directTimeout = 3 * time.Second
 	h, log := startAddon(t, `{"mcpServers":{"game":`+addonServer("addon", `{"dms":true}`, direct)+`}}`)
-	ctx := context.Background()
+	ctx := logx.With(context.Background(), logx.For("discord"))
 	if got := h.Message(ctx, in(inDM, "/pics")); got.Answer != "" || len(got.Pictures) != 2 || got.Done {
 		t.Fatalf("pics: %+v", got)
 	}
 	if got := h.Message(ctx, in(inDM, "/big")); got.Answer != "two" || len(got.Pictures) != 1 {
 		t.Fatalf("big: %d pictures, %q", len(got.Pictures), got.Answer)
 	}
-	if !strings.Contains(log.String(), "<4>MCP server game: 1 images left out: not images, or past 2 images or 2 MB\n") ||
-		!strings.Contains(log.String(), "<4>MCP server game: 2 images left out") {
+	if !strings.Contains(log.String(), "<4>Discord: MCP server game: 1 images left out: not images, or past 2 images or 2 MB\n") ||
+		!strings.Contains(log.String(), "<4>Discord: MCP server game: 2 images left out") {
 		t.Errorf("log %q", log.String())
 	}
 	if got := h.Message(ctx, in(inDM, "/empty")); !got.Done || got.Answer != "" {
@@ -516,7 +525,7 @@ func TestDirectResults(t *testing.T) {
 	}
 	l := log.String()
 	for _, want := range []string{"/fail called fail: an error result", "/rpcfail called rpcfail: rpc error -32000", "/hang called hang: no answer in time",
-		"<4>MCP server game: /hang refused: 2 calls already in flight\n"} {
+		"<4>Discord: MCP server game: /hang refused: 2 calls already in flight\n"} {
 		if !strings.Contains(l, want) {
 			t.Errorf("log %q, want %q", l, want)
 		}
@@ -773,3 +782,55 @@ func TestPseudonymsMatchSchema(t *testing.T) {
 		t.Error("a sender's placeholder isn't filled in")
 	}
 }
+
+// On several networks, an addon is told them all at initialize, and each
+// call's context names its chat's, and whether that chat shows buttons;
+// on one, no network.
+func TestAddonNetworks(t *testing.T) {
+	c := &initConn{}
+	if _, err := initialize(context.Background(), c, botInfo{version: "v", network: "signal", networks: []string{"signal", "telegram"}, addon: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(c.params, `"network":"signal","networks":["signal","telegram"]`) {
+		t.Errorf("initialize %s", c.params)
+	}
+	a := newAddon("game", "Game", addonConfig{}, make([]byte, secretSize), nil, nil)
+	a.host, a.networks = netHost{featuretest.New()}, true
+	if got := a.context(feature.Message{Chat: feature.Chat{User: "123"}, Sender: "123"}, time.Now()); got.Network != "telegram" {
+		t.Errorf("context %+v", got)
+	}
+	a.networks = false
+	if got := a.context(feature.Message{Chat: feature.Chat{User: "123"}, Sender: "123"}, time.Now()); got.Network != "" {
+		t.Errorf("one network named: %+v", got)
+	}
+	// Buttons is the chat's own network's: a Signal chat's call says none
+	// even when the bot's Telegram shows them.
+	h := featuretest.New()
+	h.Nets = func(ch feature.Chat) feature.Net {
+		if ch.GroupID == "tg" {
+			return feature.Net{Name: "telegram", Caps: feature.Caps{Buttons: true}}
+		}
+		return feature.Net{Name: "signal"}
+	}
+	a.host, a.networks = h, true
+	if got := a.context(feature.Message{Chat: feature.Chat{GroupID: "tg"}, Sender: "1"}, time.Now()); !got.Buttons {
+		t.Errorf("telegram chat: %+v", got)
+	}
+	if got := a.context(feature.Message{Chat: feature.Chat{GroupID: "sig"}, Sender: "1"}, time.Now()); got.Buttons {
+		t.Errorf("signal chat: %+v", got)
+	}
+}
+
+// initConn records initialize's params and answers it.
+type initConn struct{ params string }
+
+func (c *initConn) call(_ context.Context, method string, params any) (json.RawMessage, error) {
+	b, _ := json.Marshal(params)
+	c.params = string(b)
+	return json.RawMessage(`{"protocolVersion":"` + protocol + `","capabilities":{},"serverInfo":{"name":"x"}}`), nil
+}
+func (c *initConn) notify(context.Context, string, any) error { return nil }
+
+type netHost struct{ *featuretest.Host }
+
+func (netHost) Net(feature.Chat) feature.Net { return feature.Net{Name: "telegram"} }

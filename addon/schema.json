@@ -9,9 +9,11 @@
       "type": "object",
       "properties": {
         "version": {"description": "The extension's version.", "const": 1},
-        "network": {"description": "The bot's chat network, as it names itself.", "type": "string", "examples": ["signal", "telegram"]},
+        "network": {"description": "The bot's chat network, as it names itself; on several, the first.", "type": "string", "examples": ["signal", "telegram"]},
+        "networks": {"description": "Every chat network the bot is on, when it is on more than one; each call's context then names its chat's.", "type": "array", "items": {"type": "string"}},
         "watchReplies": {"description": "The bot's: it takes a watch with replies. A bot without it refuses one.", "type": "boolean"},
-        "watchReactions": {"description": "The bot's: it takes a watch with reactions.", "type": "boolean"}
+        "watchReactions": {"description": "The bot's: it takes a watch with reactions.", "type": "boolean"},
+        "buttons": {"description": "The bot's: its network shows buttons under a post (Telegram, Discord, Slack); on several networks, any of them. In a chat whose network has none, a result's buttons are left off.", "type": "boolean"}
       },
       "required": ["version"]
     },
@@ -38,6 +40,8 @@
         "sent": {"description": "When the bot got the message, in Unix seconds.", "type": "integer", "minimum": 0},
         "edited": {"description": "When the bot got the edit, in Unix seconds; 0 for an original.", "type": "integer", "minimum": 0},
         "name": {"description": "The sender's display name, with the addon block's names permission.", "type": "string"},
+        "network": {"description": "The chat's network, when the bot is on more than one (Capability's networks).", "type": "string", "examples": ["signal", "telegram"]},
+        "buttons": {"description": "Whether this chat's network shows buttons under a post; Capability's buttons is whether any of the bot's networks does.", "type": "boolean"},
         "deadline": {"description": "A direct command's: when the bot stops waiting, in Unix seconds.", "type": "integer", "minimum": 0}
       },
       "required": ["chat", "sender", "ref", "addressed", "group", "sent", "edited"]
@@ -90,31 +94,60 @@
       "type": "object",
       "properties": {
         "io.github.robdevops.signalbot/watch": {"description": "A direct command's only.", "$ref": "#/$defs/Watch"},
-        "io.github.robdevops.signalbot/react": {"description": "A watch's call's only: one emoji, for the message the watch took. Ignored on any other call; to react to a command, queue a react op with its context's ref.", "type": "string", "minLength": 1}
-      }
+        "io.github.robdevops.signalbot/react": {"description": "A watch's call's only: one emoji, for the message the watch took. Ignored on any other call; to react to a command, queue a react op with its context's ref.", "type": "string", "minLength": 1},
+        "io.github.robdevops.signalbot/buttons": {"description": "A direct command's only: rows of buttons under the answer's last message, where the chat's network shows them (the bot's capability has buttons); elsewhere they are left off, so offer a typed command too. Each press calls onPress. Each button's data must be unique within the answer. Buttons that break these rules are left off, and the answer goes out without them.", "type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"$ref": "#/$defs/Button"}}},
+        "io.github.robdevops.signalbot/onPress": {"description": "With buttons, and only with them: one of the addon's tools for the bot alone, called with each press, with Press as its arguments and the presser's context in _meta, as a direct command is. Its result's text, if any, is shown to the presser for a moment (at most 200 characters); the call has 5 seconds. The bot remembers the answer's buttons in memory for 24 hours, the newest 300 answers; a press under one it forgot, such as after a restart, calls nothing.", "type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {"if": {"required": ["io.github.robdevops.signalbot/buttons"]}, "then": {"required": ["io.github.robdevops.signalbot/onPress"]}},
+        {"if": {"required": ["io.github.robdevops.signalbot/onPress"]}, "then": {"required": ["io.github.robdevops.signalbot/buttons"]}}
+      ]
+    },
+    "Button": {
+      "description": "A button under a direct command's answer.",
+      "type": "object",
+      "properties": {
+        "label": {"description": "What it shows: at most 32 characters, with no space around them.", "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^\\S([\\s\\S]*\\S)?$"},
+        "data": {"description": "What a press passes back to onPress: 1 to 64 bytes in UTF-8: up to 64 ASCII characters, or 16 of any. Unique among the buttons of one answer or buttons op.", "type": "string", "minLength": 1, "anyOf": [{"maxLength": 16}, {"pattern": "^[\\x00-\\x7f]{1,64}$"}]}
+      },
+      "required": ["label", "data"],
+      "additionalProperties": false
+    },
+    "Press": {
+      "description": "The arguments of a result's onPress tool when one of its buttons is pressed. The presser's context is in _meta, as a direct command's: its ref is the message pressed, its sender the presser.",
+      "type": "object",
+      "properties": {
+        "press": {"description": "The button's data.", "type": "string"}
+      },
+      "required": ["press"]
     },
     "Op": {
-      "description": "One thing an addon's outbox asks the bot to do: post in a chat, react to a message, or end a watch. The bot does each ID once, so an op read again, such as after a restart, is skipped.",
+      "description": "One thing an addon's outbox asks the bot to do: post in a chat, react to a message, end a watch, or replace the buttons under a direct answer. The bot does each ID once, so an op read again, such as after a restart, is skipped.",
       "type": "object",
       "properties": {
         "id": {"description": "Unique among the addon's ops, for as long as the bot may read it again.", "type": "string", "minLength": 1},
-        "op": {"enum": ["post", "react", "unwatch"]},
-        "chat": {"description": "A post's or unwatch's chat.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
-        "text": {"description": "A post's text, with {u_…} placeholders the bot fills in with names; at most 4000 characters, names filled in. A post with neither text nor images is dropped.", "type": "string"},
+        "op": {"enum": ["post", "react", "unwatch", "buttons"]},
+        "chat": {"description": "A post's, unwatch's or buttons op's chat, or that of the post a reaction with post is for.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
+        "text": {"description": "A post's text, with {u_…} placeholders the bot fills in with names; at most 4000 characters, names filled in. A post with neither text nor images is dropped. Or a buttons op's: the answer's new text, in place of the one it was sent or last edited with, such as a lobby's after its rounds change, filled in and cut to 4000 characters as a post's; later buttons ops without text keep it. Empty or left out, the text is kept.", "type": "string"},
         "images": {"description": "A post's images: at most 2, and 2 MiB in all.", "type": "array", "items": {"$ref": "#/$defs/Image"}, "maxItems": 2},
         "audio": {"description": "A post's clip to play, MP3, at most 2 MiB: sent with no title of its own. A post with audio is never merged with another.", "$ref": "#/$defs/Audio"},
-        "ref": {"description": "The message a reaction is for: a context's ref.", "type": "string", "pattern": "^r_[a-z2-7]{26}$"},
+        "ref": {"description": "The message a reaction is for: a context's ref. A reaction has ref or post, not both.", "type": "string", "pattern": "^r_[a-z2-7]{26}$"},
         "emoji": {"description": "A reaction's: one emoji.", "type": "string", "minLength": 1},
-        "watch": {"description": "The ID of the watch an unwatch ends.", "type": "string", "minLength": 1, "maxLength": 64},
-        "replyTo": {"description": "A post's: the ID of an earlier post op of the addon's, such as a question, so the post is sent as a reply to it. The bot remembers the ID of each post op it sent (every op of a merged post), with its chat, for 24 hours, the last 256 IDs; a post whose replyTo it doesn't know, or that was sent in another chat, is sent as an ordinary post. A post with replyTo is never merged with another.", "type": "string", "minLength": 1}
+        "watch": {"description": "The ID of the watch an unwatch ends; or a buttons op's: the ID of the watch whose direct answer's buttons it replaces.", "type": "string", "minLength": 1, "maxLength": 64},
+        "buttons": {"description": "A buttons op's: the rows that replace the buttons under the addon's direct answer whose result started watch in chat and had buttons, its text kept unless the op has text, and presses still calling its onPress, such as a lobby's Start once enough have joined. Rules as for a result's. An answer the bot doesn't remember (forgotten after 24 hours or a restart, sent where its network shows no buttons, or with none), one past its network's edit limits, or sent in several messages is left as it is; one with pictures, or buttons that break the rules, drop the op.", "type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"$ref": "#/$defs/Button"}}},
+        "replyTo": {"description": "A post's: the ID of an earlier post op of the addon's, such as a question, so the post is sent as a reply to it. The bot remembers the ID of each post op it sent (every op of a merged post), with its chat, for 24 hours, the last 256 IDs; a post whose replyTo it doesn't know, or that was sent in another chat, is sent as an ordinary post. A post with replyTo is never merged with another.", "type": "string", "minLength": 1},
+        "post": {"description": "A reaction's, in place of ref: the ID of an earlier post op of the addon's in chat, as replyTo names it, so the bot reacts to its own message, such as with ⏰ when a question's time runs out. A reaction to a post the bot doesn't remember sending in chat, such as one not sent yet, is dropped.", "type": "string", "minLength": 1}
       },
       "required": ["id", "op"],
       "additionalProperties": false,
       "allOf": [
         {"if": {"properties": {"op": {"const": "post"}}}, "then": {"required": ["chat"], "anyOf": [{"required": ["text"], "properties": {"text": {"pattern": "\\S"}}}, {"required": ["images"], "properties": {"images": {"minItems": 1}}}, {"required": ["audio"]}]}},
-        {"if": {"properties": {"op": {"const": "react"}}}, "then": {"required": ["ref", "emoji"]}},
+        {"if": {"properties": {"op": {"const": "react"}}}, "then": {"required": ["emoji"], "if": {"required": ["post"]}, "then": {"required": ["chat"], "not": {"required": ["ref"]}}, "else": {"required": ["ref"]}}},
         {"if": {"properties": {"op": {"const": "unwatch"}}}, "then": {"required": ["chat", "watch"]}},
-        {"if": {"required": ["replyTo"]}, "then": {"properties": {"op": {"const": "post"}}}}
+        {"if": {"properties": {"op": {"const": "buttons"}}}, "then": {"required": ["chat", "watch", "buttons"]}},
+        {"if": {"required": ["buttons"]}, "then": {"properties": {"op": {"const": "buttons"}}}},
+        {"if": {"required": ["replyTo"]}, "then": {"properties": {"op": {"const": "post"}}}},
+        {"if": {"required": ["post"]}, "then": {"properties": {"op": {"const": "react"}}}}
       ]
     },
     "Audio": {

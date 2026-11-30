@@ -55,7 +55,7 @@ func TestGroupMentionIsAnswered(t *testing.T) {
 		t.Fatalf("typing %d times", n)
 	}
 	logs := h.logs.String()
-	if !strings.Contains(logs, "<6>received group chat\n") || !strings.Contains(logs, "<6>reply 0.") || strings.Contains(logs, "Alice") || strings.Contains(logs, "hello") || strings.Contains(logs, "again") {
+	if !strings.Contains(logs, "<6>Fake: received group chat\n") || !strings.Contains(logs, "<6>Fake: reply 0.") || strings.Contains(logs, "Alice") || strings.Contains(logs, "hello") || strings.Contains(logs, "again") {
 		t.Fatalf("logs:\n%s", logs)
 	}
 }
@@ -67,7 +67,7 @@ func TestDMIsAnswered(t *testing.T) {
 	if s.chat != (feature.Chat{User: aliceID}) || len(s.known) != 0 {
 		t.Fatalf("sent %+v", s)
 	}
-	if logs := h.logs.String(); !strings.Contains(logs, "<6>received dm\n") || strings.Contains(logs, "what is up") || strings.Contains(logs, "Alice") {
+	if logs := h.logs.String(); !strings.Contains(logs, "<6>Fake: received dm\n") || strings.Contains(logs, "what is up") || strings.Contains(logs, "Alice") {
 		t.Fatalf("logs:\n%s", logs)
 	}
 }
@@ -134,7 +134,7 @@ func TestModelError(t *testing.T) {
 	if s.text != sorry {
 		t.Fatalf("sent %+v", s)
 	}
-	if logs := h.logs.String(); !strings.Contains(logs, "<3>model error after ") || strings.Contains(logs, "Alice") || !strings.Contains(logs, "Input flagged") || strings.Contains(logs, "secret") {
+	if logs := h.logs.String(); !strings.Contains(logs, "<3>Fake: model error after ") || strings.Contains(logs, "Alice") || !strings.Contains(logs, "Input flagged") || strings.Contains(logs, "secret") {
 		t.Fatalf("logs:\n%s", logs)
 	}
 	r, _ := h.ask(dm("try again"))
@@ -153,7 +153,7 @@ func TestMailbox(t *testing.T) {
 		h.receive(dm(s))
 	}
 	h.eventually("the full mailbox", func() bool {
-		return strings.Contains(h.logs.String(), "<4>dropped a message: 4 messages are already waiting in this chat")
+		return strings.Contains(h.logs.String(), "<4>Fake: dropped a message: 4 messages are already waiting in this chat")
 	})
 	h.receive(atBot("meanwhile"))
 	h.eventually("the other chat's request", func() bool { return len(h.requests()) == 2 })
@@ -213,7 +213,7 @@ func TestAtCapacity(t *testing.T) {
 	h.eventually("the first request", func() bool { return len(h.requests()) == 1 })
 	h.receive(atBot("elsewhere"))
 	h.eventually("the warning", func() bool {
-		return strings.Contains(h.logs.String(), "<4>dropped a message: all 1 worker slots are busy (raise MAX_CONCURRENCY)\n")
+		return strings.Contains(h.logs.String(), "<4>Fake: dropped a message: all 1 worker slots are busy (raise MAX_CONCURRENCY)\n")
 	})
 	h.release()
 	h.nextSend()
@@ -227,7 +227,7 @@ func TestRepeatIsDropped(t *testing.T) {
 	h.receive(dm("different"))
 	h.nextSend()
 	h.noSend()
-	if n := len(h.requests()); n != 2 || !strings.Contains(h.logs.String(), "<7>ignored duplicate\n") {
+	if n := len(h.requests()); n != 2 || !strings.Contains(h.logs.String(), "<7>Fake: ignored duplicate\n") {
 		t.Fatalf("%d requests; logs:\n%s", n, h.logs)
 	}
 }
@@ -362,7 +362,7 @@ func TestFourWaitDuringABatch(t *testing.T) {
 		h.receive(dm(s))
 	}
 	h.eventually("the full mailbox", func() bool {
-		return strings.Contains(h.logs.String(), "dropped a message: 4 messages are already waiting in this chat")
+		return strings.Contains(h.logs.String(), "<4>Fake: dropped a message: 4 messages are already waiting in this chat\n")
 	})
 	first.open()
 	h.eventually("the batch's request", func() bool { return len(h.requests()) == 2 })
@@ -409,7 +409,7 @@ func TestPanicInABatch(t *testing.T) {
 	h.nextSend()
 	h.settle()
 	rs := h.requests()
-	if len(rs) != 2 || !strings.Contains(h.logs.String(), "internal error while handling a message") {
+	if len(rs) != 2 || !strings.Contains(h.logs.String(), "<3>Fake: internal error while handling a message; dropped\n") {
 		t.Fatalf("%d requests; logs:\n%s", len(rs), h.logs)
 	}
 	if got := contents(rs[1]); got[len(got)-1] != "user: b\nd" {
@@ -612,16 +612,17 @@ func (g *gate) answer(s string) func() (int, string) {
 // A reply that is one emoji is a reaction to the message answered, kept in
 // history as "[reacted …]" and logged without the emoji; one with words is
 // a message, and so is one to a message the bot made (no timestamp), which
-// can't be reacted to.
+// can't be reacted to. One the network refuses as a reaction (as Telegram
+// does most emoji) is sent as a message instead.
 func TestOneEmojiIsAReaction(t *testing.T) {
 	h := start(t, options{})
-	h.answer(text(" 🙏 "), text("👍 sure"), text("👍"), text("ok"))
+	h.answer(text(" 🙏 "), text("👍 sure"), text("👍"), text("🫠"), text("🫥"), text("ok"))
 	m := dm("thanks!")
 	m.Timestamp = 1700
 	if _, s := h.ask(m); s.text != "react 🙏 to "+aliceID+"@1700" || s.chat.User != aliceID {
 		t.Fatalf("sent %+v", s)
 	}
-	reacted := func() int { return strings.Count(h.logs.String(), "<6>reacting instead of replying\n") }
+	reacted := func() int { return strings.Count(h.logs.String(), "<6>Fake: reacting instead of replying\n") }
 	h.eventually("the reaction's log line", func() bool { return reacted() == 1 })
 	m.Text, m.Timestamp = "great", 1701
 	if _, s := h.ask(m); s.text != "👍 sure" {
@@ -631,9 +632,22 @@ func TestOneEmojiIsAReaction(t *testing.T) {
 	if _, s := h.ask(m); s.text != "👍" {
 		t.Fatalf("sent %q", s.text)
 	}
+	h.refuse("🫠")
+	m.Text, m.Timestamp = "oops", 1702
+	if _, s := h.ask(m); s.text != "🫠" || s.chat.User != aliceID {
+		t.Fatalf("a refused reaction: sent %+v", s)
+	}
+	// A reaction that fails otherwise, such as at a rate limit or on a
+	// deleted message, posts nothing.
+	h.failReact("🫥")
+	m.Text, m.Timestamp = "gone", 1703
+	n := len(h.requests())
+	h.receive(m)
+	h.eventually("the failed reaction", func() bool { return reacted() == 3 && len(h.requests()) == n+1 })
+	h.noSend()
 	r, _ := h.ask(dm("what did you do?"))
 	equal(t, "history", contents(r)[:2], []string{"user: thanks!", "assistant: [reacted 🙏]"})
-	if reacted() != 1 || strings.Contains(h.logs.String(), "🙏") || strings.Contains(h.logs.String(), "👍") {
+	if reacted() != 3 || strings.Contains(h.logs.String(), "🙏") || strings.Contains(h.logs.String(), "👍") || strings.Contains(h.logs.String(), "🫠") || strings.Contains(h.logs.String(), "🫥") {
 		t.Fatalf("log %q", h.logs.String())
 	}
 }

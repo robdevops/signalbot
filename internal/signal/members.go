@@ -11,7 +11,6 @@ import (
 
 	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/feature"
-	"github.com/robdevops/signalbot/internal/kit/logx"
 )
 
 // members keeps each group's members, as signal-cli's listGroups last gave
@@ -41,8 +40,8 @@ type pending struct {
 func (c *Client) Watch(w bot.Watch) {
 	c.members.on.Store(w.Events)
 	commands := map[string]bool{}
-	for _, name := range w.Commands {
-		commands[name] = true
+	for _, cmd := range w.Commands {
+		commands[cmd.Name] = true
 	}
 	c.commands.Store(&commands)
 }
@@ -57,7 +56,7 @@ func (m *members) start(ctx context.Context, handle func(bot.Received)) {
 	if loaded || !m.on.Load() {
 		return
 	}
-	if gs, ok := m.load(ctx, logx.Debugf); ok { // the first update loads them anyway
+	if gs, ok := m.load(ctx, log.Debugf); ok { // the first update loads them anyway
 		m.mu.Lock()
 		if m.known == nil {
 			m.known = gs
@@ -120,7 +119,7 @@ func (m *members) compare() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	m.c.refresh(ctx) // names for newcomers, if the list may be loaded
-	now, ok := m.load(ctx, logx.Warnf)
+	now, ok := m.load(ctx, log.Warnf)
 	m.mu.Lock()
 	before, handle := maps.Clone(m.known), m.handle
 	if ok && m.known == nil {
@@ -180,7 +179,8 @@ func (m *members) compare() {
 	}
 }
 
-// load is every group the bot is in with its members, by ACI else number;
+// load is every group the bot is in and answers in (SIGNAL_GROUP_IDS)
+// with its members, by ACI else number;
 // a failure is logged with logf. Before the bot's ID is known it loads
 // nothing, so the bot is never taken for a member.
 func (m *members) load(ctx context.Context, logf func(string, ...any)) (map[string][]string, bool) {
@@ -195,7 +195,7 @@ func (m *members) load(ctx context.Context, logf func(string, ...any)) (map[stri
 	}
 	out := map[string][]string{}
 	for _, g := range gs {
-		if !g.IsMember || g.ID == "" {
+		if !g.IsMember || g.ID == "" || !m.c.groupIDs.has(g.ID) {
 			continue
 		}
 		ids := []string{}

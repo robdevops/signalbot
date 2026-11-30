@@ -18,21 +18,25 @@ import (
 // Host records what a feature registers and lets a test drive it. Set its
 // exported fields before the feature registers.
 type Host struct {
-	Settings map[string]string                                                                    // what Env reads
-	Bot      feature.Info                                                                         // what Info returns
-	Fetch    func(m feature.Message, i int) ([]byte, error)                                       // what Media returns; nil fails
-	API      func(ctx context.Context, path string, body map[string]any) (json.RawMessage, error) // what CallAPI returns; nil fails
-	Shared   []feature.Group                                                                      // what Groups returns
-	TimerErr error                                                                                // if set, At fails with it, as the core does at its cap
-	Redactor func(string) string                                                                  // what Redact does; nil leaves text as it is
-	StoreErr error                                                                                // if set, Store fails with it, as the core does with no usable state directory
-	Unusable bool                                                                                 // if set, OfferTools drops a group with tools, as the core does when the API can run none
+	Settings  map[string]string                                                                    // what Env reads
+	Bot       feature.Info                                                                         // what Info returns
+	Fetch     func(m feature.Message, i int) ([]byte, error)                                       // what Media returns; nil fails
+	API       func(ctx context.Context, path string, body map[string]any) (json.RawMessage, error) // what CallAPI returns; nil fails
+	Use       feature.Usage                                                                        // what Usage returns
+	Shared    []feature.Group                                                                      // what Groups returns
+	GroupsErr error                                                                                // if set, Groups fails with it
+	TimerErr  error                                                                                // if set, At fails with it, as the core does at its cap
+	Redactor  func(string) string                                                                  // what Redact does; nil leaves text as it is
+	StoreErr  error                                                                                // if set, Store fails with it, as the core does with no usable state directory
+	Unusable  bool                                                                                 // if set, OfferTools drops a group with tools, as the core does when the API can run none
+	Nets      func(feature.Chat) feature.Net                                                       // what Net returns; nil: Bot's network, name and caps, for every chat
 
 	mu        sync.Mutex
 	read      []string
 	messages  []func(context.Context, feature.Message) feature.Action
 	turns     []func(context.Context, feature.Message) feature.Additions
 	events    []func(context.Context, feature.Event) string
+	presses   []func(context.Context, feature.Press) (string, bool)
 	groups    []feature.ToolGroup
 	more      []string
 	timers    []*Timer
@@ -41,6 +45,7 @@ type Host struct {
 	reactions []Reaction
 	stores    []string
 	charged   []feature.Chat
+	asked     int // Groups calls
 	commands  feature.Commands
 	life      context.Context // what Go passes; ended by Stop
 	end       context.CancelFunc
@@ -91,6 +96,26 @@ func (h *Host) Event(ctx context.Context, e feature.Event) string {
 		}
 	}
 	return ""
+}
+
+func (h *Host) OnPress(fn func(context.Context, feature.Press) (string, bool)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.presses = append(h.presses, fn)
+}
+
+// Press runs the OnPress hooks on p, as the core does, and returns the
+// answer of the first that takes it, and whether one did.
+func (h *Host) Press(ctx context.Context, p feature.Press) (string, bool) {
+	h.mu.Lock()
+	hooks := slices.Clone(h.presses)
+	h.mu.Unlock()
+	for _, fn := range hooks {
+		if a, ok := fn(ctx, p); ok {
+			return a, true
+		}
+	}
+	return "", false
 }
 
 // IntroLine records line; IntroLineDM records it marked " (DM only)".
@@ -161,6 +186,21 @@ func (h *Host) Env(key, def string) string {
 }
 
 func (h *Host) Info() feature.Info { return h.Bot }
+
+// Net is Nets' answer, else what Bot says.
+func (h *Host) Net(chat feature.Chat) feature.Net {
+	if h.Nets != nil {
+		return h.Nets(chat)
+	}
+	intro := h.Bot.Intro
+	if chat.GroupID == "" {
+		intro = h.Bot.IntroDM
+	}
+	return feature.Net{Name: h.Bot.Network, Bot: h.Bot.Name, Caps: h.Bot.Caps, Intro: intro}
+}
+
+// Usage returns Use.
+func (h *Host) Usage(context.Context, feature.Chat, bool) feature.Usage { return h.Use }
 
 // CallAPI returns what API does; nil fails. It records the chat ctx is
 // charged to, if any, for Charged.
@@ -250,7 +290,23 @@ func (h *Host) Reactions() []Reaction {
 	return slices.Clone(h.reactions)
 }
 
-func (h *Host) Groups(context.Context, string) ([]feature.Group, error) { return h.Shared, nil }
+// Groups is Shared, or fails with GroupsErr, and counts the call.
+func (h *Host) Groups(context.Context, string) ([]feature.Group, error) {
+	h.mu.Lock()
+	h.asked++
+	h.mu.Unlock()
+	if h.GroupsErr != nil {
+		return nil, h.GroupsErr
+	}
+	return h.Shared, nil
+}
+
+// GroupsAsked is how many times Groups has been called.
+func (h *Host) GroupsAsked() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.asked
+}
 
 // Redact runs Redactor, if set.
 func (h *Host) Redact(text string) string {

@@ -57,6 +57,7 @@ type Message struct {
 	Timestamp int64         // when it was sent, by the sender's clock, as the network names it; 0 for one the bot made, such as a scheduled post. An edit keeps the original's
 	Edited    int64         // for an edit of the message sent at Timestamp, which it replaces, when it was edited; 0 for an original
 	Addressed bool          // it mentions the bot, replies to it, starts (in a group) with one of the bot's commands, or is a DM from an allowed sender
+	Bot       bool          // for React: the bot's own message, whose Timestamp an OnSent gave; Sender is unused
 }
 
 // Quote is the message another one replies to, as the replier's app sent it.
@@ -121,6 +122,7 @@ type Action struct {
 	Answer     string                           // reply with this text, without the model (addressed messages only)
 	Pictures   []Picture                        // send these with Answer, or alone, without the model; captions as for a tool's pictures (addressed messages only)
 	OnSent     func(sent []int64, dropped bool) // if set with Answer or Pictures, called once: with the timestamps they went out in, or dropped (addressed messages only); alone it doesn't count
+	Markup     Markup                           // what Answer and Pictures carry besides, such as buttons, where the network shows it (addressed messages only)
 	ToolChoice string                           // make the model call this tool before answering (addressed messages only)
 	Context    string                           // keep this text in the chat's history (unaddressed messages only)
 	Done       bool                             // the hook handled the message: no answer, no model, and for an unaddressed one nothing kept and no later hook
@@ -133,13 +135,13 @@ func (a Action) IsZero() bool {
 }
 
 // For returns a copy of the action keeping only the fields that apply to
-// m: Answer, Pictures, OnSent and ToolChoice if m is addressed, Context if
-// not, and Done either way.
+// m: Answer, Pictures, OnSent, Markup and ToolChoice if m is addressed,
+// Context if not, and Done either way.
 func (a Action) For(m Message) Action {
 	if m.Addressed {
 		a.Context = ""
 	} else {
-		a.Answer, a.Pictures, a.OnSent, a.ToolChoice = "", nil, nil, ""
+		a.Answer, a.Pictures, a.OnSent, a.ToolChoice, a.Markup = "", nil, nil, "", Markup{}
 	}
 	return a
 }
@@ -159,6 +161,24 @@ type Picture struct {
 	Name        string // its file name without the extension, e.g. a title; "" lets the network choose
 	Caption     string // sent in place of the reply's text
 	HistoryNote string // what history keeps of it; "" keeps "[sent an image]"
+}
+
+// Usage is what the model has cost: in one chat today, against the daily
+// budget, and, when asked for, the API key's own totals.
+type Usage struct {
+	Tracked bool          // the core counts each chat's spending (DAILY_BUDGET is on); the chat's fields are zero otherwise
+	Spent   float64       // US dollars this chat has spent today
+	Limit   float64       // DAILY_BUDGET, in US dollars
+	Resets  time.Duration // until midnight, local time, when the day's count starts again
+	Key     *KeyUsage     // nil unless asked for and the API says
+}
+
+// KeyUsage is the API key's spending, as OpenRouter reports it, in US
+// dollars.
+type KeyUsage struct {
+	Today, Week, Month, Total *float64 // nil for a period the API doesn't report
+	Limit, Remaining          *float64 // the key's credit limit and what is left of it; nil without one
+	Reset                     string   // how often the limit resets: "daily", "weekly", "monthly", or "" for never
 }
 
 // ToolGroup is a set of tools offered to the model together. One with no
@@ -183,6 +203,18 @@ type Tool struct {
 	Run               func(ctx context.Context, args string) (string, []Picture, error)
 }
 
+// Caps is what a chat network can show and do beyond plain messages, so a
+// feature can offer each where it works and something else where not.
+type Caps struct {
+	Buttons    bool          // buttons under a post, whose presses come back (OnPress)
+	Keyboard   bool          // a DM's reply keyboard of commands (Markup.Keyboard)
+	Silent     bool          // a post that doesn't notify (Markup.Silent)
+	EditMedia  bool          // an edit can replace a post's picture in place; otherwise it is sent anew
+	EditLimit  int           // how many times a message may be edited; 0 for no limit
+	EditWindow time.Duration // how long after it is sent a message may be edited; 0 for no limit
+	Caption    int           // the longest text one picture carries in its own message, in UTF-16 units; 0 for no limit
+}
+
 // Info is what the core knows about itself. All but Name and Tools are
 // known when features register, though Images, Audio, PDFs and CallsTools turn off for
 // the rest of the run if the model's API rejects them.
@@ -195,10 +227,22 @@ type Info struct {
 	PDFs       bool     // the model's API takes PDFs
 	CallsTools bool     // the model can call tools
 	Provider   string   // the model API's provider, as server tools name it: "openrouter", or "" for another
-	Network    string   // the chat network, as it names itself, such as "signal" or "telegram"
+	Network    string   // the chat network, as it names itself, such as "signal" or "telegram"; the first, on several
+	Networks   []string // every chat network the bot is on, the first first
+	Caps       Caps     // what the chat network can show and do beyond plain messages; on several, what any can (a chat's own: Host.Net)
 	Tools      []string // the Names of every tool group with tools, in feature order; none when it can't call tools
 	Intro      string   // INTRO with {name}, {model}, {tools} and {more} filled in, as in a group
 	IntroDM    string   // the same in a DM, with IntroLine's DM-only lines too
+}
+
+// Net is what the bot is on a chat's network: Info's fields of those names
+// for the network the chat is on, and its intro there (Intro in a group,
+// IntroDM in a DM).
+type Net struct {
+	Name  string // the network, as it names itself, such as "signal"
+	Bot   string // the bot's name there
+	Caps  Caps
+	Intro string
 }
 
 // Store is a feature's saved state: one JSON document, written whole and
@@ -222,14 +266,59 @@ type Post struct {
 	Audio    []byte                           // one MP3 clip sent with Text, as audio to play, with no title
 	OnSent   func(sent []int64, dropped bool) // if set, called once: with the timestamps sent, or dropped
 	ReplyTo  int64                            // if set, sent as a reply to the bot's own earlier message in Chat that an OnSent gave this timestamp; sent plainly if the network can't find it
+	Markup   Markup                           // what it carries besides its content, where the network shows it
+	// Edit, if set, makes the post an edit of the bot's own earlier message
+	// in Chat that an OnSent gave this timestamp: its text, pictures and
+	// buttons replaced, in place where the network can, else sent anew.
+	// OnSent gets the timestamps that now stand for it; an edit the network
+	// refused is sent, with none. History keeps nothing of it, and Label,
+	// Audio and ReplyTo are unused.
+	Edit int64
 }
 
-// Group is a group chat.
+// Markup is what a post carries besides its content, on a network that
+// shows it (Info.Caps); another sends the post without it.
+type Markup struct {
+	Silent     bool       // sent without a notification
+	Buttons    [][]Button // rows of buttons under the post's last message; a press is a Press
+	Keyboard   [][]Key    // in a DM, the chat's reply keyboard from now on
+	NoKeyboard bool       // in a DM, the reply keyboard taken away
+}
+
+// Button is a button under a post. Pressing it is a Press with its Data.
+type Button struct {
+	Label     string
+	Data      string // at most 64 bytes
+	Highlight bool   // shown highlighted where the network can, such as a setting that is on (Telegram: blue)
+}
+
+// Key is a key of a DM's reply keyboard: a message of exactly its Label is
+// handled as if Command, such as "/rain", had been sent.
+type Key struct {
+	Label, Command string
+}
+
+// Press is someone pressing a button under one of the bot's messages.
+type Press struct {
+	Chat Chat
+	By   Person // who pressed it
+	Sent int64  // the message the button is under, as an OnSent named it
+	Data string // the button's Data
+}
+
+// Group is a group chat, as Groups lists it for a user: Admin if they are
+// one of its admins, Mod one of its moderators, as each network has them
+// (docs/CONFIGURATION.md, "Who may use the bot").
 type Group struct {
-	ID, Name string
+	ID, Name   string
+	Admin, Mod bool
 }
 
-// Host is the core as features see it. Hooks run in feature order.
+// Host is the core as features see it. Hooks run in feature order. The
+// ctx a hook or a tool's Run gets for a chat carries the log of that
+// chat's network (logx.Ctx), whose lines start with its name, "Signal: ":
+// a feature logs what it does for the chat there. At's and Go's ctx carry
+// none, so a line there about a chat uses logx.For(Net(chat).Name).
 type Host interface {
 	// OnMessage sees every message. For an unaddressed one it runs on the
 	// reader goroutine, so it must not block or call the network. The first
@@ -245,6 +334,11 @@ type Host interface {
 	// messages. The first non-empty reply returned is sent to the chat,
 	// without the model.
 	OnEvent(func(context.Context, Event) (reply string))
+	// OnPress sees each press of a button under the bot's messages, in its
+	// chat's slot, so it may block or call the network. The first hook
+	// that takes it (ok) wins; its answer, if not "", is shown to the
+	// presser for a moment.
+	OnPress(func(context.Context, Press) (answer string, ok bool))
 	// Command registers /name: an addressed message whose text is "/name"
 	// or "/name args", the name in any case, gets fn's Action. A name is 1
 	// to 32 lowercase letters, digits, _ or -, and is refused if another
@@ -276,6 +370,9 @@ type Host interface {
 	Store(name string) (Store, error)
 	// Info says what the bot is.
 	Info() Info
+	// Net says what the bot is on chat's network: on several networks, each
+	// chat's may differ, such as in its buttons.
+	Net(chat Chat) Net
 	// Media fetches the bytes of msg.Media[i].
 	Media(ctx context.Context, msg Message, i int) ([]byte, error)
 	// Deliver acts on msg as if its sender had just posted it in its chat.
@@ -288,7 +385,8 @@ type Host interface {
 	// the chat's mailbox at low priority: unless msg was deleted or edited
 	// since, and unless the reaction is dropped to make room. chat mirrors
 	// the network's React; msg's own Chat is ignored. A message the bot
-	// made (Timestamp 0) can't be reacted to; nothing happens.
+	// made (Timestamp 0) can't be reacted to; nothing happens. One the bot
+	// sent, with Bot set, can be.
 	React(chat Chat, msg Message, emoji string)
 	// Groups lists the groups the bot shares with user.
 	Groups(ctx context.Context, user string) ([]Group, error)
@@ -304,6 +402,9 @@ type Host interface {
 	// asks for providers that don't collect the data; a feature never sees
 	// the key.
 	CallAPI(ctx context.Context, path string, body map[string]any) (json.RawMessage, error)
+	// Usage is what the model has cost in chat today, and with key the API
+	// key's own totals too, when the API reports them (OpenRouter's).
+	Usage(ctx context.Context, chat Chat, key bool) Usage
 	// Redact replaces every name and ID of anyone but the bot in text with
 	// "redacted", for logging text the bot doesn't control.
 	Redact(text string) string

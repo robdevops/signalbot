@@ -52,6 +52,8 @@ var wireTypes = map[string]reflect.Type{
 	"Op":         reflect.TypeFor[Op](),
 	"Image":      reflect.TypeFor[Image](),
 	"Audio":      reflect.TypeFor[Audio](),
+	"Button":     reflect.TypeFor[Button](),
+	"Press":      reflect.TypeFor[Press](),
 	"Page":       reflect.TypeFor[Page](),
 	"Held":       reflect.TypeFor[Held](),
 
@@ -137,7 +139,7 @@ func TestSchemaMatchesTypes(t *testing.T) {
 		}
 	}
 	// The _meta keys are the package's.
-	for key, def := range map[string]string{KeyVisibility: "ToolMeta", KeyWatch: "ResultMeta", KeyReact: "ResultMeta", KeyChat: "SampleMeta"} {
+	for key, def := range map[string]string{KeyVisibility: "ToolMeta", KeyWatch: "ResultMeta", KeyReact: "ResultMeta", KeyButtons: "ResultMeta", KeyOnPress: "ResultMeta", KeyChat: "SampleMeta"} {
 		if _, ok := d[def].(map[string]any)["properties"].(map[string]any)[key]; !ok {
 			t.Errorf("$defs/%s lacks %s", def, key)
 		}
@@ -321,6 +323,10 @@ func validate(root, s map[string]any, v any, at string) error {
 					return err
 				}
 			}
+		case "not":
+			if validate(root, kv.(map[string]any), v, at) == nil {
+				return fmt.Errorf("%s: matches not %v", at, kv)
+			}
 		case "then", "else":
 		default:
 			return fmt.Errorf("%s: the test's validator doesn't know %q", at, k)
@@ -427,7 +433,15 @@ func TestSchemaSamples(t *testing.T) {
 		{"Op", Op{ID: "6", Op: "post", Chat: chatID, Audio: &Audio{Data: "SUQz", MimeType: "audio/mpeg"}}},
 		{"Op", Op{ID: "3", Op: "react", Ref: refID, Emoji: "🎯"}},
 		{"Op", Op{ID: "4", Op: "unwatch", Chat: chatID, Watch: "r1"}},
+		{"Op", Op{ID: "8", Op: "buttons", Chat: chatID, Watch: "lobby1", Buttons: [][]Button{{{Label: "▶️ Start", Data: "start:g1"}, {Label: "✖️ Cancel", Data: "cancel:g1"}}}}},
+		{"Op", Op{ID: "9", Op: "buttons", Chat: chatID, Watch: "lobby1", Text: "GeoGuess, 5 rounds: react to join.", Buttons: [][]Button{{{Label: "▶️ Start", Data: "start:g1"}}}}},
+		{"Op", Op{ID: "7", Op: "react", Chat: chatID, Post: "a1b2.1", Emoji: "⏰"}},
 		{"Op", Op{ID: "6", Op: "post", Chat: chatID, Text: "It was Paris.", ReplyTo: "a1b2.1"}},
+		{"Result", Result{Content: []Content{{Type: "text", Text: "Starts in 60s"}}, Meta: &ResultMeta{
+			Buttons: [][]Button{{{Label: "▶️ Start", Data: "start:g1"}, {Label: strings.Repeat("é", 32), Data: strings.Repeat("x", 64)}}}, OnPress: "geo_press"}}},
+		{"Capability", Capability{Version: Version, Network: "telegram", Buttons: true}},
+		{"Press", Press{Press: "start:g1"}},
+		{"Button", Button{Label: "a", Data: strings.Repeat("é", 16)}},
 		{"Page", Page{Cursor: "a1b2.4", Ops: []Op{post}}},
 		{"Page", Page{Cursor: "a1b2.0", More: true, Ops: []Op{}}},
 		{"Held", Held{Op: post, Queued: time.Now()}},
@@ -475,11 +489,34 @@ func TestSchemaSamples(t *testing.T) {
 		{"Op", "audio that isn't MP3", Op{ID: "1", Op: "post", Chat: chatID, Audio: &Audio{Data: "T2dn", MimeType: "audio/ogg"}}},
 		{"Op", "a reaction to a chat", Op{ID: "1", Op: "react", Ref: chatID, Emoji: "🎯"}},
 		{"Op", "an unwatch without its watch", Op{ID: "1", Op: "unwatch", Chat: chatID}},
+		{"Op", "a buttons op without buttons", Op{ID: "1", Op: "buttons", Chat: chatID, Watch: "lobby1"}},
+		{"Op", "a buttons op without its watch", Op{ID: "1", Op: "buttons", Chat: chatID, Buttons: [][]Button{{{Label: "a", Data: "a"}}}}},
+		{"Op", "a buttons op without its chat", Op{ID: "1", Op: "buttons", Watch: "lobby1", Buttons: [][]Button{{{Label: "a", Data: "a"}}}}},
+		{"Op", "a buttons op with six rows", Op{ID: "1", Op: "buttons", Chat: chatID, Watch: "lobby1", Buttons: slices.Repeat([][]Button{{{Label: "a", Data: "a"}}}, 6)}},
+		{"Op", "a buttons op with a long label", Op{ID: "1", Op: "buttons", Chat: chatID, Watch: "lobby1", Buttons: [][]Button{{{Label: strings.Repeat("x", 33), Data: "a"}}}}},
+		{"Op", "a post with buttons", Op{ID: "1", Op: "post", Chat: chatID, Text: "hi", Buttons: [][]Button{{{Label: "a", Data: "a"}}}}},
 		{"Op", "a group ID for a chat", Op{ID: "1", Op: "unwatch", Chat: "group.abc=", Watch: "r1"}},
 		{"Op", "an empty replyTo", map[string]any{"id": "1", "op": "post", "chat": chatID, "text": "hi", "replyTo": ""}},
 		{"Op", "a replyTo that isn't a string", map[string]any{"id": "1", "op": "post", "chat": chatID, "text": "hi", "replyTo": 1}},
 		{"Op", "a reaction with a replyTo", Op{ID: "1", Op: "react", Ref: refID, Emoji: "🎯", ReplyTo: "a1b2.1"}},
 		{"Op", "an unwatch with a replyTo", Op{ID: "1", Op: "unwatch", Chat: chatID, Watch: "r1", ReplyTo: "a1b2.1"}},
+		{"Op", "a reaction with neither ref nor post", Op{ID: "1", Op: "react", Chat: chatID, Emoji: "⏰"}},
+		{"Op", "a reaction with both ref and post", Op{ID: "1", Op: "react", Ref: refID, Chat: chatID, Post: "a1b2.1", Emoji: "⏰"}},
+		{"Op", "a reaction to a post without its chat", Op{ID: "1", Op: "react", Post: "a1b2.1", Emoji: "⏰"}},
+		{"Op", "a reaction to a post without an emoji", Op{ID: "1", Op: "react", Chat: chatID, Post: "a1b2.1"}},
+		{"Op", "a reaction to an empty post ID", map[string]any{"id": "1", "op": "react", "chat": chatID, "post": "", "emoji": "⏰"}},
+		{"Op", "a post op with a post", Op{ID: "1", Op: "post", Chat: chatID, Text: "hi", Post: "a1b2.1"}},
+		{"Result", "buttons without onPress", Result{Content: []Content{}, Meta: &ResultMeta{Buttons: [][]Button{{{Label: "a", Data: "a"}}}}}},
+		{"Result", "onPress without buttons", Result{Content: []Content{}, Meta: &ResultMeta{OnPress: "p"}}},
+		{"Result", "six rows of buttons", Result{Content: []Content{}, Meta: &ResultMeta{Buttons: slices.Repeat([][]Button{{{Label: "a", Data: "a"}}}, 6), OnPress: "p"}}},
+		{"Result", "six buttons in a row", Result{Content: []Content{}, Meta: &ResultMeta{Buttons: [][]Button{slices.Repeat([]Button{{Label: "a", Data: "a"}}, 6)}, OnPress: "p"}}},
+		{"Result", "an empty row", map[string]any{"content": []any{}, "_meta": map[string]any{KeyButtons: []any{[]any{}}, KeyOnPress: "p"}}},
+		{"Result", "a long label", Result{Content: []Content{}, Meta: &ResultMeta{Buttons: [][]Button{{{Label: strings.Repeat("x", 33), Data: "a"}}}, OnPress: "p"}}},
+		{"Result", "a label with a space after it", Result{Content: []Content{}, Meta: &ResultMeta{Buttons: [][]Button{{{Label: "Start ", Data: "a"}}}, OnPress: "p"}}},
+		{"Result", "long data", Result{Content: []Content{}, Meta: &ResultMeta{Buttons: [][]Button{{{Label: "a", Data: strings.Repeat("x", 65)}}}, OnPress: "p"}}},
+		{"Result", "empty data", map[string]any{"content": []any{}, "_meta": map[string]any{KeyButtons: []any{[]any{map[string]any{"label": "a", "data": ""}}}, KeyOnPress: "p"}}},
+		{"Capability", "buttons not a boolean", map[string]any{"version": 1, "buttons": "yes"}},
+		{"Press", "no press", map[string]any{}},
 		{"Page", "no cursor", map[string]any{"more": false, "ops": []any{}}},
 		{"Page", "a bad op", Page{Cursor: "x.1", Ops: []Op{{ID: "1", Op: "post"}}}},
 		{"Held", "no time", map[string]any{"op": post}},
@@ -488,6 +525,9 @@ func TestSchemaSamples(t *testing.T) {
 		{"Watch", "no pattern and no replies", Watch{ID: "r1", Until: until, Tool: "guess"}},
 		{"Watch", "no pattern, replies false", map[string]any{"id": "r1", "until": until, "tool": "guess", "replies": false}},
 		{"Watch", "an empty pattern with replies", map[string]any{"id": "r1", "pattern": "", "until": until, "tool": "guess", "replies": true}},
+		{"Button", "data of 40 characters, over 64 bytes", Button{Label: "a", Data: strings.Repeat("Ελ", 20)}},
+		{"Button", "data of 17 characters, over 64 bytes", Button{Label: "a", Data: strings.Repeat("🎯", 17)}},
+		{"Button", "data of 65 bytes", Button{Label: "a", Data: strings.Repeat("x", 65)}},
 		{"Watch", "replies not a boolean", map[string]any{"id": "r1", "until": until, "tool": "guess", "replies": "yes"}},
 		{"SampleRequest", "no chat", withSample(func(m map[string]any) { m["_meta"] = map[string]any{} })},
 		{"SampleRequest", "no _meta", withSample(func(m map[string]any) { delete(m, "_meta") })},

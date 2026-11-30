@@ -34,9 +34,9 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	w := &world{t: t, h: featuretest.New(), dir: t.TempDir(), now: date("2030-01-15T12:00"), logs: &logx.Buffer{}}
-	w.h.Bot = feature.Info{Name: "Botty"}
+	w.h.Bot = feature.Info{Name: "Botty", Network: "signal"}
 	w.h.Settings["STATE_DIRECTORY"] = w.dir
-	w.h.Shared = []feature.Group{{ID: "g-family", Name: "🏡 Family 🎉"}, {ID: "g-work", Name: "Work"}}
+	w.h.Shared = []feature.Group{{ID: "g-family", Name: "🏡 Family 🎉", Admin: true}, {ID: "g-work", Name: "Work", Admin: true}}
 	t.Cleanup(logx.SetOutput(w.logs, w.logs, true))
 	return w
 }
@@ -51,10 +51,13 @@ func (w *world) start() *world {
 	return w
 }
 
-// dm is what Alice's DM to the bot says back.
+// dm is what Alice's DM to the bot says back. Its ctx carries the chat's
+// network's log, as the core's does.
 func (w *world) dm(text string) string {
 	w.t.Helper()
-	a := w.h.Message(context.Background(), feature.Message{Chat: feature.Chat{User: alice}, Sender: alice, Name: "Alice", Text: text, Addressed: true})
+	chat := feature.Chat{User: alice}
+	ctx := logx.With(context.Background(), logx.For(w.h.Net(chat).Name))
+	a := w.h.Message(ctx, feature.Message{Chat: chat, Sender: alice, Name: "Alice", Text: text, Addressed: true})
 	if a.ToolChoice != "" || a.Context != "" {
 		w.t.Fatalf("%q: got %+v", text, a)
 	}
@@ -220,7 +223,7 @@ func TestAddListDel(t *testing.T) {
 // spaces; no match, or more than one, is refused.
 func TestGroupMatching(t *testing.T) {
 	w := newWorld(t).start()
-	w.h.Shared = []feature.Group{{ID: "g1", Name: "Family"}, {ID: "g2", Name: "🏡 Family"}, {ID: "g3", Name: "Family 🎉"}, {ID: "g4", Name: "Mum's  Book Club!"}}
+	w.h.Shared = []feature.Group{{ID: "g1", Name: "Family", Admin: true}, {ID: "g2", Name: "🏡 Family", Admin: true}, {ID: "g3", Name: "Family 🎉", Admin: true}, {ID: "g4", Name: "Mum's  Book Club!", Admin: true}}
 	add := func(group string) string { return w.dm(`/schedule "hi" 2030-02-01T09:00 ` + group) }
 	if got := add("FAMILY"); !strings.HasSuffix(got, ", in Family.") {
 		t.Fatalf("got %q", got)
@@ -288,7 +291,7 @@ func TestRefusals(t *testing.T) {
 	if n := len(w.saved()); n != 2 {
 		t.Fatalf("saved %d", n)
 	}
-	if !strings.Contains(w.logs.String(), "<4>schedule refused: too many timers\n") {
+	if !strings.Contains(w.logs.String(), "<4>Signal: schedule refused: too many timers\n") {
 		t.Fatalf("logs:\n%s", w.logs)
 	}
 	// Not commands of its own: carried on.
@@ -306,6 +309,62 @@ func TestPastStartOfARepeat(t *testing.T) {
 	w.now = date("2030-01-31T08:00")
 	w.fire()
 	equal(t, "timers", w.dues(), []string{"2030-02-28T08:00"})
+}
+
+// SCHEDULE_ALLOWED_USERS says who may schedule posts in a group: by default a
+// group's admins and mods; "all" anyone; listed IDs, with "admins" or
+// "mods" too if named; a mod may with "mods". A
+// run is dropped once its user may no longer post there; a DM's never.
+func TestWhoMayPost(t *testing.T) {
+	w := newWorld(t)
+	w.h.Shared[1].Admin = false // Alice is an admin of Family, not Work
+	w.start()
+	if got := w.dm(`/schedule "hi" 2030-01-15T13:00 work`); got != "Only Work's admins and mods can schedule posts there." {
+		t.Fatalf("got %q", got)
+	}
+	if got := w.dm(`/schedule "hi" 2030-01-15T13:00 family`); !strings.HasPrefix(got, "Scheduled") {
+		t.Fatalf("got %q", got)
+	}
+	if got := w.dm(`/schedule "me" 2030-01-15T13:00`); !strings.HasPrefix(got, "Scheduled") {
+		t.Fatalf("a DM's: got %q", got)
+	}
+	w.h.Shared[0].Admin = false // no longer an admin of Family, nor a mod
+	if got := w.dm("/schedule list"); !strings.Contains(got, "in 🏡 Family 🎉 (not posting: you may no longer schedule posts there)") {
+		t.Fatalf("list %q", got)
+	}
+	w.now = date("2030-01-15T13:00").Add(time.Second)
+	w.fire()
+	w.fire()
+	if got := w.h.Delivered(); len(got) != 1 || got[0].Chat.User != alice {
+		t.Fatalf("delivered %+v", got)
+	}
+	if !strings.Contains(w.logs.String(), "may no longer schedule posts") {
+		t.Fatalf("log %q", w.logs.String())
+	}
+
+	w = newWorld(t)
+	w.h.Shared[1] = feature.Group{ID: "g-work", Name: "Work", Mod: true}
+	w.h.Settings["SCHEDULE_ALLOWED_USERS"] = "mods"
+	w.start()
+	if got := w.dm(`/schedule "hi" 2030-01-15T13:00 work`); !strings.HasPrefix(got, "Scheduled") {
+		t.Fatalf("a mod: got %q", got)
+	}
+
+	for value, want := range map[string]string{
+		"all":           "Scheduled",
+		alice:           "Scheduled",
+		"admins, other": "Only Work's admins can",
+		"mods":          "Only Work's mods can",
+		"none":          "Scheduling posts in groups isn't open to you.",
+	} {
+		w := newWorld(t)
+		w.h.Shared[1].Admin = false
+		w.h.Settings["SCHEDULE_ALLOWED_USERS"] = value
+		w.start()
+		if got := w.dm(`/schedule "hi" 2030-01-15T13:00 work`); !strings.HasPrefix(got, want) {
+			t.Errorf("%q: got %q", value, got)
+		}
+	}
 }
 
 // A one-off posts its text as Alice, in its chat, and is deleted.
@@ -380,14 +439,14 @@ func TestRepeatRuns(t *testing.T) {
 	if n := len(w.h.Delivered()); n != 1 {
 		t.Fatalf("%d delivered", n)
 	}
-	if !strings.Contains(w.logs.String(), "<6>a repeating schedule skipped a run missed by 3h20m0s\n") {
+	if !strings.Contains(w.logs.String(), "<6>Signal: a repeating schedule skipped a run missed by 3h20m0s\n") {
 		t.Fatalf("logs:\n%s", w.logs)
 	}
 	// At the cap, it can't be set again, which is logged.
 	w.h.TimerErr = errors.New("too many timers")
 	w.now = date("2030-01-15T18:00")
 	w.fire()
-	if len(w.h.Delivered()) != 2 || !strings.Contains(w.logs.String(), "<3>a repeating schedule can't be set again: too many timers\n") {
+	if len(w.h.Delivered()) != 2 || !strings.Contains(w.logs.String(), "<3>Signal: a repeating schedule can't be set again: too many timers\n") {
 		t.Fatalf("logs:\n%s", w.logs)
 	}
 	w.noTextLogged("stand-up")
@@ -420,7 +479,7 @@ func TestLoad(t *testing.T) {
 		p[0].Text != `I was offline at Tue 15 Jan 2030 10:59 UTC, so your reminder "stale one" didn't post.` {
 		t.Fatalf("posted %+v", p)
 	}
-	for _, want := range []string{"<3>schedules.json: entry 4 skipped: no text; it will be removed at the next save\n", "<4>a one-off schedule was dropped: it was due 1h1m0s ago\n", "<5>loaded 3 schedules\n"} {
+	for _, want := range []string{"<3>schedules.json: entry 4 skipped: no text; it will be removed at the next save\n", "<4>Signal: a one-off schedule was dropped: it was due 1h1m0s ago\n", "<5>loaded 3 schedules\n"} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("no %q in:\n%s", want, logs)
 		}

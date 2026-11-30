@@ -8,6 +8,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/config"
+	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/logx"
 )
 
@@ -54,8 +56,10 @@ type tgHarness struct {
 	nextID  int         // the next update_id, and the next message_id the bot is given
 	calls   []tgCall
 	replies []string  // the model's next replies; then "ok"; a reply starting "tool:" calls make_chart with the rest
+	admins  string    // getChatAdministrators' result for every group; "[]" if unset
 	reqs    []tgModel // every chat completions request
 	logs    bytes.Buffer
+	bot     *bot.Bot // the host features post through
 }
 
 // tgModel is one chat completions request: each message's role and text,
@@ -67,7 +71,8 @@ type tgModel struct {
 }
 
 // startTelegram starts the bot on Telegram with its fakes, as main does, and
-// returns once it has connected.
+// returns once it has connected. TELEGRAM_DM_USERS is Alice unless env
+// says otherwise ("" for its default).
 func startTelegram(t *testing.T, env map[string]string) *tgHarness {
 	h := &tgHarness{t: t, updates: make(chan string, 64), nextID: 100}
 	api := httptest.NewServer(http.HandlerFunc(h.serveAPI))
@@ -75,11 +80,11 @@ func startTelegram(t *testing.T, env map[string]string) *tgHarness {
 	model := httptest.NewServer(http.HandlerFunc(h.serveModel))
 	t.Cleanup(model.Close)
 
-	for _, k := range []string{"SIGNALCLI_SOCKET", "SIGNAL_DM_USER_IDS", "MODEL_API_KEY", "MODEL_SEARCH", "MODEL_REASONING", "MODEL_SYSTEM_PROMPT",
+	for _, k := range []string{"SIGNALCLI_SOCKET", "SIGNAL_DM_USERS", "MODEL_API_KEY", "MODEL_SEARCH", "MODEL_REASONING", "MODEL_SYSTEM_PROMPT",
 		"INTRO", "MAX_CONCURRENCY", "HISTORY_MAX", "TOOL_LINGER_ROUNDS", "MCP_CONFIG", "GROUP_CONTEXT", "FILES", "CHARTS", "JOURNAL_STREAM", "DAILY_BUDGET"} {
 		t.Setenv(k, "")
 	}
-	settings := map[string]string{"TELEGRAM_BOT_TOKEN": tgToken, "TELEGRAM_API_URL": api.URL, "TELEGRAM_DM_USER_IDS": tgAlice,
+	settings := map[string]string{"TELEGRAM_BOT_TOKEN": tgToken, "TELEGRAM_API_URL": api.URL, "TELEGRAM_DM_USERS": tgAlice,
 		"MODEL_API_URL": model.URL, "MODEL": "test/test-model", "STATE_DIRECTORY": t.TempDir()}
 	for k, v := range env {
 		settings[k] = v
@@ -98,6 +103,7 @@ func startTelegram(t *testing.T, env map[string]string) *tgHarness {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	b := bot.New(ctx, cfg, net)
+	h.bot = b
 	for _, register := range enabled() {
 		if err := register(b); err != nil {
 			t.Fatal(err)
@@ -118,7 +124,7 @@ func startTelegram(t *testing.T, env map[string]string) *tgHarness {
 			t.Errorf("the token was logged:\n%s", h.logText())
 		}
 	})
-	h.waitFor("the bot to connect", func() bool { return strings.Contains(h.logText(), "connected to Telegram as @botty_bot") })
+	h.waitFor("the bot to connect", func() bool { return strings.Contains(h.logText(), "Telegram: connected as @botty_bot") })
 	return h
 }
 
@@ -187,7 +193,9 @@ func (h *tgHarness) serveAPI(w http.ResponseWriter, r *http.Request) {
 	case "getChatMember":
 		result = `{"status":"member","user":{"id":1}}`
 	case "getChatAdministrators":
-		result = `[]`
+		h.mu.Lock()
+		result = cmp.Or(h.admins, `[]`)
+		h.mu.Unlock()
 	case "getFile":
 		result = `{"file_id":"f","file_path":"photos/1.png","file_size":100}`
 	case "sendMessage", "sendPhoto":
@@ -369,20 +377,22 @@ func TestTelegramGroupMention(t *testing.T) {
 	}
 }
 
-// A DM from a listed user is answered, an edit of it is answered again, and
-// a DM from anyone else is not answered.
+// With TELEGRAM_DM_USERS=all anyone's DM is answered, and an edit of one
+// is answered again.
 func TestTelegramDMs(t *testing.T) {
-	h := startTelegram(t, nil)
+	h := startTelegram(t, map[string]string{"TELEGRAM_DM_USERS": "all"})
 	h.send("message", tgFromBob+`,"chat":{"id":2222222,"type":"private","first_name":"Bob"},"text":"let me in"`)
-	h.waitFor("the refusal logged", func() bool { return strings.Contains(h.logText(), "not in TELEGRAM_DM_USER_IDS") })
+	if s := h.waitCalls("sendMessage", 1)[0].Params; s["chat_id"] != tgBob || s["text"] != "ok" {
+		t.Fatalf("sent to Bob %v", s)
+	}
 	id := h.send("message", tgFromAlice+","+tgInDM+`,"text":"hello"`)
-	if s := h.waitCalls("sendMessage", 1)[0].Params; s["chat_id"] != tgAlice || s["text"] != "ok" {
+	if s := h.waitCalls("sendMessage", 2)[1].Params; s["chat_id"] != tgAlice || s["text"] != "ok" {
 		t.Fatalf("sent %v", s)
 	}
 	h.updates <- fmt.Sprintf(`{"update_id":999,"edited_message":{"message_id":%d,"date":1,"edit_date":2,%s,%s,"text":"hello there"}}`, id, tgFromAlice, tgInDM)
-	h.waitCalls("sendMessage", 2)
+	h.waitCalls("sendMessage", 3)
 	r := h.requests()
-	if len(r) != 2 || !strings.Contains(r[1].Contents[len(r[1].Contents)-1], "hello there") {
+	if len(r) != 3 || !strings.Contains(r[2].Contents[len(r[2].Contents)-1], "hello there") {
 		t.Fatalf("model saw %+v", r)
 	}
 }
@@ -441,5 +451,108 @@ func TestTelegramIntro(t *testing.T) {
 	}
 	if n := len(h.requests()); n != 0 {
 		t.Fatalf("the model was asked %d times", n)
+	}
+}
+
+// --- who may DM the bot -----------------------------------------------------------
+
+// tgAliceOwns starts the bot with TELEGRAM_DM_USERS env (or its
+// default) and Alice the owner of the test group, which the bot has seen.
+func tgAliceOwns(t *testing.T, env map[string]string) *tgHarness {
+	h := startTelegram(t, env)
+	h.mu.Lock()
+	h.admins = `[{"status":"creator","user":{"id":1111111,"first_name":"Alice"}}]`
+	h.mu.Unlock()
+	h.groupText(tgFromBob, "hello all")
+	return h
+}
+
+// By default only an admin of a group the bot is in may DM it: a
+// stranger's DM is refused, warned of by ID only, and the owner's answered.
+func TestTelegramDMsDefault(t *testing.T) {
+	h := tgAliceOwns(t, map[string]string{"TELEGRAM_DM_USERS": ""})
+	h.send("message", tgFromBob+`,"chat":{"id":2222222,"type":"private","first_name":"Bob"},"text":"let me in"`)
+	h.waitFor("Bob's DM refused", func() bool {
+		return strings.Contains(h.logText(), "Telegram: a DM from "+tgBob+" ignored: TELEGRAM_DM_USERS doesn't allow it")
+	})
+	h.send("message", tgFromAlice+","+tgInDM+`,"text":"hello"`)
+	if s := h.waitCalls("sendMessage", 1)[0].Params; s["chat_id"] != tgAlice || s["text"] != "ok" {
+		t.Fatalf("sent %v", s)
+	}
+	if n := len(h.callsTo("sendMessage")); n != 1 || len(h.requests()) != 1 {
+		t.Fatalf("%d sends, %d model requests", n, len(h.requests()))
+	}
+	out := h.logText()
+	if strings.Contains(out, "DMs: allowed") || strings.Contains(out, "let me in") || strings.Contains(out, "Bob") {
+		t.Fatalf("logs:\n%s", out)
+	}
+}
+
+// With TELEGRAM_DM_USERS=none no one may DM the bot, not even a group's
+// owner, and the startup log warns so.
+func TestTelegramDMsNone(t *testing.T) {
+	h := tgAliceOwns(t, map[string]string{"TELEGRAM_DM_USERS": "none"})
+	h.send("message", tgFromAlice+","+tgInDM+`,"text":"hello"`)
+	h.waitFor("Alice's DM refused", func() bool {
+		return strings.Contains(h.logText(), "Telegram: a DM from "+tgAlice+" ignored: TELEGRAM_DM_USERS doesn't allow it")
+	})
+	if n := len(h.callsTo("sendMessage")) + len(h.callsTo("getChatAdministrators")); n != 0 || len(h.requests()) != 0 {
+		t.Fatalf("calls %v", h.methods())
+	}
+	if !strings.Contains(h.logText(), "Telegram: DMs are off: TELEGRAM_DM_USERS is none") {
+		t.Fatalf("logs:\n%s", h.logText())
+	}
+}
+
+// A schedule made in a DM by a group's owner is dropped when it runs once
+// they may no longer DM the bot: here, the bot was removed from their
+// group. The drop names no one.
+func TestTelegramDMScheduleDropped(t *testing.T) {
+	h := tgAliceOwns(t, map[string]string{"TELEGRAM_DM_USERS": ""})
+	at := time.Now().Truncate(time.Second).Add(3 * time.Second)
+	h.send("message", tgFromAlice+","+tgInDM+`,"text":`+jsonString(`/schedule "hello me" `+at.Format("2006-01-02T15:04:05")))
+	if s := h.waitCalls("sendMessage", 1)[0].Params; s["chat_id"] != tgAlice || !strings.HasPrefix(s["text"].(string), "Scheduled for ") {
+		t.Fatalf("sent %v", s)
+	}
+	h.send("my_chat_member", `"chat":{"id":-1001234567890,"type":"supergroup","title":"Test group"},`+tgFromBob+
+		`,"old_chat_member":{"status":"member"},"new_chat_member":{"status":"kicked","user":{"id":777000}}`)
+	h.waitFor("the run dropped", func() bool {
+		return strings.Contains(h.logText(), "delivered message dropped: its sender may no longer DM the bot")
+	})
+	if n := len(h.callsTo("sendMessage")); n != 1 || time.Now().Before(at) {
+		t.Fatalf("%d sends", n)
+	}
+	if out := h.logText(); strings.Contains(out, "hello me") || strings.Contains(out, tgAlice) {
+		t.Fatalf("logs:\n%s", out)
+	}
+}
+
+// An alert, a feature's post, goes to a DM only while its user may DM the
+// bot: the owner of a group the bot is in gets one, and once the bot is
+// removed from that group, the next is dropped, logged naming no one.
+func TestTelegramDMAlertDropped(t *testing.T) {
+	h := tgAliceOwns(t, map[string]string{"TELEGRAM_DM_USERS": ""})
+	h.send("message", tgFromAlice+","+tgInDM+`,"text":"hello"`)
+	h.waitCalls("sendMessage", 1) // the group seen, and Alice its owner
+	h.bot.Post(feature.Post{Chat: feature.Chat{User: tgAlice}, Text: "rain alert"})
+	if s := h.waitCalls("sendMessage", 2)[1].Params; s["chat_id"] != tgAlice || s["text"] != "rain alert" {
+		t.Fatalf("sent %v", s)
+	}
+	h.send("my_chat_member", tgInGroup+","+tgFromBob+`,"old_chat_member":{"status":"member"},"new_chat_member":{"status":"kicked","user":{"id":777000}}`)
+	h.send("message", tgFromAlice+","+tgInDM+`,"text":"hello again"`)
+	h.waitFor("Alice's DM refused", func() bool {
+		return strings.Contains(h.logText(), "Telegram: a DM from "+tgAlice+" ignored: TELEGRAM_DM_USERS doesn't allow it")
+	})
+	h.bot.Post(feature.Post{Chat: feature.Chat{User: tgAlice}, Text: "hail alert"})
+	h.waitFor("the alert dropped", func() bool {
+		return strings.Contains(h.logText(), "dropped a post: its chat isn't reachable")
+	})
+	if n := len(h.callsTo("sendMessage")); n != 2 {
+		t.Fatalf("%d sends", n)
+	}
+	for _, l := range strings.Split(h.logText(), "\n") {
+		if strings.Contains(l, "alert") || strings.Contains(l, "dropped") && strings.Contains(l, tgAlice) {
+			t.Fatalf("log %q", l)
+		}
 	}
 }

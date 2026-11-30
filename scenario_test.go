@@ -278,15 +278,201 @@ func TestScenarioAllowedDMIsAnswered(t *testing.T) {
 	equal(t, "conversation", h.lastRequest().contents(), []string{"user: a test direct message"}) // no name in a DM
 }
 
-// SIGNAL_DM_USER_IDS may be split by commas, semicolons or any whitespace.
+// SIGNAL_DM_USERS may be split by commas, semicolons or any whitespace.
 func TestScenarioDMAllowListSeparators(t *testing.T) {
-	h := startBot(t, world{Env: map[string]string{"SIGNAL_DM_USER_IDS": "someone-else,\r\n\t" + idAlice + ";another\r"}})
+	h := startBot(t, world{Env: map[string]string{"SIGNAL_DM_USERS": "someone-else,\r\n\t" + idAlice + ";another\r"}})
 	if s := h.ask(fromAlice("a test direct message")); s.Recipient != idAlice {
 		t.Fatalf("sent %+v", s)
 	}
 }
 
-// A DM from someone not in SIGNAL_DM_USER_IDS does no work, and the log says
+// An ID in SIGNAL_DM_USERS may carry "signal:".
+func TestScenarioDMAllowListPrefix(t *testing.T) {
+	h := startBot(t, world{Env: map[string]string{"SIGNAL_DM_USERS": "signal:" + idAlice}})
+	if s := h.ask(fromAlice("a test direct message")); s.Recipient != idAlice {
+		t.Fatalf("sent %+v", s)
+	}
+}
+
+// Unset, SIGNAL_DM_USERS lets a group's admins DM the bot: an admin of
+// a group it is in is answered, and anyone else refused, warned of by ID
+// only.
+func TestScenarioDMFromAnAdminByDefault(t *testing.T) {
+	h := startBot(t, world{Env: map[string]string{"SIGNAL_DM_USERS": ""}, Admins: []string{idAlice}})
+	if s := h.ask(fromAlice("a test direct message")); s.Recipient != idAlice || s.Message != "ok" {
+		t.Fatalf("sent %+v", s)
+	}
+	h.ignored(dmFrom(idBob, "Bob", "hello from a stranger"))
+	if l, ok := h.logged("Signal: a DM from " + idBob + " ignored: SIGNAL_DM_USERS doesn't allow it"); !ok || l.Pri != 4 {
+		t.Fatalf("no warning with the stranger's id: %v", h.logLines())
+	}
+	if n := len(h.requests()); n != 1 {
+		t.Fatalf("the model was asked %d times", n)
+	}
+}
+
+// "none" lets no one DM the bot, an admin neither.
+func TestScenarioDMsOff(t *testing.T) {
+	h := startBot(t, world{Env: map[string]string{"SIGNAL_DM_USERS": "none"}, Admins: []string{idAlice}})
+	h.waitLog("Signal: DMs are off")
+	h.ignored(fromAlice("a test direct message"))
+	if l, ok := h.logged("Signal: a DM from " + idAlice + " ignored: SIGNAL_DM_USERS doesn't allow it"); !ok || l.Pri != 4 {
+		t.Fatalf("no warning for Alice: %v", h.logLines())
+	}
+}
+
+// --- SIGNAL_GROUP_IDS ---------------------------------------------------------------
+
+// With SIGNAL_GROUP_IDS listing the test group, the bot neither answers
+// nor keeps anything from another group it is in: a mention, chatter, a
+// command, a reaction or an update there does nothing, and is logged once,
+// by the group's ID only. The listed group is answered, its history
+// holding none of the other's, and /schedule offers only it. Nothing
+// warns that the bot answers in any group; the startup list of the groups
+// the bot is in warns of the other, marked as ignored.
+func TestScenarioUnlistedGroupIgnored(t *testing.T) {
+	h := startBot(t, world{OtherGroup: true}) // SIGNAL_GROUP_IDS lists the test group
+	h.waitLog("Signal: groups: answering in 1 listed in SIGNAL_GROUP_IDS, and ignoring any other")
+	if l := h.waitLog("Signal: groups (2): Other group (" + idOther + ") — not in SIGNAL_GROUP_IDS, ignored, Test group (" + idGroup + ")"); l.Pri != 4 {
+		t.Fatalf("logged %+v", l)
+	}
+	there := func(m incoming) incoming { m.Group = idOther; return m }
+	h.ignored(there(atBot("what is up")))
+	h.ignored(there(inGroup("the moon is out tonight")))
+	h.ignored(there(inGroup("/schedule list")))
+	thumbs := there(inGroup(""))
+	thumbs.Reaction = &reaction{Emoji: "👍", Author: idBot, Sent: 1700}
+	h.ignored(thumbs)
+	update := there(inGroup(""))
+	update.Update = true
+	h.ignored(update)
+	if l := h.waitLog("Signal: a message in group " + idOther + " ignored: not in SIGNAL_GROUP_IDS"); l.Pri != 6 {
+		t.Fatalf("logged %+v", l)
+	}
+	n := 0
+	for _, l := range h.logLines() {
+		if strings.Contains(l.Text, idOther) && !strings.HasPrefix(l.Text, "Signal: groups (") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("the unlisted group logged %d times: %v", n, h.logLines())
+	}
+
+	if s := h.ask(atBot("what is up")); s.GroupID != idGroup || s.Message != "ok" {
+		t.Fatalf("sent %+v", s)
+	}
+	equal(t, "conversation", h.lastRequest().contents(), []string{"user: Alice: what is up"})
+	if s := h.ask(fromAlice(`/schedule "/intro" 2099-01-01T09:00 other group`)); s.Message != "We aren't in a group called other group together. Your groups with me: Test group." {
+		t.Fatalf("sent %q", s.Message)
+	}
+	if n := h.warnings("any group"); n != 0 {
+		t.Fatalf("%d warnings that the bot answers in any group", n)
+	}
+}
+
+// Only an admin of a listed group may DM the bot as an admin: Bob, an
+// admin only of a group SIGNAL_GROUP_IDS leaves out, isn't answered.
+func TestScenarioAdminOfAnUnlistedGroupMayNotDM(t *testing.T) {
+	h := startBot(t, world{Env: map[string]string{"SIGNAL_DM_USERS": ""}, Admins: []string{idAlice},
+		OtherGroup: true, OtherAdmins: []string{idBob}})
+	if s := h.ask(fromAlice("a test direct message")); s.Recipient != idAlice || s.Message != "ok" {
+		t.Fatalf("sent %+v", s)
+	}
+	h.ignored(dmFrom(idBob, "Bob", "hello from an admin elsewhere"))
+	if _, ok := h.logged("Signal: a DM from " + idBob + " ignored: SIGNAL_DM_USERS doesn't allow it"); !ok {
+		t.Fatalf("Bob's DM not logged: %v", h.logLines())
+	}
+}
+
+// Unset, SIGNAL_GROUP_IDS lets the bot answer in any group: once connected
+// it warns so, and suggests the line that lists the groups it is in, with
+// their names, the one line that logs a group's name. Both groups are
+// answered.
+func TestScenarioSuggestGroupIDs(t *testing.T) {
+	h := startBot(t, world{Env: map[string]string{"SIGNAL_GROUP_IDS": ""}, OtherGroup: true})
+	if l := h.waitLog("the bot answers in any group anyone adds it to"); l.Pri != 4 {
+		t.Fatalf("logged %+v", l)
+	}
+	if l := h.waitLog("SIGNAL_GROUP_IDS=" + idGroup + "," + idOther + "  # Test group, Other group"); l.Pri != 4 {
+		t.Fatalf("logged %+v", l)
+	}
+	if l, ok := h.logged("Signal: groups (2): Test group (" + idGroup + "), Other group (" + idOther + ")"); !ok || l.Pri != 5 {
+		t.Fatalf("the groups listed %+v %v: %v", l, ok, h.logLines())
+	}
+	there := atBot("what is up")
+	there.Group = idOther
+	if s := h.ask(there); s.GroupID != idOther {
+		t.Fatalf("sent %+v", s)
+	}
+	if s := h.ask(atBot("what is up")); s.GroupID != idGroup {
+		t.Fatalf("sent %+v", s)
+	}
+	if n := h.warnings("SIGNAL_GROUP_IDS="); n != 1 {
+		t.Fatalf("suggested %d times", n)
+	}
+}
+
+// At startup the bot lists the groups it is in, by name and ID, so a group
+// someone else added it to shows: with every one in SIGNAL_GROUP_IDS, as a
+// notice, once a run, and nothing warns.
+func TestScenarioGroupsListedAtStartup(t *testing.T) {
+	h := startBot(t, world{Env: map[string]string{"SIGNAL_GROUP_IDS": idOther + "," + idGroup}, OtherGroup: true})
+	if l := h.waitLog("Signal: groups (2): Test group (" + idGroup + "), Other group (" + idOther + ")"); l.Pri != 5 {
+		t.Fatalf("logged %+v", l)
+	}
+	if s := h.ask(atBot("what is up")); s.GroupID != idGroup {
+		t.Fatalf("sent %+v", s)
+	}
+	if n := h.warnings("Signal"); n != 0 {
+		t.Fatalf("%d warnings: %v", n, h.logLines())
+	}
+	n := 0
+	for _, l := range h.logLines() {
+		if strings.HasPrefix(l.Text, "Signal: groups (") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("listed %d times", n)
+	}
+}
+
+// If listGroups fails at startup, the bot warns that it can't list the
+// groups it is in, naming none.
+func TestScenarioGroupsListFails(t *testing.T) {
+	h := startBot(t, world{GroupsFail: true, OtherGroup: true})
+	if l := h.waitLog("Signal: listGroups failed, so the groups the bot is in aren't listed"); l.Pri != 4 {
+		t.Fatalf("logged %+v", l)
+	}
+	for _, l := range h.logLines() {
+		if strings.Contains(l.Text, "Test group") || strings.Contains(l.Text, "Other group") || strings.HasPrefix(l.Text, "Signal: groups (") {
+			t.Fatalf("a group named: %v", l)
+		}
+	}
+}
+
+// A DM schedule's run is dropped once its user may no longer DM the bot:
+// Alice, an admin when she made it, is one no longer when it runs. The
+// drop names no one.
+func TestScenarioDMScheduleDroppedOnceNotAllowed(t *testing.T) {
+	h := startBot(t, world{Env: map[string]string{"SIGNAL_DM_USERS": ""}, Admins: []string{idAlice}})
+	at := soon().Add(2 * time.Second)
+	if s := h.ask(fromAlice(`/schedule "water the plants" ` + at.Format("2006-01-02T15:04:05"))); !strings.HasPrefix(s.Message, "Scheduled for ") {
+		t.Fatalf("sent %q", s.Message)
+	}
+	h.setAdmins()
+	update := inGroup("")
+	update.Update = true
+	h.receive(update.frame())
+	h.waitLog("delivered message dropped: its sender may no longer DM the bot")
+	h.noMoreSends()
+	if n := len(h.requests()); n != 0 {
+		t.Fatalf("the model was asked %d times", n)
+	}
+}
+
+// A DM from someone not in SIGNAL_DM_USERS does no work, and the log warns
 // who sent it, by id only.
 func TestScenarioDMFromStrangerIsDroppedAndLoggedByID(t *testing.T) {
 	h := startBot(t, world{})
@@ -294,9 +480,9 @@ func TestScenarioDMFromStrangerIsDroppedAndLoggedByID(t *testing.T) {
 	stranger := dmFrom(idBob, "Bob", "\uFFFC hello from a stranger")
 	stranger.Mentions = []atMention{{ID: "11111111-2222-3333-4444-555555555555", Start: 0, Length: 1}}
 	h.ignored(stranger)
-	l, ok := h.logged(idBob, "not in SIGNAL_DM_USER_IDS")
-	if !ok || l.Pri != 6 {
-		t.Fatalf("no info line with the stranger's id: %v", h.logLines())
+	l, ok := h.logged("Signal: a DM from " + idBob + " ignored: SIGNAL_DM_USERS doesn't allow it")
+	if !ok || l.Pri != 4 {
+		t.Fatalf("no warning with the stranger's id: %v", h.logLines())
 	}
 	for _, l := range h.logLines() {
 		if strings.Contains(l.Text, "Bob") {
@@ -313,8 +499,8 @@ func TestScenarioDMFromStrangerIsDroppedAndLoggedByID(t *testing.T) {
 func TestScenarioLoggedValuesCannotForgeLines(t *testing.T) {
 	h := startBot(t, world{})
 	h.ignored(dmFrom("x\n<2>forged", "", "hello from a stranger"))
-	if l, ok := h.logged("forged", "not in SIGNAL_DM_USER_IDS"); !ok || l.Pri != 6 {
-		t.Fatalf("no info line for the stranger: %v", h.logLines())
+	if l, ok := h.logged("forged", "SIGNAL_DM_USERS doesn't allow it"); !ok || l.Pri != 4 {
+		t.Fatalf("no warning for the stranger: %v", h.logLines())
 	}
 	for _, l := range h.logLines() {
 		if l.Pri < 0 || l.Pri == 2 || strings.HasPrefix(l.Text, "forged") || strings.HasPrefix(l.Text, "<2>") {
@@ -558,12 +744,14 @@ func TestScenarioLinkedDeviceDeletesBotReply(t *testing.T) {
 	h := startBot(t, world{})
 	h.queue(modelReply{Text: "the secret is 42"})
 	h.ask(fromAlice("what is the secret?"))
+	h.settle() // the reply\'s sent timestamp is in history
 	h.receive(syncFrame("", idAlice, h.lastSentAt(), false))
 	h.ask(fromAlice("and now?"))
 	equal(t, "conversation", h.lastRequest().contents(), []string{"user: what is the secret?", "user: and now?"})
 
 	h.queue(modelReply{Text: "the group secret is 7"})
 	h.ask(atBot("what is the group secret?"))
+	h.settle() // the reply\'s sent timestamp is in history
 	h.receive(syncFrame(idGroup, "", h.lastSentAt(), false))
 	h.ask(atBot("and now?"))
 	equal(t, "conversation", h.lastRequest().contents(), []string{"user: Alice: what is the group secret?", "user: Alice: and now?"})
@@ -575,6 +763,7 @@ func TestScenarioLinkedDeviceEditDropsBotReply(t *testing.T) {
 	h := startBot(t, world{})
 	h.queue(modelReply{Text: "the first answer"})
 	h.ask(fromAlice("the first question"))
+	h.settle() // the reply\'s sent timestamp is in history
 	h.receive(syncFrame("", idAlice, h.lastSentAt(), true))
 	h.ask(fromAlice("the second question"))
 	equal(t, "conversation", h.lastRequest().contents(), []string{"user: the first question", "user: the second question"})
@@ -1272,7 +1461,7 @@ func TestScenarioNoModel(t *testing.T) {
 	if l, ok := h.logged("no model: set MODEL_API_KEY (or MODEL_API_URL for a provider that needs no key); until then only commands are answered"); !ok || l.Pri != 4 {
 		t.Fatalf("no notice: %v", h.logLines())
 	}
-	if _, ok := h.logged("MCP_CONFIG is set but no model is configured, so only addon servers were started"); !ok {
+	if _, ok := h.logged("MCP_CONFIG is set but no model is configured, so only addon servers and those with direct commands were started"); !ok {
 		t.Fatalf("no MCP line: %v", h.logLines())
 	}
 	if _, ok := h.logged("web search on"); ok {
@@ -1508,7 +1697,7 @@ func TestScenarioOneEmojiIsAReaction(t *testing.T) {
 	// Each reaction was logged, without its emoji; the message wasn't.
 	n := 0
 	for _, l := range h.logLines() {
-		if l.Text == "reacting instead of replying" && l.Pri == 6 {
+		if l.Text == "Signal: reacting instead of replying" && l.Pri == 6 {
 			n++
 		}
 		if strings.Contains(l.Text, "🙏") || strings.Contains(l.Text, "👍") {
@@ -2581,6 +2770,7 @@ func TestScenarioQuotedBotPictureIsTheOriginal(t *testing.T) {
 		t.Fatalf("model got another image (%d chars of base64, sent %d)", len(got), len(sentB64))
 	}
 	// Deleted from a linked device, it is gone: the thumbnail again.
+	h.settle() // the reply\'s sent timestamp is in history
 	h.receive(syncFrame("", idAlice, chartAt, false))
 	q2 := fromAlice("and now?")
 	q2.Quote = q.Quote
@@ -2621,5 +2811,23 @@ func TestScenarioLoneEmojiForARequestIsAskedAgain(t *testing.T) {
 	h.settle()
 	if n := len(h.requests()); n != 5 {
 		t.Fatalf("thanks was asked %d times", len(h.requests())-4)
+	}
+}
+
+// /usage answers without the model: this chat's spending and tokens today
+// against the daily budget, and the API key's totals, in a group too.
+func TestScenarioUsage(t *testing.T) {
+	h := startBot(t, world{})
+	h.ask(fromAlice("hello")) // $0.002
+	s := h.ask(fromAlice("/usage"))
+	if !strings.HasPrefix(s.Message, "This chat today: $0.00 of $1.00 (0%) · resets in ") ||
+		!strings.Contains(s.Message, "\nAccount: $3.41 today · $12.80 this week · $18.20 this month · $40.00 all time · $81.80 of $100.00 left (resets monthly)") {
+		t.Fatalf("sent %q", s.Message)
+	}
+	if n := len(h.requests()); n != 1 {
+		t.Fatalf("the model was asked %d times", n)
+	}
+	if s := h.ask(atBot("/tokens")); !strings.Contains(s.Message, "Account: $3.41 today") || s.GroupID != idGroup {
+		t.Fatalf("group sent %q", s.Message)
 	}
 }

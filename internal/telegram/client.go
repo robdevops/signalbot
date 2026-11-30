@@ -6,34 +6,42 @@ package telegram
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/robdevops/signalbot/internal/kit/txt"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/config"
+	"github.com/robdevops/signalbot/internal/kit/allow"
 	"github.com/robdevops/signalbot/internal/kit/httpx"
 	"github.com/robdevops/signalbot/internal/kit/logx"
+	"github.com/robdevops/signalbot/internal/kit/state"
 )
+
+// log is the network's log: its every line starts with "Telegram: ".
+var log = logx.For("telegram")
 
 // pollWait is how long one getUpdates waits for something to arrive.
 const pollWait = 50 * time.Second
 
 // Client is a Telegram Bot API client, by long polling.
 type Client struct {
-	base    string // the API's base URL, without the token
-	token   string // never logged: scrub every error
-	allowed map[string]bool
+	base    string        // the API's base URL, without the token
+	token   string        // never logged: scrub every error
+	dm      allow.Policy  // who may DM the bot: TELEGRAM_DM_USERS
+	refused allow.Refused // the senders a DM was refused from, logged once each
 	http    *http.Client
 	backoff time.Duration // the first wait after a failed poll; a test's shorter
 	typing  time.Duration // how often Typing is renewed; Telegram's lasts 5s
@@ -43,46 +51,63 @@ type Client struct {
 	name     atomic.Value // string: its first name
 	known    chan struct{}
 	once     sync.Once
-	watch    atomic.Bool // the core has an event hook
+	watch    atomic.Bool                   // the core has an event hook
+	commands atomic.Pointer[[]bot.Command] // the commands features registered, for Telegram's "/" menu
 
-	mu       sync.Mutex
-	people   map[string]string            // user ID to name, as last seen
-	chats    map[string]map[string]string // group ID to the IDs and names seen there
-	groups   map[string]string            // group ID to title, for the groups the bot is in
-	timers   map[string]time.Duration     // chat ID to its auto-delete timer
-	moved    map[string]string            // a group's old chat ID to its new one, after it became a supergroup
-	topics   map[string]map[string]bool   // group ID to the topic chats seen in it
-	gate     map[string]gateState         // group ID to whether the bot answers there, until when
-	checking map[string]bool              // groups being checked in the background
-	sent     map[string]bool              // "chat/message" for messages the bot sent lately
-	sentQ    []string                     // sent's keys, oldest first
+	mu     sync.Mutex
+	people map[string]string            // user ID to name, as last seen
+	chats  map[string]map[string]string // group ID to the IDs and names seen there
+	groups map[string]string            // group ID to title, for the groups the bot is in
+	timers map[string]time.Duration     // chat ID to its auto-delete timer
+	moved  map[string]string            // a group's old chat ID to its new one, after it became a supergroup
+	topics map[string]map[string]bool   // group ID to the topic chats seen in it
+	left   map[string]bool              // groups the bot was removed from, so it no longer posts there
+	sent   map[string]string            // "chat/message" to its topic chat ("group/topic", or "" outside one), for messages the bot sent lately
+	sentQ  []string                     // sent's keys, oldest first
+	admins map[string]adminList         // group ID to its owner and administrators, kept 10 minutes
+	dmOK   map[string]verdict           // user ID to whether they may DM the bot, kept 10 minutes
+	forgot uint64                       // counts forgetting admins or verdicts, so a lookup begun before isn't kept
+	roster map[string]knownGroup        // group ID to what is saved of it, for every group the bot knows it is in
+	status map[string]time.Time         // group ID to when the bot's own status there may be asked again; zero once asked
+
+	statusSlots chan struct{}                   // the status checks under way, one each
+	statusWG    sync.WaitGroup                  // the status checks under way
+	runCtx      atomic.Pointer[context.Context] // Run's, which ends a status check at shutdown
+
+	rosterDoc    *state.Doc     // telegram-groups.json, the roster
+	rosterMu     sync.Mutex     // held while the roster is saved
+	rosterQueued atomic.Bool    // a save of the roster is waiting to start
+	rosterWG     sync.WaitGroup // the roster's saves under way
 
 	test *config.Test // nil in production
 }
 
 // New makes the client its settings say: TELEGRAM_BOT_TOKEN, the bot's
-// token from BotFather; TELEGRAM_DM_USER_IDS, the user IDs that may DM it;
-// and TELEGRAM_API_URL, a local Bot API server, by default Telegram's.
+// token from BotFather; TELEGRAM_DM_USERS, who may DM it, by default
+// the owners and administrators of the groups it is in; and
+// TELEGRAM_API_URL, a local Bot API server, by default Telegram's. In a
+// group the bot answers anyone.
 func New(test *config.Test) *Client {
-	allowed := map[string]bool{}
-	for _, id := range strings.FieldsFunc(config.Env("TELEGRAM_DM_USER_IDS", ""), func(r rune) bool {
-		return r == ',' || r == ';' || unicode.IsSpace(r)
-	}) {
-		allowed[id] = true
+	dm := allow.Parse(config.Env("TELEGRAM_DM_USERS", ""))
+	switch {
+	case dm.None():
+		log.Warnf("DMs are off: TELEGRAM_DM_USERS is none; the bot answers only in groups")
+	case !dm.All && !dm.Admins && len(dm.IDs) == 0:
+		log.Warnf("DMs are off: TELEGRAM_DM_USERS allows only mods, and Telegram has none; the bot answers only in groups")
 	}
-	if len(allowed) == 0 {
-		logx.Warnf("the bot answers no one: TELEGRAM_DM_USER_IDS is empty, so DMs are off, and it answers in a group only while someone listed is a member, so it leaves every group")
-	} else {
-		logx.Noticef("DMs: allowed from %d IDs (TELEGRAM_DM_USER_IDS); groups: answered while one of them is a member", len(allowed))
-	}
-	return newClient(config.Env("TELEGRAM_API_URL", "https://api.telegram.org"), config.Env("TELEGRAM_BOT_TOKEN", ""), allowed, test)
+	return newClient(config.Env("TELEGRAM_API_URL", "https://api.telegram.org"), config.Env("TELEGRAM_BOT_TOKEN", ""), config.StateDir(), dm, test)
 }
 
-func newClient(base, token string, allowed map[string]bool, test *config.Test) *Client {
-	return &Client{base: strings.TrimRight(base, "/"), token: token, allowed: allowed, http: httpx.Client(8),
+// newClient is a client of the API at base, keeping the groups it is in in
+// stateDir ("" for the working directory).
+func newClient(base, token, stateDir string, dm allow.Policy, test *config.Test) *Client {
+	c := &Client{base: strings.TrimRight(base, "/"), token: token, dm: dm, refused: allow.Refused{Setting: "TELEGRAM_DM_USERS", L: log}, http: httpx.Client(8),
 		backoff: time.Second, typing: 4 * time.Second, known: make(chan struct{}),
 		people: map[string]string{}, chats: map[string]map[string]string{}, groups: map[string]string{},
-		timers: map[string]time.Duration{}, moved: map[string]string{}, topics: map[string]map[string]bool{}, gate: map[string]gateState{}, checking: map[string]bool{}, sent: map[string]bool{}, test: test}
+		timers: map[string]time.Duration{}, moved: map[string]string{}, topics: map[string]map[string]bool{}, left: map[string]bool{}, sent: map[string]string{},
+		admins: map[string]adminList{}, dmOK: map[string]verdict{}, roster: map[string]knownGroup{}, status: map[string]time.Time{}, statusSlots: make(chan struct{}, maxStatusChecks), rosterDoc: rosterDoc(stateDir), test: test}
+	c.loadRoster()
+	return c
 }
 
 // scrub is err with the token taken out of its text: Go's URL errors
@@ -102,7 +127,7 @@ type apiError struct {
 	MigrateTo  int64 // the chat's new ID, when a group became a supergroup
 }
 
-func (e *apiError) Error() string { return fmt.Sprintf("telegram: %d %s", e.Code, e.Desc) }
+func (e *apiError) Error() string { return fmt.Sprintf("%d %s", e.Code, e.Desc) }
 
 // call posts params as JSON to method and decodes the result into out.
 func (c *Client) call(ctx context.Context, method string, params, out any) error {
@@ -160,7 +185,7 @@ func (c *Client) post(ctx context.Context, method, ctype string, body io.Reader,
 		} `json:"parameters"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&r); err != nil {
-		return fmt.Errorf("telegram: %s: bad response (status %d)", method, resp.StatusCode)
+		return fmt.Errorf("%s: bad response (status %d)", method, resp.StatusCode)
 	}
 	if !r.OK {
 		return &apiError{Code: r.ErrorCode, Desc: r.Description, RetryAfter: r.Parameters.RetryAfter, MigrateTo: r.Parameters.MigrateTo}
@@ -169,7 +194,7 @@ func (c *Client) post(ctx context.Context, method, ctype string, body io.Reader,
 		return nil
 	}
 	if err := json.Unmarshal(r.Result, out); err != nil {
-		return fmt.Errorf("telegram: %s: malformed result", method)
+		return fmt.Errorf("%s: malformed result", method)
 	}
 	return nil
 }
@@ -206,16 +231,22 @@ func (c *Client) Prompt() string {
 // Watch says whether the core has an event hook, so updates only events
 // would use are skipped without one. Its commands go unused: Telegram marks
 // a command at the start of a message itself (bot_command).
-func (c *Client) Watch(w bot.Watch) { c.watch.Store(w.Events) }
+func (c *Client) Watch(w bot.Watch) {
+	c.watch.Store(w.Events)
+	c.commands.Store(&w.Commands)
+}
 
 // Run learns who the bot is, then long-polls getUpdates and hands each
 // update the core may act on to handle, on this goroutine, until ctx ends.
 // A failed poll is retried with backoff, a 429 after the wait it names.
 func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
+	defer c.rosterWG.Wait() // the roster's last change is on disk
+	defer c.statusWG.Wait()
+	c.runCtx.Store(&ctx)
 	backoff := c.backoff
 	for ctx.Err() == nil && c.selfID() == "" {
 		if err := c.hello(ctx); err != nil {
-			logx.Warnf("telegram getMe failed: %v; retrying in %s", err, backoff)
+			log.Warnf("getMe failed: %v; retrying in %s", err, backoff)
 			if !sleep(ctx, backoff) {
 				return
 			}
@@ -229,7 +260,7 @@ func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
 			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if err := c.call(cctx, "getUpdates", map[string]any{"offset": offset, "timeout": 0, "limit": 1}, nil); err != nil {
-				logx.Warnf("telegram: confirming the last updates failed: %v", err)
+				log.Warnf("confirming the last updates failed: %v", err)
 			}
 		}
 	}()
@@ -249,7 +280,7 @@ func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
 			} else {
 				backoff = min(2*backoff, 32*time.Second)
 			}
-			logx.Warnf("telegram getUpdates failed: %v; retrying in %s", err, wait)
+			log.Warnf("getUpdates failed: %v; retrying in %s", err, wait)
 			if !sleep(ctx, wait) {
 				return
 			}
@@ -259,7 +290,7 @@ func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
 		for _, u := range ups {
 			offset = max(offset, u.UpdateID+1)
 			func() {
-				defer logx.Recover("reading an update")
+				defer log.Recover("reading an update")
 				for _, r := range c.events(u) {
 					handle(r)
 				}
@@ -272,7 +303,7 @@ func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
 }
 
 // hello asks getMe who the bot is, and drops any webhook, which would make
-// getUpdates fail.
+// getUpdates fail. While anyone may add the bot to a group, it warns so.
 func (c *Client) hello(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -280,6 +311,7 @@ func (c *Client) hello(ctx context.Context) error {
 		ID        int64  `json:"id"`
 		FirstName string `json:"first_name"`
 		Username  string `json:"username"`
+		CanJoin   bool   `json:"can_join_groups"`
 	}
 	if err := c.call(ctx, "getMe", struct{}{}, &me); err != nil {
 		return err
@@ -291,15 +323,47 @@ func (c *Client) hello(ctx context.Context) error {
 	c.username.Store(me.Username)
 	c.self.Store(strconv.FormatInt(me.ID, 10))
 	c.once.Do(func() { close(c.known) })
-	logx.Noticef("connected to Telegram as @%s", me.Username)
+	log.Noticef("connected as @%s", me.Username)
+	c.logRoster()
+	if me.CanJoin {
+		log.Warnf("anyone can add the bot to a group, where they become an admin and so may DM it and schedule posts there; turn off Allow Groups with BotFather's /setjoingroups (switch it on briefly to add the bot to a group yourself)")
+	}
+	c.publishCommands(ctx)
 	return nil
+}
+
+// menuCommand is a name Telegram's command menu takes: lowercase letters,
+// digits and underscores, up to 32.
+var menuCommand = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+
+// publishCommands lists the commands features registered in Telegram's "/"
+// menu, each with what it is about, or its own name for a command with no
+// label; a name Telegram doesn't take is left out, as are any past its 100.
+// A failure is only logged: the commands still work when typed.
+func (c *Client) publishCommands(ctx context.Context) {
+	cmds := c.commands.Load()
+	if cmds == nil {
+		return
+	}
+	var menu []map[string]string
+	for _, cmd := range *cmds {
+		if menuCommand.MatchString(cmd.Name) && len(menu) < 100 {
+			menu = append(menu, map[string]string{"command": cmd.Name, "description": txt.Clamp(cmp.Or(cmd.About, cmd.Name), 256)})
+		}
+	}
+	if menu == nil {
+		menu = []map[string]string{}
+	}
+	if err := c.call(ctx, "setMyCommands", map[string]any{"commands": menu}, nil); err != nil {
+		log.Warnf("setMyCommands failed: %v", err)
+	}
 }
 
 // poll is one getUpdates.
 func (c *Client) poll(ctx context.Context, offset int64) ([]update, error) {
 	ctx, cancel := context.WithTimeout(ctx, pollWait+20*time.Second)
 	defer cancel()
-	kinds := []string{"message", "edited_message", "my_chat_member"}
+	kinds := []string{"message", "edited_message", "my_chat_member", "callback_query"}
 	if c.watch.Load() {
 		kinds = append(kinds, "message_reaction", "chat_member")
 	}
@@ -310,9 +374,11 @@ func (c *Client) poll(ctx context.Context, offset int64) ([]update, error) {
 
 // retrying runs a send, again after a 429's wait if it ends before ctx
 // does, and again at a group's new ID if it became a supergroup, at most
-// three times in all. move is given the new chat ID.
+// three times in all. move is given the new chat ID. A group that refuses
+// it because the bot is no longer in it is dropped from the roster.
 func (c *Client) retrying(ctx context.Context, from string, move func(chatID string), send func() error) error {
 	var err error
+	cur := from // the chat sent to, at its new ID once it moved
 	for range 3 {
 		var ae *apiError
 		if err = send(); !errors.As(err, &ae) {
@@ -323,8 +389,13 @@ func (c *Client) retrying(ctx context.Context, from string, move func(chatID str
 			to := strconv.FormatInt(ae.MigrateTo, 10)
 			c.mu.Lock()
 			c.moved[from] = to
+			changed := c.moveRoster(cur, to)
 			c.mu.Unlock()
+			if changed {
+				c.saveRoster()
+			}
 			move(to)
+			cur = to
 		case ae.RetryAfter > 0:
 			wait := time.Duration(ae.RetryAfter) * time.Second
 			if d, ok := ctx.Deadline(); ok && time.Until(d) < wait {
@@ -334,10 +405,18 @@ func (c *Client) retrying(ctx context.Context, from string, move func(chatID str
 				return err
 			}
 		default:
+			if notIn(ae) {
+				c.dropGroup(cur)
+			}
 			return err
 		}
 	}
 	return err
+}
+
+// notIn reports whether a refusal says the bot is no longer in the chat.
+func notIn(ae *apiError) bool {
+	return ae.Code == 403 && (strings.Contains(ae.Desc, "bot was kicked") || strings.Contains(ae.Desc, "bot is not a member"))
 }
 
 // sleep waits d, and reports false if ctx ended first.

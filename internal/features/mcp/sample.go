@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -67,7 +68,8 @@ func (g *gate) sample(ctx context.Context, params json.RawMessage) (any, *rpcErr
 // never the prompt or the answer.
 func (a *addon) sample(ctx context.Context, params json.RawMessage) (any, *rpcError) {
 	start := time.Now()
-	res, size, why, rerr := a.ask(ctx, params)
+	var log logx.L // the chat's network's, once the request names one it may
+	res, size, why, rerr := a.ask(ctx, params, &log)
 	outcome := "ok"
 	if rerr != nil {
 		outcome = why
@@ -82,10 +84,10 @@ func (a *addon) sample(ctx context.Context, params json.RawMessage) (any, *rpcEr
 		line += fmt.Sprintf(", $%.4f", *cost)
 	}
 	if rerr != nil {
-		logx.Warnf("%s", line)
+		log.Warnf("%s", line)
 		return nil, rerr
 	}
-	logx.Infof("%s", line)
+	log.Infof("%s", line)
 	return res.result, nil
 }
 
@@ -97,8 +99,9 @@ type answer struct {
 }
 
 // ask is sample's work: the answer, the size of the request's text, and
-// for a refusal, why, for the log, and the error to send.
-func (a *addon) ask(ctx context.Context, params json.RawMessage) (*answer, int, string, *rpcError) {
+// for a refusal, why, for the log, and the error to send. It sets log to
+// the log of the chat that pays, once it is known.
+func (a *addon) ask(ctx context.Context, params json.RawMessage, log *logx.L) (*answer, int, string, *rpcError) {
 	invalid := func(why, msg string) (*answer, int, string, *rpcError) {
 		return nil, 0, why, &rpcError{Code: -32602, Message: msg}
 	}
@@ -140,6 +143,7 @@ func (a *addon) ask(ctx context.Context, params json.RawMessage) (*answer, int, 
 	if req.Meta.Chat == "" || !ok || !now.Before(l.Expires) || !a.allows(l.Chat) {
 		return nil, size, "refused: no chat", &rpcError{Code: -32602, Message: "_meta needs the chat that pays, one the addon may post in now"}
 	}
+	*log = a.logFor(l.Chat)
 	if !a.asks.allow("", now) {
 		return nil, size, "refused: over the hourly rate", &rpcError{Code: -32000, Message: "too many requests this hour"}
 	}
@@ -170,15 +174,35 @@ func (a *addon) ask(ctx context.Context, params json.RawMessage) (*answer, int, 
 			Message struct {
 				Content *string `json:"content"`
 			} `json:"message"`
-			FinishReason string `json:"finish_reason"`
+			FinishReason string    `json:"finish_reason"`
+			Error        *apiError `json:"error"` // OpenRouter's, for a provider that failed part way
 		} `json:"choices"`
+		Error *apiError `json:"error"`
 		Usage struct {
-			Tokens int      `json:"completion_tokens"`
-			Cost   *float64 `json:"cost"`
+			Tokens  int      `json:"completion_tokens"`
+			Cost    *float64 `json:"cost"`
+			Details struct {
+				Reasoning int `json:"reasoning_tokens"`
+			} `json:"completion_tokens_details"`
 		} `json:"usage"`
 	}
-	if json.Unmarshal(data, &r) != nil || len(r.Choices) == 0 || r.Choices[0].Message.Content == nil {
-		return nil, size, "no answer", &rpcError{Code: -32603, Message: "the model gave no answer"}
+	if err := json.Unmarshal(data, &r); err != nil || len(r.Choices) == 0 || r.Choices[0].Message.Content == nil {
+		why := "no answer"
+		switch {
+		case err != nil:
+			why += " (unreadable)"
+		case len(r.Choices) > 0 && r.Choices[0].Error != nil:
+			why += " (" + r.Choices[0].Error.String() + ")"
+		case r.Error != nil:
+			why += " (" + r.Error.String() + ")"
+		case len(r.Choices) == 0:
+			why += " (no choices)"
+		case r.Choices[0].FinishReason == "length" && r.Usage.Details.Reasoning > 0:
+			why += fmt.Sprintf(" (finish length: reasoning used %d of the %d tokens)", r.Usage.Details.Reasoning, body["max_tokens"])
+		default:
+			why += " (finish " + txt.Clamp(cmp.Or(r.Choices[0].FinishReason, "none"), 40) + ")"
+		}
+		return nil, size, why, &rpcError{Code: -32603, Message: "the model gave no answer"}
 	}
 	c := r.Choices[0]
 	res := &answer{
@@ -195,6 +219,21 @@ func (a *addon) ask(ctx context.Context, params json.RawMessage) (*answer, int, 
 		return res, size, "cancelled by the addon", &rpcError{Code: -32603, Message: "cancelled"}
 	}
 	return res, size, "", nil
+}
+
+// apiError is an error the model's API puts in a 200 answer: its code
+// and message, which say what failed, never what was asked.
+type apiError struct {
+	Code    any    `json:"code"`
+	Message string `json:"message"`
+}
+
+// String is e's code and message, short, for the log.
+func (e *apiError) String() string {
+	if e.Code == nil {
+		return txt.Clamp("error: "+strings.TrimSpace(e.Message), 120)
+	}
+	return txt.Clamp(strings.TrimSpace(fmt.Sprintf("error %v: %s", e.Code, e.Message)), 120)
 }
 
 // stopReason is a completion's finish_reason as MCP names it.

@@ -34,6 +34,10 @@ func (b *Bot) OnEvent(fn func(context.Context, feature.Event) string) {
 	b.events = append(b.events, fn)
 }
 
+func (b *Bot) OnPress(fn func(context.Context, feature.Press) (string, bool)) {
+	b.presses = append(b.presses, fn)
+}
+
 func (b *Bot) Command(name string, fn func(context.Context, feature.Message, string) feature.Action) error {
 	if err := b.commands.Take(name); err != nil {
 		return err
@@ -47,6 +51,12 @@ func (b *Bot) Command(name string, fn func(context.Context, feature.Message, str
 func (b *Bot) ListCommands(label string, names ...string) {
 	if len(names) > 0 {
 		b.groups = append(b.groups, feature.ToolGroup{Names: []string{"**" + label + "**: /" + strings.Join(names, ", /")}})
+	}
+	if b.about == nil {
+		b.about = map[string]string{}
+	}
+	for _, n := range names {
+		b.about[n] = label
 	}
 }
 
@@ -93,7 +103,7 @@ func (b *Bot) Store(name string) (feature.Store, error) {
 }
 
 func (b *Bot) Info() feature.Info {
-	info := feature.Info{Name: b.net.BotName(), Network: b.net.Name(), Version: b.cfg.Version, Model: b.cfg.Model,
+	info := feature.Info{Name: b.net.BotName(), Network: b.net.Name(), Networks: b.networks(), Caps: b.net.Caps(), Version: b.cfg.Version, Model: b.cfg.Model,
 		Images: b.images.Load(), Audio: b.audio.Load(), PDFs: b.files.Load(), CallsTools: b.callsTools.Load(), Tools: b.toolNames(false), Intro: b.intro(false), IntroDM: b.intro(true)}
 	if b.ai == nil {
 		info.Model = ""
@@ -103,6 +113,22 @@ func (b *Bot) Info() feature.Info {
 	return info
 }
 
+func (b *Bot) Usage(ctx context.Context, chat feature.Chat, key bool) feature.Usage {
+	var u feature.Usage
+	if b.budget != nil {
+		u.Tracked = true
+		u.Spent, u.Limit, u.Resets = b.budget.usage(chat.Key())
+	}
+	if key && b.ai != nil {
+		k, err := b.ai.KeyUsage(ctx)
+		if err != nil {
+			b.log(chat).Warnf("couldn't read the API key's usage: %v", err)
+		}
+		u.Key = k
+	}
+	return u
+}
+
 func (b *Bot) CallAPI(ctx context.Context, path string, body map[string]any) (json.RawMessage, error) {
 	if b.ai == nil {
 		return nil, errors.New("no model")
@@ -110,6 +136,9 @@ func (b *Bot) CallAPI(ctx context.Context, path string, body map[string]any) (js
 	chat, charged := feature.ChargedChat(ctx)
 	if model.Metered(ctx) || !charged { // a tool's cost counts toward its reply; with neither, Call refuses
 		return b.ai.Call(ctx, path, body)
+	}
+	if (logx.Ctx(ctx) == logx.L{}) { // the call is logged as the chat's, whatever ctx it came with
+		ctx = logx.With(ctx, b.log(chat))
 	}
 	key := chat.Key()
 	if b.budget != nil {
@@ -155,6 +184,9 @@ func (b *Bot) Deliver(msg feature.Message) {
 // once, whatever happens to it.
 func (b *Bot) Post(p feature.Post) {
 	p.OnSent = once(p.OnSent)
+	if p.Edit != 0 {
+		p.Label, p.Audio, p.ReplyTo = "", nil, 0
+	}
 	switch {
 	case b.closing.Load(), p.Text == "" && len(p.Pictures) == 0 && len(p.Audio) == 0:
 		p.OnSent(nil, true)
@@ -180,31 +212,78 @@ func once(onSent func(sent []int64, dropped bool)) func(sent []int64, dropped bo
 // with @Name linked to the chat's known names. With a label, history keeps
 // it as the bot's own entry, "[Label] text", clamped, unless the send
 // fails; without one, nothing.
-func (b *Bot) say(p feature.Post) {
+func (b *Bot) say(ctx context.Context, p feature.Post) {
 	defer p.OnSent(nil, true) // if it is never sent
-	if !b.net.Reachable(b.ctx, p.Chat) {
-		logx.Infof("dropped a post: its chat isn't reachable")
+	l := logx.Ctx(ctx)
+	if !b.net.Reachable(ctx, p.Chat) {
+		l.Infof("dropped a post: its chat isn't reachable")
 		return
 	}
 	key := p.Chat.Key()
 	text, kept := captioned(p.Text, p.Pictures)
+	if p.Edit != 0 {
+		p.OnSent(b.net.Edit(p.Chat, p.Edit, text, p.Pictures, b.chats.Names(key), p.Markup), false)
+		return
+	}
 	if len(p.Audio) > 0 {
 		kept = strings.TrimSpace(kept + " [sent an audio clip]")
 	}
 	if p.Label == "" || b.ai == nil { // with no model, nothing would read it
-		sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, p.Audio)
+		sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, p.Audio, p.Markup)
+		b.keyboard(l, p, sent)
 		p.OnSent(sent, len(sent) == 0)
 		return
 	}
 	ref := b.pending()
 	b.chats.Add(key, b.now(), 0, chats.Entry{Role: "assistant", Content: txt.Clamp("["+p.Label+"] "+kept, maxPostKept), Refs: []chats.Ref{ref}})
-	sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, p.Audio)
+	sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, p.Audio, p.Markup)
 	if len(sent) == 0 {
 		b.chats.Withdraw(key, ref.ID) // the chat never saw it, and it may be posted again
 	} else {
 		b.chats.Retag(key, ref.ID, botRefs(sent))
 	}
+	b.keyboard(l, p, sent)
 	p.OnSent(sent, len(sent) == 0)
+}
+
+// keyboard remembers the reply keyboard a post sent in a DM set or took
+// away, where the network shows one, so a message of one of its labels is
+// handled as its command.
+func (b *Bot) keyboard(l logx.L, p feature.Post, sent []int64) {
+	mk := p.Markup
+	switch {
+	case len(sent) == 0 || p.Chat.GroupID != "" || !b.on(p.Chat).Caps().Keyboard:
+	case mk.NoKeyboard:
+		b.keys.set(l, p.Chat.Key(), nil)
+	case len(mk.Keyboard) > 0:
+		b.keys.set(l, p.Chat.Key(), mk.Keyboard)
+	}
+}
+
+// pressed runs the OnPress hooks for a press in its chat's slot, and
+// answers it with the answer of the first that takes it, or nothing.
+func (b *Bot) pressed(ctx context.Context, r Pressed) {
+	answer := ""
+	defer func() { r.Answer(answer) }() // also if a hook panics
+	for _, fn := range b.presses {
+		if a, ok := fn(ctx, r.Press); ok {
+			answer = a
+			return
+		}
+	}
+}
+
+// onceAnswer is answer made safe to call more than once, the calls after
+// the first doing nothing; nil does nothing.
+func onceAnswer(answer func(string)) func(string) {
+	var o sync.Once
+	return func(text string) {
+		o.Do(func() {
+			if answer != nil {
+				answer(text)
+			}
+		})
+	}
 }
 
 // maxPostKept caps what history keeps of a post.
@@ -219,23 +298,25 @@ func (b *Bot) React(chat feature.Chat, msg feature.Message, emoji string) {
 	}
 	msg.Chat = chat
 	add := Reacted{Chat: chat, Reactions: []Reaction{{Message: msg, Emoji: emoji}}}
-	if err := b.chats.PostLow(chat.Key(), add, mergeReactions); err != nil {
+	l := b.log(chat)
+	merge := func(waiting, m Received) Received { return mergeReactions(l, waiting, m) }
+	if err := b.chats.PostLow(chat.Key(), add, merge); err != nil {
 		b.dropped(add, err)
 	}
 }
 
 // mergeReactions adds m's reactions to those waiting: one on a message
 // that already has one waiting replaces it, and past maxReactions the
-// oldest is dropped.
-func mergeReactions(waiting, m Received) Received {
+// oldest is dropped, which is logged to l, the chat's network's log.
+func mergeReactions(l logx.L, waiting, m Received) Received {
 	w := waiting.(Reacted)
 	w.Reactions = slices.Clone(w.Reactions)
 	for _, r := range m.(Reacted).Reactions {
 		w.Reactions = slices.DeleteFunc(w.Reactions, func(x Reaction) bool {
-			return x.Message.Sender == r.Message.Sender && x.Message.Timestamp == r.Message.Timestamp
+			return x.Message.Sender == r.Message.Sender && x.Message.Bot == r.Message.Bot && x.Message.Timestamp == r.Message.Timestamp
 		})
 		if len(w.Reactions) >= maxReactions {
-			logx.Warnf("dropped a reaction: %d already wait in its chat", maxReactions)
+			l.Warnf("dropped a reaction: %d already wait in its chat", maxReactions)
 			w.Reactions = w.Reactions[1:]
 		}
 		w.Reactions = append(w.Reactions, r)
@@ -247,11 +328,15 @@ func mergeReactions(waiting, m Received) Received {
 const maxReactions = 16
 
 // react puts the waiting reactions on their messages in their chat's slot,
-// skipping any message deleted or replaced by an edit since.
+// skipping any message deleted or replaced by an edit since. A reaction the
+// network refuses posts nothing: a feature's is an acknowledgement, not a
+// message.
 func (b *Bot) react(r Reacted) {
 	for _, x := range r.Reactions {
 		if !b.gone(x.Message) {
-			b.net.React(r.Chat, x.Message, x.Emoji)
+			if on, _ := b.net.React(r.Chat, x.Message, x.Emoji); !on {
+				b.log(r.Chat).Debugf("a feature's reaction didn't go on")
+			}
 		}
 	}
 }
@@ -259,9 +344,9 @@ func (b *Bot) react(r Reacted) {
 // event runs the OnEvent hooks in its chat's slot, and sends the first
 // non-empty reply, with @Name linked to the chat's known names and the
 // event's people, so a welcome can mention a newcomer.
-func (b *Bot) event(e feature.Event) {
+func (b *Bot) event(ctx context.Context, e feature.Event) {
 	for _, fn := range b.events {
-		reply := fn(b.ctx, e)
+		reply := fn(ctx, e)
 		if reply == "" {
 			continue
 		}
@@ -276,7 +361,7 @@ func (b *Bot) event(e feature.Event) {
 		for _, p := range people {
 			chats.Claim(known, p.Name, p.ID)
 		}
-		b.net.Send(e.Chat, reply, nil, known, 0, nil)
+		b.net.Send(e.Chat, reply, nil, known, 0, nil, feature.Markup{})
 		return
 	}
 }
@@ -285,8 +370,8 @@ func (b *Bot) event(e feature.Event) {
 // mentions the bot, or that a hook acts on, is answered like any addressed
 // message; anything else the bot posts as written, with @Name linked to
 // the group's members.
-func (b *Bot) delivered(msg feature.Message) {
-	r, ok := b.net.Delivered(b.ctx, msg)
+func (b *Bot) delivered(ctx context.Context, msg feature.Message) {
+	r, ok := b.net.Delivered(ctx, msg)
 	if !ok {
 		return
 	}
@@ -296,8 +381,8 @@ func (b *Bot) delivered(msg feature.Message) {
 		b.chats.Learn(key, msg.Name, msg.Sender)
 	}
 	msg.Addressed = true
-	if act := b.hooked(msg); !act.IsZero() || r.Mentioned {
-		b.respond(msg, act, prompt(msg), nil)
+	if act := b.hooked(ctx, msg); !act.IsZero() || r.Mentioned {
+		b.respond(ctx, msg, act, prompt(msg), nil)
 		return
 	}
 	known := map[string]string{}

@@ -107,7 +107,22 @@ func TestFilesOverTheCapAreLogged(t *testing.T) {
 	if c := contents(r); !strings.HasSuffix(c[len(c)-1], "\n[1 of the files attached left out: together they are over 16 MB]") {
 		t.Fatalf("model got %q", c[len(c)-1])
 	}
-	if logs := h.logs.String(); strings.Count(logs, "<4>1 of the files left out: together they are over 16 MB\n") != 1 || strings.Contains(logs, "big") {
+	if logs := h.logs.String(); strings.Count(logs, "<4>Fake: 1 of the files left out: together they are over 16 MB\n") != 1 || strings.Contains(logs, "big") {
 		t.Fatalf("log %q", logs)
+	}
+}
+
+// The day's spending, the limit and the time to midnight come back
+// together; another chat has spent nothing.
+func TestBudgetUsage(t *testing.T) {
+	now := time.Date(2026, 11, 21, 21, 0, 0, 0, time.Local)
+	b := newBudget(t.TempDir(), 1, func() time.Time { return now })
+	b.add("g:x", 0.25)
+	b.add("g:x", 0.05)
+	if spent, limit, resets := b.usage("g:x"); spent < 0.299 || spent > 0.301 || limit != 1 || resets != 3*time.Hour {
+		t.Fatalf("got %v %v %v", spent, limit, resets)
+	}
+	if spent, _, _ := b.usage("g:other"); spent != 0 {
+		t.Fatalf("another chat: %v", spent)
 	}
 }

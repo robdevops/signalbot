@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,7 +33,7 @@ type Tool struct {
 
 // Config is what a Server is made from.
 type Config struct {
-	Name, Title, Version string // serverInfo; Title is the name people see
+	Name, Title, Version string // serverInfo; Title is the name people see; Version, if "", is the one go build stamped (from the git commit)
 	Tools                []Tool
 	Now                  func() time.Time // nil is time.Now; tests set it
 	// Changed, if set, is called when a read of the outbox lets go of ops
@@ -53,9 +54,11 @@ type Server struct {
 
 	mu           sync.Mutex
 	network      string
+	networks     []string
 	sampling     bool // the bot offered sampling in initialize
 	watchReplies bool // the bot takes a watch with Replies
 	watchReacts  bool // the bot takes a watch with Reactions
+	buttons      bool // the bot's network shows buttons under a post
 	subscribed   bool
 	outbox       []held                 // ops the bot hasn't read past, oldest first
 	seq          int64                  // the last op's sequence number
@@ -109,6 +112,9 @@ func New(c Config) *Server {
 	if c.Now == nil {
 		c.Now = time.Now
 	}
+	if c.Version == "" {
+		c.Version = buildVersion()
+	}
 	s := &Server{cfg: c, tools: map[string]Tool{}, nonce: randomID(4), dirty: make(chan struct{}, 1), pending: map[string]chan answer{}}
 	for _, t := range c.Tools {
 		s.tools[t.Name] = t
@@ -116,12 +122,54 @@ func New(c Config) *Server {
 	return s
 }
 
+// buildVersion is the version go build stamped into the addon: its
+// module's version, which a build in a git checkout makes from the commit
+// (v0.0.0-20261126094730-66d11bf33610, +dirty with uncommitted changes),
+// else the commit itself, else "dev".
+func buildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	if v := info.Main.Version; v != "" && v != "(devel)" {
+		return v
+	}
+	rev, dirty := "", false
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			dirty = s.Value == "true"
+		}
+	}
+	if rev == "" {
+		return "dev"
+	}
+	if len(rev) > 12 {
+		rev = rev[:12]
+	}
+	if dirty {
+		rev += "+dirty"
+	}
+	return rev
+}
+
 // Network is the chat network the bot said it is on ("signal",
-// "telegram"), or "" before initialize or if it said none.
+// "telegram"), or "" before initialize or if it said none. On several, it
+// is the first: a call's chat's is its Context's Network.
 func (s *Server) Network() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.network
+}
+
+// Networks are the chat networks the bot said it is on, when on more than
+// one; nil otherwise.
+func (s *Server) Networks() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.networks)
 }
 
 // CanSample reports whether the bot offered sampling in initialize, so
@@ -146,6 +194,17 @@ func (s *Server) WatchReactions() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.watchReacts
+}
+
+// Buttons reports whether the bot said in initialize that its network
+// shows buttons under a post: a direct command's result may then have
+// ResultMeta.Buttons. On a bot on several networks it is whether any of
+// them does: decide per chat with Context.Buttons. In a chat whose network
+// has none they are left off, so offer a typed command too.
+func (s *Server) Buttons() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buttons
 }
 
 // BotError is the bot's error answer to a request of the addon's, such as
@@ -257,7 +316,7 @@ func (s *Server) Queue(ops ...Op) error {
 }
 
 // QueueIDs is Queue, returning the ID it gave each op, in order, such as
-// for a later post's ReplyTo.
+// for a later post's ReplyTo or a reaction's Post.
 func (s *Server) QueueIDs(ops ...Op) (ids []string, err error) {
 	for _, o := range ops {
 		switch {
@@ -637,9 +696,10 @@ func (s *Server) methods() map[string]handler {
 			json.Unmarshal(raw, &p) // optional: a bot that offers no network still gets an answer
 			addon := p.Capabilities.Experimental[KeyAddon]
 			s.mu.Lock()
-			s.network = addon.Network
+			s.network, s.networks = addon.Network, addon.Networks
 			s.watchReplies = addon.WatchReplies
 			s.watchReacts = addon.WatchReactions
+			s.buttons = addon.Buttons
 			s.sampling = p.Capabilities.Sampling != nil
 			s.mu.Unlock()
 			r := initializeResult{ProtocolVersion: Protocol, ServerInfo: serverInfo{Name: s.cfg.Name, Title: s.cfg.Title, Version: s.cfg.Version}}

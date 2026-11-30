@@ -16,6 +16,7 @@ import (
 
 	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/feature"
+	"github.com/robdevops/signalbot/internal/kit/allow"
 	"github.com/robdevops/signalbot/internal/kit/logx"
 )
 
@@ -58,7 +59,7 @@ type call struct {
 func newFake(t *testing.T) *fakeAPI {
 	f := &fakeAPI{t: t, results: map[string]string{
 		"getMe":         `{"id":777000,"is_bot":true,"first_name":"Botty","username":"botty_bot"}`,
-		"deleteWebhook": `true`, "sendMessage": `{"message_id":500}`, "sendChatAction": `true`, "getChatMember": `{"status":"member"}`,
+		"deleteWebhook": `true`, "sendMessage": `{"message_id":500}`, "sendChatAction": `true`, "getChatMember": `{"status":"member"}`, "getChatAdministrators": `[]`,
 		"getChat": `{"id":-1001234567890,"type":"supergroup","message_auto_delete_time":86400}`,
 	}, errs: map[string]string{}, files: map[string][]byte{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
@@ -146,13 +147,11 @@ func (f *fakeAPI) callsTo(method string) []call {
 	return out
 }
 
-func (f *fakeAPI) client(allowed ...string) *Client {
-	a := map[string]bool{}
-	for _, id := range allowed {
-		a[id] = true
-	}
-	c := newClient(f.srv.URL, token, a, nil)
+func (f *fakeAPI) client() *Client {
+	c := newClient(f.srv.URL, token, f.t.TempDir(), allow.Parse("all"), nil)
 	c.backoff, c.typing = 10*time.Millisecond, 20*time.Millisecond
+	f.t.Cleanup(c.rosterWG.Wait) // before its directory is removed
+	f.t.Cleanup(c.statusWG.Wait) // before the fake closes
 	return c
 }
 
@@ -181,11 +180,12 @@ const (
 )
 
 // Who the bot answers: in a group, a mention of its @username or a text
-// mention of it, a reply to it, or a command for it; in a DM, a listed
-// sender. Its own mention and a command's @username are taken out.
+// mention of it, a reply to it, or a command for it; in a DM, anyone, as
+// the test client's TELEGRAM_DM_USERS is "all". Its own mention and a
+// command's @username are taken out.
 func TestAddressing(t *testing.T) {
 	logs := captureLogs(t)
-	c := connected(newFake(t).client("1111111"))
+	c := connected(newFake(t).client())
 	for _, tc := range []struct {
 		name, msg, text string
 		kind            string // Incoming, Chatter or none
@@ -198,8 +198,8 @@ func TestAddressing(t *testing.T) {
 		{"another bot's command", `{"message_id":10,` + fromA + `,` + inGroup + `,"text":"/hello@other_bot","entities":[{"type":"bot_command","offset":0,"length":16}]}`, "/hello@other_bot", "Chatter"},
 		{"reply to it", `{"message_id":10,` + fromA + `,` + inGroup + `,"text":"and?","reply_to_message":{"message_id":9,"from":{"id":777000,"is_bot":true,"first_name":"Botty"},` + inGroup + `,"text":"earlier"}}`, "and?", "Incoming"},
 		{"chatter", `{"message_id":10,` + fromA + `,` + inGroup + `,"text":"the moon is cheese"}`, "the moon is cheese", "Chatter"},
-		{"listed DM", `{"message_id":10,` + fromA + `,` + inDM + `,"text":"hi"}`, "hi", "Incoming"},
-		{"unlisted DM", `{"message_id":10,"from":{"id":2222222,"first_name":"Bob"},"chat":{"id":2222222,"type":"private"},"text":"hi"}`, "", "none"},
+		{"a DM", `{"message_id":10,` + fromA + `,` + inDM + `,"text":"hi"}`, "hi", "Incoming"},
+		{"a stranger's DM", `{"message_id":10,"from":{"id":2222222,"first_name":"Bob"},"chat":{"id":2222222,"type":"private"},"text":"hi"}`, "hi", "Incoming"},
 		{"its own", `{"message_id":10,"from":{"id":777000,"is_bot":true,"first_name":"Botty"},` + inGroup + `,"text":"hi"}`, "", "none"},
 	} {
 		r, ok := c.event(parse(t, `{"update_id":1,"message":`+tc.msg+`}`))
@@ -217,15 +217,13 @@ func TestAddressing(t *testing.T) {
 			t.Errorf("%s: %s %q", tc.name, kind, text)
 		}
 	}
-	if !strings.Contains(logs.String(), "2222222 ignored because not in TELEGRAM_DM_USER_IDS") {
-		t.Errorf("logs %q", logs)
-	}
+	_ = logs
 }
 
 // A message as the core sees it: sender, name, other people's text
 // mentions as @Name (learned), the quote, photos, files and a sticker.
 func TestMessage(t *testing.T) {
-	c := connected(newFake(t).client("1111111"))
+	c := connected(newFake(t).client())
 	u := parse(t, `{"update_id":1,"message":{"message_id":42,`+fromA+`,`+inGroup+`,"caption":"@botty_bot ask Bob 🎉 about this","caption_entities":[`+
 		`{"type":"mention","offset":0,"length":10},{"type":"text_mention","offset":15,"length":3,"user":{"id":2222222,"first_name":"Bob"}}],`+
 		`"photo":[{"file_id":"small","file_size":1000},{"file_id":"big","file_size":90000},{"file_id":"huge","file_size":99999999}],`+
@@ -250,7 +248,7 @@ func TestMessage(t *testing.T) {
 // A location or venue is a Google Maps link, as Signal sends one, ahead of
 // any caption; a live location, where its sender is now, is dropped.
 func TestLocation(t *testing.T) {
-	c := connected(newFake(t).client("1111111"))
+	c := connected(newFake(t).client())
 	for _, tc := range []struct{ name, msg, text string }{
 		{"location", `"location":{"latitude":-37.8136,"longitude":144.9631}`, "https://maps.google.com/maps?q=-37.8136,144.9631"},
 		{"captioned", `"location":{"latitude":48.8584,"longitude":2.2945},"caption":"my guess"`, "https://maps.google.com/maps?q=48.8584,2.2945\nmy guess"},
@@ -275,19 +273,19 @@ func TestLocation(t *testing.T) {
 	}
 }
 
-// An edit is the message as it now reads, named by its message ID; in the
-// DM of someone the bot doesn't answer it forgets the original.
+// An edit is the message as it now reads, named by its message ID, from
+// anyone.
 func TestEdits(t *testing.T) {
 	captureLogs(t)
-	c := connected(newFake(t).client("1111111"))
+	c := connected(newFake(t).client())
 	r, _ := c.event(parse(t, `{"update_id":1,"edited_message":{"message_id":42,`+fromA+`,`+inDM+`,"date":100,"edit_date":200,"text":"new words"}}`))
 	m, _ := r.(bot.Incoming).Load(context.Background(), func(string, string) {})
 	if m.Text != "new words" || m.Timestamp != 42 || m.Edited != 200 {
 		t.Fatalf("edit %+v", m)
 	}
-	r, ok := c.event(parse(t, `{"update_id":2,"edited_message":{"message_id":7,"from":{"id":2222222,"first_name":"Bob"},"chat":{"id":2222222,"type":"private"},"date":100,"edit_date":300,"text":"x"}}`))
-	if d, isDel := r.(bot.Deleted); !ok || !isDel || d != (bot.Deleted{Chat: feature.Chat{User: "2222222"}, Sender: "2222222", Sent: 7, At: 300}) {
-		t.Fatalf("unlisted edit %+v", r)
+	r, _ = c.event(parse(t, `{"update_id":2,"edited_message":{"message_id":7,"from":{"id":2222222,"first_name":"Bob"},"chat":{"id":2222222,"type":"private"},"date":100,"edit_date":300,"text":"x"}}`))
+	if m, _ := r.(bot.Incoming).Load(context.Background(), func(string, string) {}); m.Edited != 300 || m.Chat.User != "2222222" {
+		t.Fatalf("a stranger's edit %+v", m)
 	}
 }
 
@@ -296,7 +294,7 @@ func TestEdits(t *testing.T) {
 func TestSend(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
-	ids := c.Send(feature.Chat{GroupID: groupS}, "🎉 **big** news, see [docs](https://x.example) and @Alice", nil, map[string]string{"alice": "1111111"}, 0, nil)
+	ids := c.Send(feature.Chat{GroupID: groupS}, "🎉 **big** news, see [docs](https://x.example) and @Alice", nil, map[string]string{"alice": "1111111"}, 0, nil, feature.Markup{})
 	if !reflect.DeepEqual(ids, []int64{500}) {
 		t.Fatalf("ids %v", ids)
 	}
@@ -309,7 +307,7 @@ func TestSend(t *testing.T) {
 	if string(got) != want {
 		t.Fatalf("entities\n got  %s\n want %s", got, want)
 	}
-	c.Send(feature.Chat{User: "1111111"}, strings.Repeat("word ", 1700), nil, nil, 0, nil)
+	c.Send(feature.Chat{User: "1111111"}, strings.Repeat("word ", 1700), nil, nil, 0, nil, feature.Markup{})
 	if n := len(f.callsTo("sendMessage")); n != 3 { // 8500 chars, capped at 8000: two messages
 		t.Fatalf("a long reply in %d messages", n-1)
 	}
@@ -320,7 +318,7 @@ func TestSend(t *testing.T) {
 	}
 	// Entities Telegram refuses: the text alone.
 	f.errs["sendMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}`
-	if ids := c.Send(feature.Chat{User: "1111111"}, "**x**", nil, nil, 0, nil); len(ids) != 1 {
+	if ids := c.Send(feature.Chat{User: "1111111"}, "**x**", nil, nil, 0, nil, feature.Markup{}); len(ids) != 1 {
 		t.Fatalf("fallback ids %v", ids)
 	}
 	if last := f.callsTo("sendMessage"); last[len(last)-1].Params["entities"] != nil || last[len(last)-1].Params["text"] != "x" {
@@ -336,14 +334,14 @@ func TestSendPictures(t *testing.T) {
 	f.results["sendMediaGroup"] = `[{"message_id":602},{"message_id":603}]`
 	c := connected(f.client())
 	png := []byte("\x89PNG\r\n\x1a\nxx")
-	if ids := c.Send(feature.Chat{User: "1111111"}, "NVDA ▼ 15.2%", []feature.Picture{{Data: png}}, nil, 0, nil); !reflect.DeepEqual(ids, []int64{601}) {
+	if ids := c.Send(feature.Chat{User: "1111111"}, "NVDA ▼ 15.2%", []feature.Picture{{Data: png}}, nil, 0, nil, feature.Markup{}); !reflect.DeepEqual(ids, []int64{601}) {
 		t.Fatalf("ids %v", ids)
 	}
 	ph := f.callsTo("sendPhoto")[0]
 	if ph.Params["caption"] != "NVDA ▼ 15.2%" || string(ph.Files["p0"]) != string(png) || len(f.callsTo("sendMessage")) != 0 {
 		t.Fatalf("photo %v", ph.Params)
 	}
-	if ids := c.Send(feature.Chat{GroupID: groupS}, "", []feature.Picture{{Data: png}, {Data: png}}, nil, 0, nil); !reflect.DeepEqual(ids, []int64{602, 603}) {
+	if ids := c.Send(feature.Chat{GroupID: groupS}, "", []feature.Picture{{Data: png}, {Data: png}}, nil, 0, nil, feature.Markup{}); !reflect.DeepEqual(ids, []int64{602, 603}) {
 		t.Fatalf("album ids %v", ids)
 	}
 	if mg := f.callsTo("sendMediaGroup")[0]; len(mg.Files) != 2 || !strings.Contains(mg.Params["media"].(string), `"attach://p1"`) {
@@ -358,7 +356,7 @@ func TestSendReply(t *testing.T) {
 	f := newFake(t)
 	f.results["sendPhoto"] = `{"message_id":601}`
 	c := connected(f.client())
-	c.Send(feature.Chat{GroupID: groupS}, strings.Repeat("word ", 1700), nil, nil, 42, nil)
+	c.Send(feature.Chat{GroupID: groupS}, strings.Repeat("word ", 1700), nil, nil, 42, nil, feature.Markup{})
 	msgs := f.callsTo("sendMessage")
 	if len(msgs) != 2 {
 		t.Fatalf("%d messages", len(msgs))
@@ -370,32 +368,77 @@ func TestSendReply(t *testing.T) {
 		t.Errorf("second part replies too: %v", msgs[1].Params["reply_parameters"])
 	}
 	png := []byte("\x89PNG\r\n\x1a\nxx")
-	c.Send(feature.Chat{User: "1111111"}, strings.Repeat("x", maxCaption+1), []feature.Picture{{Data: png}}, nil, 43, nil)
+	c.Send(feature.Chat{User: "1111111"}, strings.Repeat("x", maxCaption+1), []feature.Picture{{Data: png}}, nil, 43, nil, feature.Markup{})
 	if ph := f.callsTo("sendPhoto")[0]; ph.Params["reply_parameters"] != `{"allow_sending_without_reply":true,"message_id":43}` {
 		t.Errorf("photo's reply_parameters %v", ph.Params["reply_parameters"])
 	}
 	if msgs := f.callsTo("sendMessage"); len(msgs) != 3 || msgs[2].Params["reply_parameters"] != nil {
 		t.Errorf("the text after the photo replies too: %v", msgs[len(msgs)-1].Params)
 	}
-	c.Send(feature.Chat{User: "1111111"}, "plain", nil, nil, 0, nil)
+	c.Send(feature.Chat{User: "1111111"}, "plain", nil, nil, 0, nil, feature.Markup{})
 	if msgs := f.callsTo("sendMessage"); msgs[len(msgs)-1].Params["reply_parameters"] != nil {
 		t.Errorf("a plain send replies: %v", msgs[len(msgs)-1].Params)
 	}
 }
 
-// A reaction Telegram refuses is sent as a message.
+// A reaction names its message by ID, the bot's own too; one Telegram
+// refuses says so and sends nothing.
 func TestReact(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
 	msg := feature.Message{Chat: feature.Chat{User: "1111111"}, Timestamp: 42}
-	c.React(msg.Chat, msg, "👍")
+	if on, refused := c.React(msg.Chat, msg, "👍"); !on || refused {
+		t.Fatalf("a reaction that went on: %v, %v", on, refused)
+	}
 	if r := f.callsTo("setMessageReaction"); len(r) != 1 || r[0].Params["message_id"] != float64(42) {
 		t.Fatalf("reactions %v", r)
 	}
+	own := feature.Message{Chat: msg.Chat, Timestamp: 43, Bot: true} // the bot's own, by its message ID
+	c.React(own.Chat, own, "⏰")
+	if r := f.callsTo("setMessageReaction"); len(r) != 2 || r[1].Params["message_id"] != float64(43) {
+		t.Fatalf("reactions %v", r)
+	}
 	f.errs["setMessageReaction"] = `{"ok":false,"error_code":400,"description":"Bad Request: REACTION_INVALID"}`
-	c.React(msg.Chat, msg, "🫠")
-	if s := f.callsTo("sendMessage"); len(s) != 1 || s[0].Params["text"] != "🫠" {
-		t.Fatalf("fallback %v", s)
+	if on, refused := c.React(msg.Chat, msg, "🫠"); on || !refused {
+		t.Fatalf("a refused reaction: %v, %v", on, refused)
+	}
+	if r := f.callsTo("setMessageReaction"); len(r) != 3 {
+		t.Fatalf("reactions %v", r)
+	}
+	if s := f.callsTo("sendMessage"); len(s) != 0 {
+		t.Fatalf("a refused reaction was sent as a message: %v", s)
+	}
+}
+
+// A reaction Telegram rate-limits goes on after the wait it names; one in
+// a group that became a supergroup goes on at its new ID.
+func TestReactRetries(t *testing.T) {
+	captureLogs(t)
+	f := newFake(t)
+	c := connected(f.client())
+	msg := feature.Message{Chat: feature.Chat{GroupID: groupS}, Timestamp: 42}
+	f.errs["setMessageReaction"] = `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":1}}`
+	start := time.Now()
+	if on, refused := c.React(msg.Chat, msg, "👍"); !on || refused || time.Since(start) < time.Second {
+		t.Fatalf("a rate-limited reaction: %v, %v after %s", on, refused, time.Since(start))
+	}
+	if r := f.callsTo("setMessageReaction"); len(r) != 2 {
+		t.Fatalf("reactions %v", r)
+	}
+	f.errs["setMessageReaction"] = `{"ok":false,"error_code":400,"description":"Bad Request: group chat was upgraded to a supergroup chat","parameters":{"migrate_to_chat_id":-1009999999999}}`
+	old := feature.Message{Chat: feature.Chat{GroupID: "-4444444"}, Timestamp: 43}
+	if on, _ := c.React(old.Chat, old, "👍"); !on {
+		t.Fatal("a reaction in a migrated group didn't go on")
+	}
+	var to []any
+	for _, r := range f.callsTo("setMessageReaction")[2:] {
+		to = append(to, r.Params["chat_id"])
+	}
+	if !reflect.DeepEqual(to, []any{"-4444444", "-1009999999999"}) {
+		t.Fatalf("reacted in %v", to)
+	}
+	if s := f.callsTo("sendMessage"); len(s) != 0 {
+		t.Fatalf("sent %v", s)
 	}
 }
 
@@ -426,7 +469,7 @@ func TestRun(t *testing.T) {
 	f.batches = [][]any{{
 		map[string]any{"update_id": 5, "message": json.RawMessage(`{"message_id":1,` + fromA + `,` + inDM + `,"text":"hi"}`)},
 	}}
-	c := f.client("1111111")
+	c := f.client()
 	got := make(chan bot.Received, 4)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -459,6 +502,26 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// While getMe says anyone may add the bot to a group, startup warns so,
+// with how to stop it; otherwise it doesn't.
+func TestCanJoinGroupsWarning(t *testing.T) {
+	for _, canJoin := range []bool{true, false} {
+		logs := &logx.Buffer{}
+		t.Cleanup(logx.SetOutput(logs, logs, true)) // with each line's priority
+		f := newFake(t)
+		if canJoin {
+			f.set("getMe", `{"id":777000,"is_bot":true,"first_name":"Botty","username":"botty_bot","can_join_groups":true}`)
+		}
+		if err := f.client().hello(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		warned := strings.Contains(logs.String(), "<4>Telegram: anyone can add the bot to a group") && strings.Contains(logs.String(), "/setjoingroups")
+		if warned != canJoin {
+			t.Errorf("can_join_groups %v: logs %q", canJoin, logs)
+		}
+	}
+}
+
 // The token is in every URL, so no error that reaches the log quotes it.
 func TestTokenNeverLogged(t *testing.T) {
 	logs := captureLogs(t)
@@ -468,7 +531,7 @@ func TestTokenNeverLogged(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	c.Run(ctx, func(bot.Received) {})
-	c.Send(feature.Chat{User: "1"}, "hi", nil, nil, 0, nil)
+	c.Send(feature.Chat{User: "1"}, "hi", nil, nil, 0, nil, feature.Markup{})
 	out := logs.String()
 	if !strings.Contains(out, "getMe failed") || !strings.Contains(out, "send failed") || strings.Contains(out, "SECRET") {
 		t.Fatalf("logs %q", out)
@@ -486,13 +549,13 @@ func TestRedact(t *testing.T) {
 
 // A delivered message in a group needs its sender still there; its members
 // are the admins and the people seen posting; the bot's @name is taken
-// out. In a DM, only a listed sender's.
+// out. In a DM, anyone's TELEGRAM_DM_USERS allows (here "all").
 func TestDelivered(t *testing.T) {
 	captureLogs(t)
 	f := newFake(t)
 	f.results["getChatMember"] = `{"status":"member","user":{"id":1111111}}`
 	f.results["getChatAdministrators"] = `[{"status":"creator","user":{"id":3333333,"first_name":"Carol"}},{"status":"administrator","user":{"id":777000,"is_bot":true,"first_name":"Botty"}}]`
-	c := connected(f.client("1111111"))
+	c := connected(f.client())
 	c.event(parse(t, `{"update_id":1,"message":{"message_id":1,`+fromA+`,`+inGroup+`,"text":"hi"}}`))
 	r, ok := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{GroupID: groupS}, Sender: "1111111", Text: "@Botty remind us"})
 	if !ok || !r.Mentioned || r.Message.Text != "remind us" || r.Message.Name != "Alice Ames" {
@@ -505,28 +568,37 @@ func TestDelivered(t *testing.T) {
 	if _, ok := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{GroupID: groupS}, Sender: "1111111", Text: "x"}); ok {
 		t.Error("delivered for someone who left")
 	}
-	if _, ok := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{User: "2222222"}, Sender: "2222222", Text: "x"}); ok {
-		t.Error("delivered in an unlisted DM")
+	if _, ok := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{User: "2222222"}, Sender: "2222222", Text: "x"}); !ok {
+		t.Error("not delivered in a DM")
 	}
 }
 
-// The bot may post on its own in a listed user's DM, and in a group while
-// someone listed is a member.
+// The bot may post on its own in any DM (here TELEGRAM_DM_USERS is "all"),
+// and in a group until it is removed from it, with no member lookups.
 func TestReachable(t *testing.T) {
 	captureLogs(t)
 	f := newFake(t)
-	c := connected(f.client("1111111"))
+	c := connected(f.client())
 	ctx := context.Background()
-	if !c.Reachable(ctx, feature.Chat{User: "1111111"}) || c.Reachable(ctx, feature.Chat{User: "2222222"}) {
+	if !c.Reachable(ctx, feature.Chat{User: "1111111"}) || !c.Reachable(ctx, feature.Chat{User: "2222222"}) {
 		t.Fatal("DMs")
 	}
 	if !c.Reachable(ctx, feature.Chat{GroupID: groupS}) {
-		t.Fatal("a group with Alice in it")
+		t.Fatal("a group")
 	}
-	c.gate = map[string]gateState{}
-	f.results["getChatMember"] = `{"status":"left"}`
-	if c.Reachable(ctx, feature.Chat{GroupID: groupS}) {
-		t.Fatal("a group no one listed is in")
+	member := func(status string) {
+		c.event(parse(t, `{"update_id":1,"my_chat_member":{`+inGroup+`,"from":{"id":2222222,"first_name":"Bob"},"old_chat_member":{"status":"member"},"new_chat_member":{"status":"`+status+`","user":{"id":777000}}}}`))
+	}
+	member("kicked")
+	if c.Reachable(ctx, feature.Chat{GroupID: groupS}) || c.Reachable(ctx, feature.Chat{GroupID: groupS + "/5"}) {
+		t.Fatal("a group the bot was removed from")
+	}
+	member("member")
+	if !c.Reachable(ctx, feature.Chat{GroupID: groupS}) {
+		t.Fatal("added again")
+	}
+	if n := len(f.callsTo("getChatMember")); n != 0 {
+		t.Fatalf("%d member lookups", n)
 	}
 }
 
@@ -554,13 +626,12 @@ func TestGroups(t *testing.T) {
 // to the bot's own message says so; the bot added to a group is BotAdded.
 func TestEvents(t *testing.T) {
 	f := newFake(t)
-	c := connected(f.client("1111111"))
+	c := connected(f.client())
 	if _, ok := c.event(parse(t, `{"update_id":1,"message_reaction":{`+inGroup+`,"message_id":500,"user":{"id":1111111,"first_name":"Alice"},"old_reaction":[],"new_reaction":[{"type":"emoji","emoji":"👍"}]}}`)); ok {
 		t.Fatal("an event with no hook")
 	}
 	c.Watch(bot.Watch{Events: true})
-	c.groupAllowed(context.Background(), groupS)                     // Alice is in it
-	c.Send(feature.Chat{GroupID: groupS}, "hello", nil, nil, 0, nil) // message 500, the bot's
+	c.Send(feature.Chat{GroupID: groupS}, "hello", nil, nil, 0, nil, feature.Markup{}) // message 500, the bot's
 	r, _ := c.event(parse(t, `{"update_id":2,"message_reaction":{`+inGroup+`,"message_id":500,"user":{"id":1111111,"first_name":"Alice"},"old_reaction":[{"type":"emoji","emoji":"👍"}],"new_reaction":[]}}`))
 	e := r.(bot.Happened).Event
 	if e.Reaction == nil || e.Reaction.Emoji != "👍" || !e.Reaction.Removed || !e.Reaction.Bot || e.By.ID != "1111111" || e.Reaction.Sent != 500 {
@@ -573,52 +644,6 @@ func TestEvents(t *testing.T) {
 	r, _ = c.event(parse(t, `{"update_id":4,"chat_member":{`+inGroup+`,"from":{"id":2222222,"first_name":"Bob"},"old_chat_member":{"status":"left"},"new_chat_member":{"status":"member","user":{"id":2222222,"first_name":"Bob"}}}}`))
 	if e := r.(bot.Happened).Event; e.Members == nil || len(e.Members.Joined) != 1 || e.Members.Joined[0].Name != "Bob" || e.By.ID != "" {
 		t.Fatalf("joined %+v", e)
-	}
-}
-
-// Anyone can add a bot to a group of their own, so the bot answers in a
-// group only while someone listed is a member, and leaves one where no one
-// is: when it is added there, or a message arrives, however it got in.
-func TestStrangersGroup(t *testing.T) {
-	captureLogs(t)
-	f := newFake(t)
-	f.results["getChatMember"] = `{"status":"left"}`
-	c := connected(f.client("1111111"))
-	if _, ok := c.event(parse(t, `{"update_id":1,"my_chat_member":{`+inGroup+`,"from":{"id":2222222,"first_name":"Bob"},"old_chat_member":{"status":"left"},"new_chat_member":{"status":"member","user":{"id":777000}}}}`)); ok {
-		t.Fatal("handed on")
-	}
-	waitCalls(t, f, "leaveChat", 1)
-	if l := f.callsTo("leaveChat"); l[0].Params["chat_id"] != groupS {
-		t.Fatalf("leaveChat %v", l)
-	}
-	// Still there, as the leave failed: an addressed message isn't
-	// answered, and chatter isn't kept.
-	r, ok := c.event(parse(t, `{"update_id":2,"message":{"message_id":3,"from":{"id":2222222,"first_name":"Bob"},`+inGroup+`,"text":"@botty_bot hi","entities":[{"type":"mention","offset":0,"length":10}]}}`))
-	if !ok {
-		t.Fatal("not handed on: checked in its slot")
-	}
-	if _, ok := r.(bot.Incoming).Load(context.Background(), func(string, string) {}); ok {
-		t.Fatal("answered in a stranger's group")
-	}
-	if _, ok := c.event(parse(t, `{"update_id":3,"message":{"message_id":4,"from":{"id":2222222,"first_name":"Bob"},`+inGroup+`,"text":"chatter"}}`)); ok {
-		t.Fatal("chatter kept")
-	}
-	if n := len(f.callsTo("leaveChat")); n != 1 {
-		t.Fatalf("%d leaves within ten minutes", n)
-	}
-	// A restriction outlasts leaving: restricted and not a member is out.
-	c.gate = map[string]gateState{}
-	f.results["getChatMember"] = `{"status":"restricted","is_member":false}`
-	if c.groupAllowed(context.Background(), groupS) {
-		t.Fatal("a restricted non-member counted")
-	}
-	// Added by a listed user: answered at once, with no check.
-	r, ok = c.event(parse(t, `{"update_id":4,"my_chat_member":{`+inGroup+`,"from":{"id":1111111,"first_name":"Alice"},"old_chat_member":{"status":"restricted","is_member":false},"new_chat_member":{"status":"member","user":{"id":777000}}}}`))
-	if _, isGC := r.(bot.GroupChanged); !ok || !isGC {
-		t.Fatalf("added by a listed user: %T %v", r, ok)
-	}
-	if allowed, known := c.gated(groupS); !allowed || !known {
-		t.Fatal("not answered after a listed user added it")
 	}
 }
 
@@ -640,14 +665,14 @@ func TestSendPicturesFail(t *testing.T) {
 	c := connected(f.client())
 	png := []byte("\x89PNG\r\n\x1a\nxx")
 	f.errs["sendPhoto"] = `{"ok":false,"error_code":400,"description":"Bad Request: PHOTO_INVALID_DIMENSIONS"}`
-	if ids := c.Send(feature.Chat{User: "1111111"}, "**the** caption", []feature.Picture{{Data: png}}, nil, 0, nil); !reflect.DeepEqual(ids, []int64{500}) {
+	if ids := c.Send(feature.Chat{User: "1111111"}, "**the** caption", []feature.Picture{{Data: png}}, nil, 0, nil, feature.Markup{}); !reflect.DeepEqual(ids, []int64{500}) {
 		t.Fatalf("ids %v", ids)
 	}
 	if s := f.callsTo("sendMessage"); len(s) != 1 || s[0].Params["text"] != "the caption" {
 		t.Fatalf("text %v", s)
 	}
 	f.errs["sendPhoto"] = `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}`
-	if ids := c.Send(feature.Chat{User: "1111111"}, "**the** caption", []feature.Picture{{Data: png}}, nil, 0, nil); !reflect.DeepEqual(ids, []int64{601}) {
+	if ids := c.Send(feature.Chat{User: "1111111"}, "**the** caption", []feature.Picture{{Data: png}}, nil, 0, nil, feature.Markup{}); !reflect.DeepEqual(ids, []int64{601}) {
 		t.Fatalf("ids %v", ids)
 	}
 	ph := f.callsTo("sendPhoto")
@@ -664,12 +689,12 @@ func TestSendRetries(t *testing.T) {
 	c := connected(f.client())
 	f.errs["sendMessage"] = `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":1}}`
 	start := time.Now()
-	if ids := c.Send(feature.Chat{GroupID: groupS}, "hi", nil, nil, 0, nil); !reflect.DeepEqual(ids, []int64{500}) || time.Since(start) < time.Second {
+	if ids := c.Send(feature.Chat{GroupID: groupS}, "hi", nil, nil, 0, nil, feature.Markup{}); !reflect.DeepEqual(ids, []int64{500}) || time.Since(start) < time.Second {
 		t.Fatalf("ids %v after %s", ids, time.Since(start))
 	}
 	f.errs["sendMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: group chat was upgraded to a supergroup chat","parameters":{"migrate_to_chat_id":-1009999999999}}`
-	c.Send(feature.Chat{GroupID: "-4444444"}, "one", nil, nil, 0, nil)
-	c.Send(feature.Chat{GroupID: "-4444444"}, "two", nil, nil, 0, nil)
+	c.Send(feature.Chat{GroupID: "-4444444"}, "one", nil, nil, 0, nil, feature.Markup{})
+	c.Send(feature.Chat{GroupID: "-4444444"}, "two", nil, nil, 0, nil, feature.Markup{})
 	var to []any
 	for _, s := range f.callsTo("sendMessage")[2:] {
 		to = append(to, s.Params["chat_id"])
@@ -687,7 +712,9 @@ func TestReactRefused(t *testing.T) {
 	c := connected(f.client())
 	msg := feature.Message{Chat: feature.Chat{User: "1111111"}, Timestamp: 42}
 	f.errs["setMessageReaction"] = `{"ok":false,"error_code":400,"description":"Bad Request: message to react not found"}`
-	c.React(msg.Chat, msg, "👍")
+	if on, refused := c.React(msg.Chat, msg, "👍"); on || refused {
+		t.Fatalf("a failed reaction: %v, %v", on, refused)
+	}
 	if s := f.callsTo("sendMessage"); len(s) != 0 {
 		t.Fatalf("sent %v", s)
 	}
@@ -698,7 +725,7 @@ func TestReactRefused(t *testing.T) {
 // reply goes to the topic.
 func TestTopics(t *testing.T) {
 	f := newFake(t)
-	c := connected(f.client("1111111"))
+	c := connected(f.client())
 	r, _ := c.event(parse(t, `{"update_id":1,"message":{"message_id":20,"message_thread_id":7,"is_topic_message":true,`+fromA+`,`+inGroup+
 		`,"text":"@botty_bot hi","entities":[{"type":"mention","offset":0,"length":10}],"reply_to_message":{"message_id":7,"from":{"id":3333333,"first_name":"Carol"},`+inGroup+`,"forum_topic_created":{"name":"Support"}}}}`))
 	in, ok := r.(bot.Incoming)
@@ -709,7 +736,7 @@ func TestTopics(t *testing.T) {
 	if m.Quote != nil || m.Text != "hi" {
 		t.Fatalf("message %+v", m)
 	}
-	c.Send(in.Chat, "hello", nil, nil, 0, nil)
+	c.Send(in.Chat, "hello", nil, nil, 0, nil, feature.Markup{})
 	if s := f.callsTo("sendMessage")[0].Params; s["chat_id"] != groupS || s["message_thread_id"] != float64(7) {
 		t.Fatalf("sent %v", s)
 	}
@@ -739,7 +766,7 @@ func TestMigration(t *testing.T) {
 	if gs, _ := c.Groups(context.Background(), "1111111"); len(gs) != 1 || gs[0].ID != "-1009999999999" {
 		t.Fatalf("groups %v", gs)
 	}
-	c.Send(feature.Chat{GroupID: "-4444444"}, "scheduled", nil, nil, 0, nil)
+	c.Send(feature.Chat{GroupID: "-4444444"}, "scheduled", nil, nil, 0, nil, feature.Markup{})
 	if s := f.callsTo("sendMessage")[0].Params; s["chat_id"] != "-1009999999999" {
 		t.Fatalf("sent to %v", s["chat_id"])
 	}
@@ -752,7 +779,7 @@ func TestRunConfirmsOnStop(t *testing.T) {
 	f.batches = [][]any{{
 		map[string]any{"update_id": 5, "message": json.RawMessage(`{"message_id":1,` + fromA + `,` + inDM + `,"text":"hi"}`)},
 	}}
-	c := f.client("1111111")
+	c := f.client()
 	ctx, cancel := context.WithCancel(context.Background())
 	c.Run(ctx, func(bot.Received) { cancel() }) // stops while handling
 	polls := f.callsTo("getUpdates")
@@ -774,49 +801,73 @@ func TestTopicsGroupChanged(t *testing.T) {
 	}
 }
 
-// When someone leaves, the bot asks again whether a listed user is still
-// there, rather than answering on what it knew.
-func TestLeaverRechecks(t *testing.T) {
-	captureLogs(t)
-	f := newFake(t)
-	c := connected(f.client("1111111"))
-	c.event(parse(t, `{"update_id":1,"my_chat_member":{`+inGroup+`,"from":{"id":1111111,"first_name":"Alice"},"old_chat_member":{"status":"left"},"new_chat_member":{"status":"member","user":{"id":777000}}}}`))
-	f.mu.Lock()
-	f.results["getChatMember"] = `{"status":"kicked"}`
-	f.mu.Unlock()
-	c.event(parse(t, `{"update_id":2,"message":{"message_id":5,"from":{"id":2222222,"first_name":"Bob"},`+inGroup+`,"left_chat_member":{"id":1111111,"first_name":"Alice"}}}`))
-	waitCalls(t, f, "leaveChat", 1)
-	r, _ := c.event(parse(t, `{"update_id":3,"message":{"message_id":6,"from":{"id":2222222,"first_name":"Bob"},`+inGroup+`,"text":"@botty_bot hi","entities":[{"type":"mention","offset":0,"length":10}]}}`))
-	if _, ok := r.(bot.Incoming).Load(context.Background(), func(string, string) {}); ok {
-		t.Fatal("answered after the listed user left")
+// A GIF arrives as an animation, usually an MP4 with a still thumbnail:
+// the model sees the thumbnail, not an unreadable file, and the same GIF
+// in document isn't added again. A GIF kept as a GIF is shown itself.
+func TestAnimation(t *testing.T) {
+	c := connected(newFake(t).client())
+	for _, tc := range []struct {
+		anim, want string
+	}{
+		{`{"file_id":"mp4","mime_type":"video/mp4","file_size":90000,"thumbnail":{"file_id":"still","file_size":4000}}`, "still"},
+		{`{"file_id":"real","mime_type":"image/gif","file_size":30000,"thumbnail":{"file_id":"still","file_size":4000}}`, "real"},
+	} {
+		u := parse(t, `{"update_id":1,"message":{"message_id":7,`+fromA+`,`+inDM+`,"caption":"this is you",`+
+			`"animation":`+tc.anim+`,"document":{"file_id":"doc","file_name":"idiot.mp4","mime_type":"video/mp4","file_size":90000}}}`)
+		r, _ := c.event(u)
+		m, _ := r.(bot.Incoming).Load(context.Background(), func(string, string) {})
+		if !reflect.DeepEqual(m.Media, []feature.Media{{ID: tc.want}}) {
+			t.Errorf("%s: media %+v", tc.want, m.Media)
+		}
+	}
+	// One quoted: the quote's still, marked quoted.
+	u := parse(t, `{"update_id":2,"message":{"message_id":8,`+fromA+`,`+inDM+`,"text":"what is this?","reply_to_message":{"message_id":7,`+fromA+`,`+inDM+
+		`,"animation":{"file_id":"mp4","mime_type":"video/mp4","file_size":90000,"thumbnail":{"file_id":"still","file_size":4000}}}}}`)
+	r, _ := c.event(u)
+	m, _ := r.(bot.Incoming).Load(context.Background(), func(string, string) {})
+	if !reflect.DeepEqual(m.Media, []feature.Media{{ID: "still", Quoted: true}}) {
+		t.Errorf("quoted media %+v", m.Media)
 	}
 }
 
-// With no one listed, every group is a no: the bot leaves, and keeps no
-// chatter once it knows.
-func TestNoOneListed(t *testing.T) {
-	captureLogs(t)
-	f := newFake(t)
-	c := connected(f.client())
-	c.event(parse(t, `{"update_id":1,"message":{"message_id":5,`+fromA+`,`+inGroup+`,"text":"hi"}}`))
-	waitCalls(t, f, "leaveChat", 1)
-	if _, ok := c.event(parse(t, `{"update_id":2,"message":{"message_id":6,`+fromA+`,`+inGroup+`,"text":"more"}}`)); ok {
-		t.Fatal("chatter kept")
+// A video, or a round video note, with no caption is not dropped: the model
+// sees its thumbnail, and the video is a file, noted but not fetched when
+// it is too big. A quoted one is marked quoted.
+func TestVideo(t *testing.T) {
+	c := connected(newFake(t).client())
+	load := func(js string) []feature.Media {
+		t.Helper()
+		r, ok := c.event(parse(t, js))
+		if !ok {
+			t.Fatalf("dropped: %s", js)
+		}
+		m, _ := r.(bot.Incoming).Load(context.Background(), func(string, string) {})
+		return m.Media
 	}
-}
-
-// An event in a group the bot answers in still arrives after what it knew
-// is out of date, and the group is checked again.
-func TestEventsAfterExpiry(t *testing.T) {
-	f := newFake(t)
-	c := connected(f.client("1111111"))
-	c.Watch(bot.Watch{Events: true})
-	c.gate[groupS] = gateState{ok: true, until: time.Now().Add(-time.Minute)}
-	r, ok := c.event(parse(t, `{"update_id":1,"message_reaction":{`+inGroup+`,"message_id":9,"user":{"id":1111111,"first_name":"Alice"},"old_reaction":[],"new_reaction":[{"type":"emoji","emoji":"👍"}]}}`))
-	if _, isH := r.(bot.Happened); !ok || !isH {
-		t.Fatalf("got %T %v", r, ok)
+	got := load(`{"update_id":1,"message":{"message_id":7,` + fromA + `,` + inDM +
+		`,"video":{"file_id":"vid","file_name":"beach.mp4","mime_type":"video/mp4","file_size":90000,"thumbnail":{"file_id":"still","file_size":4000}}}}`)
+	want := []feature.Media{{ID: "still"}, {ID: "vid", File: true, Name: "beach.mp4", MIME: "video/mp4", Size: 90000}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("video %+v", got)
 	}
-	waitCalls(t, f, "getChatMember", 1)
+	got = load(`{"update_id":2,"message":{"message_id":8,` + fromA + `,` + inDM +
+		`,"video_note":{"file_id":"round","length":240,"duration":5,"file_size":20000000,"thumbnail":{"file_id":"still","file_size":4000}}}}`)
+	want = []feature.Media{{ID: "still"}, {File: true, MIME: "video/mp4", Size: 20000000}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("video note %+v", got)
+	}
+	got = load(`{"update_id":3,"message":{"message_id":9,` + fromA + `,` + inDM + `,"text":"what is this?","reply_to_message":{"message_id":7,` + fromA + `,` + inDM +
+		`,"video_note":{"file_id":"round","file_size":20000,"thumbnail":{"file_id":"still","file_size":4000}}}}}`)
+	want = []feature.Media{{ID: "still", Quoted: true}, {ID: "round", Quoted: true, File: true, MIME: "video/mp4", Size: 20000}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("quoted %+v", got)
+	}
+	got = load(`{"update_id":4,"message":{"message_id":10,` + fromA + `,` + inDM +
+		`,"video":{"file_id":"vid","mime_type":"video/mp4","file_size":90000,"thumbnail":{"file_id":"still","file_size":20000000}}}}`)
+	want = []feature.Media{{ID: "vid", File: true, MIME: "video/mp4", Size: 90000}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("thumbnail too big %+v", got)
+	}
 }
 
 // An audio clip goes as a voice message, which shows no title, before the
@@ -825,7 +876,7 @@ func TestSendVoice(t *testing.T) {
 	f := newFake(t)
 	f.results["sendVoice"] = `{"message_id":701}`
 	c := connected(f.client())
-	ids := c.Send(feature.Chat{GroupID: groupS}, "🎵 Song 1", nil, nil, 42, []byte("ID3 clip"))
+	ids := c.Send(feature.Chat{GroupID: groupS}, "🎵 Song 1", nil, nil, 42, []byte("ID3 clip"), feature.Markup{})
 	v := f.callsTo("sendVoice")
 	if len(v) != 1 || v[0].Params["reply_parameters"] != `{"allow_sending_without_reply":true,"message_id":42}` {
 		t.Fatalf("sendVoice %+v", v)
@@ -835,5 +886,49 @@ func TestSendVoice(t *testing.T) {
 	}
 	if len(ids) != 2 || ids[0] != 701 {
 		t.Errorf("ids %v", ids)
+	}
+}
+
+// The commands features registered go to Telegram's "/" menu once the bot
+// knows who it is, each with its group's label or its own name; one
+// Telegram's menu can't take is left out.
+func TestCommandMenu(t *testing.T) {
+	captureLogs(t)
+	f := newFake(t)
+	c := f.client()
+	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "intro"}, {Name: "schedule", About: "schedules and reminders"}, {Name: "my-cmd"}}})
+	if err := c.hello(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m := f.callsTo("setMyCommands")
+	if len(m) != 1 {
+		t.Fatalf("%d setMyCommands calls", len(m))
+	}
+	got, _ := json.Marshal(m[0].Params["commands"])
+	if string(got) != `[{"command":"intro","description":"intro"},{"command":"schedule","description":"schedules and reminders"}]` {
+		t.Fatalf("menu %s", got)
+	}
+}
+
+// Anyone can add the bot to a group and talk to it there, whoever
+// TELEGRAM_DM_USERS allows: it answers, keeps the chatter, and never
+// looks up members or admins, or leaves.
+func TestAnyoneAnswered(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	c.dm = allow.Parse("")
+	r, ok := c.event(parse(t, `{"update_id":1,"my_chat_member":{`+inGroup+`,"from":{"id":2222222,"first_name":"Bob"},"old_chat_member":{"status":"left"},"new_chat_member":{"status":"member","user":{"id":777000}}}}`))
+	if _, isGC := r.(bot.GroupChanged); !ok || !isGC {
+		t.Fatalf("added by a stranger: %T %v", r, ok)
+	}
+	r, ok = c.event(parse(t, `{"update_id":2,"message":{"message_id":3,"from":{"id":2222222,"first_name":"Bob"},`+inGroup+`,"text":"@botty_bot hi","entities":[{"type":"mention","offset":0,"length":10}]}}`))
+	if _, loaded := r.(bot.Incoming).Load(context.Background(), func(string, string) {}); !ok || !loaded {
+		t.Fatal("a stranger's mention not answered")
+	}
+	if _, ok := c.event(parse(t, `{"update_id":3,"message":{"message_id":4,"from":{"id":2222222,"first_name":"Bob"},`+inGroup+`,"text":"chatter"}}`)); !ok {
+		t.Fatal("chatter dropped")
+	}
+	if n, a, m := len(f.callsTo("getChatMember")), len(f.callsTo("getChatAdministrators")), len(f.callsTo("leaveChat")); n+a+m != 0 {
+		t.Fatalf("%d member lookups, %d admin lookups, %d leaves", n, a, m)
 	}
 }

@@ -240,25 +240,54 @@ func (a *addon) apply(o ext.Op) (why string) {
 		if !a.cfg.React {
 			return "reactions not allowed"
 		}
-		a.mu.Lock()
-		r, ok := a.refs[o.Ref]
-		l, leased := a.leases[a.chatID(r.msg.Chat)]
-		a.mu.Unlock()
-		switch {
-		case !ok || !now.Before(r.expires):
-			return "reactions to an unknown message"
-		case !leased || !now.Before(l.Expires) || !a.allows(r.msg.Chat):
-			return "for a chat without a lease"
+		msg, why := a.reactTo(o, now)
+		if why != "" {
+			return why
 		}
-		if why := a.react(r.msg, o.Emoji); why != "" {
+		if why := a.react(msg, o.Emoji); why != "" {
 			return "reactions " + why
 		}
 	case "unwatch":
 		a.unwatch(o.Chat, o.Watch)
+	case "buttons":
+		return a.rebutton(o)
 	default:
 		return "of an unknown kind"
 	}
 	return ""
+}
+
+// reactTo is the message a react op is for: one the bot passed the addon,
+// by its ref, or the addon's own post, by its op's ID, as a replyTo names
+// it; or why there is none the addon may react to.
+func (a *addon) reactTo(o ext.Op, now time.Time) (feature.Message, string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var msg feature.Message
+	switch {
+	case (o.Ref == "") == (o.Post == ""):
+		return msg, "malformed reactions"
+	case o.Ref != "":
+		r, ok := a.refs[o.Ref]
+		if !ok || !now.Before(r.expires) {
+			return msg, "reactions to an unknown message"
+		}
+		msg = r.msg
+	default:
+		p, ok := a.posted[o.Post]
+		l, leased := a.leases[o.Chat]
+		switch {
+		case !ok || p.Chat != o.Chat || !now.Before(p.Expires):
+			return msg, "reactions to an unknown post"
+		case !leased:
+			return msg, "for a chat without a lease"
+		}
+		msg = feature.Message{Chat: l.Chat, Timestamp: p.Sent, Bot: true}
+	}
+	if l, leased := a.leases[a.chatID(msg.Chat)]; !leased || !now.Before(l.Expires) || !a.allows(msg.Chat) {
+		return msg, "for a chat without a lease"
+	}
+	return msg, ""
 }
 
 // waitsToPost reports whether the post op called id was dropped and waits
@@ -285,7 +314,7 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	for _, im := range o.Images {
 		b64 = append(b64, im.Data)
 	}
-	out := &outgoing{Post: feature.Post{Chat: l.Chat, Label: a.title, Text: txt.Clamp(a.fill(l.Chat, strings.TrimSpace(o.Text)), maxAnswer), Pictures: a.pictures(b64)},
+	out := &outgoing{Post: feature.Post{Chat: l.Chat, Label: a.title, Text: txt.Clamp(a.fill(l.Chat, strings.TrimSpace(o.Text)), maxAnswer), Pictures: a.pictures(a.logFor(l.Chat), b64)},
 		ops: []string{o.ID}, replyTo: o.ReplyTo}
 	if o.Audio != nil {
 		clip, err := base64.StdEncoding.DecodeString(o.Audio.Data)
@@ -386,7 +415,7 @@ func (a *addon) mail(id string, out *outgoing) {
 			}
 			a.rememberPosted(id, out.ops, sent)
 		}
-		a.sent(out.ops, !dropped)
+		a.sent(a.logFor(p.Chat), out.ops, !dropped)
 		a.mailNext(id)
 	}
 	a.host.Post(p)
@@ -456,7 +485,7 @@ func (a *addon) trimPosted() {
 // sent records that the post carrying ops was sent, or dropped before it
 // was: a dropped one is read and posted again later, until it has been
 // tried maxPostTries times.
-func (a *addon) sent(ops []string, ok bool) {
+func (a *addon) sent(log logx.L, ops []string, ok bool) {
 	now := a.now()
 	given, retries := 0, map[time.Duration]bool{}
 	a.mu.Lock()
@@ -482,7 +511,7 @@ func (a *addon) sent(ops []string, ok bool) {
 	a.mu.Unlock()
 	a.changed()
 	if given > 0 {
-		logx.Warnf("addon %s: %d posts dropped: not sent after %d tries", a.server, given, maxPostTries)
+		log.Warnf("addon %s: %d posts dropped: not sent after %d tries", a.server, given, maxPostTries)
 	}
 	for retry := range retries {
 		time.AfterFunc(retry, a.poke)

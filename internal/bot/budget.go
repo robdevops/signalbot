@@ -88,9 +88,26 @@ func (b *budget) over(key string) (over bool, left time.Duration) {
 	if s := b.of(key, false); s == nil || s.Spent < b.limit {
 		return false, 0
 	}
+	return true, b.untilMidnight()
+}
+
+// untilMidnight is the time left today, local time.
+func (b *budget) untilMidnight() time.Duration {
 	now := b.now().In(time.Local)
 	y, m, d := now.Date()
-	return true, time.Date(y, m, d+1, 0, 0, 0, 0, time.Local).Sub(now)
+	return time.Date(y, m, d+1, 0, 0, 0, 0, time.Local).Sub(now)
+}
+
+// usage is the chat's spending today, its limit, and the time until the
+// count starts again.
+func (b *budget) usage(key string) (spent, limit float64, resets time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.roll()
+	if s := b.of(key, false); s != nil {
+		spent = s.Spent
+	}
+	return spent, b.limit, b.untilMidnight()
 }
 
 // markTold records that the chat was told it is over its limit, and

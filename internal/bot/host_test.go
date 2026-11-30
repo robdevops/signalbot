@@ -151,7 +151,9 @@ func TestCommands(t *testing.T) {
 	h.net.mu.Lock()
 	w := h.net.watch
 	h.net.mu.Unlock()
-	equal(t, "commands the network watches for", w.Commands, []string{"hi", "pick"})
+	if !slices.Equal(w.Commands, []Command{{Name: "hi"}, {Name: "pick"}}) {
+		t.Fatalf("commands the network watches for: %+v", w.Commands)
+	}
 }
 
 // A group with Keywords is offered when a message matches, and for the
@@ -316,7 +318,7 @@ func TestDeliver(t *testing.T) {
 	h.b.Deliver(feature.Message{Chat: group, Sender: aliceID, Text: "@Botty what's new?"}) // her name is looked up
 	r := h.nextSend()
 	equal(t, "model got", contents(h.requests()[0]), []string{"user: [Messages not addressed to you, for context only:]\nAlice: see you @bob and @Alice", "user: Alice: what's new?"})
-	if r.text != "ok" || !strings.Contains(h.logs.String(), "<6>reply 0.") {
+	if r.text != "ok" || !strings.Contains(h.logs.String(), "<6>Fake: reply 0.") {
 		t.Fatalf("sent %+v; logs:\n%s", r, h.logs)
 	}
 	h.b.Deliver(feature.Message{Chat: feature.Chat{GroupID: "other"}, Sender: aliceID, Text: "hello"})
@@ -785,7 +787,7 @@ func TestPost(t *testing.T) {
 	if len(outcomes) != 0 {
 		t.Fatalf("OnSent called again: %+v", <-outcomes)
 	}
-	if n := strings.Count(h.logs.String(), "<6>dropped a post: its chat isn't reachable\n"); n != 2 {
+	if n := strings.Count(h.logs.String(), "<6>Fake: dropped a post: its chat isn't reachable\n"); n != 2 {
 		t.Fatalf("%d drops logged:\n%s", n, h.logs)
 	}
 	if strings.Contains(h.logs.String(), "never sent") {
@@ -808,7 +810,7 @@ func TestPostDropped(t *testing.T) {
 	if !<-dropped {
 		t.Fatal("OnSent said it was sent")
 	}
-	if !strings.Contains(h.logs.String(), "<4>dropped a post: 4 messages are already waiting in this chat\n") {
+	if !strings.Contains(h.logs.String(), "<4>Fake: dropped a post: 4 messages are already waiting in this chat\n") {
 		t.Fatalf("logs:\n%s", h.logs)
 	}
 	h.release()
@@ -862,7 +864,7 @@ func TestFailedSendDropped(t *testing.T) {
 // The bot's reactions wait at low priority: merged into one item, a later
 // one on the same message replacing the earlier, sent after what waited
 // with them, dropped first to make room, and skipped for a message deleted
-// since.
+// since, the bot's own too. One the network refuses posts nothing.
 func TestReact(t *testing.T) {
 	h := start(t, options{})
 	group := feature.Chat{GroupID: groupID}
@@ -898,7 +900,7 @@ func TestReact(t *testing.T) {
 	for _, s := range []string{"a", "b", "c", "d"} {
 		h.receive(atBot(s))
 	}
-	if !strings.Contains(h.logs.String(), "<4>dropped 2 reactions: made room in its chat for a message\n") {
+	if !strings.Contains(h.logs.String(), "<4>Fake: dropped 2 reactions: made room in its chat for a message\n") {
 		t.Fatalf("logs:\n%s", h.logs)
 	}
 	h.release()
@@ -923,6 +925,36 @@ func TestReact(t *testing.T) {
 	h.settle()
 	h.noSend()
 	if strings.Contains(h.logs.String(), "dropped a message") {
+		t.Fatalf("logs:\n%s", h.logs)
+	}
+
+	// The bot's own message: reacted to, unless deleted while it waited.
+	h.holdModel()
+	h.receive(atBot("and again"))
+	h.eventually("the request", func() bool { return len(h.requests()) == 6 })
+	own := func(ts int64) feature.Message { return feature.Message{Chat: group, Timestamp: ts, Bot: true} }
+	h.b.React(group, own(8), "⏰")
+	h.b.React(group, own(10), "⏰")
+	h.net.handle(Deleted{Chat: group, Bot: true, Sent: 8, At: 9})
+	h.release()
+	for _, want := range []string{"ok", "react ⏰ to bot@10"} {
+		if s := h.nextSend(); s.text != want {
+			t.Fatalf("sent %q, want %q", s.text, want)
+		}
+	}
+	h.settle()
+	h.noSend()
+
+	// A reaction the network refuses (Telegram's REACTION_INVALID) posts
+	// nothing in its place, and its log line names no emoji.
+	h.refuse("📍")
+	h.b.React(group, msg(11), "📍")
+	h.eventually("the refusal's log line", func() bool {
+		return strings.Contains(h.logs.String(), "Fake: a feature's reaction didn't go on\n")
+	})
+	h.settle()
+	h.noSend()
+	if strings.Contains(h.logs.String(), "📍") {
 		t.Fatalf("logs:\n%s", h.logs)
 	}
 }

@@ -3,7 +3,6 @@ package telegram
 import (
 	"cmp"
 	"context"
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,19 +13,19 @@ import (
 	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/img"
-	"github.com/robdevops/signalbot/internal/kit/logx"
 	"github.com/robdevops/signalbot/internal/kit/mdstyle"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
 // update is one getUpdates result: the parts the bot reads.
 type update struct {
-	UpdateID        int64        `json:"update_id"`
-	Message         *message     `json:"message"`
-	EditedMessage   *message     `json:"edited_message"`
-	MessageReaction *reactionUpd `json:"message_reaction"`
-	MyChatMember    *memberUpd   `json:"my_chat_member"`
-	ChatMember      *memberUpd   `json:"chat_member"`
+	UpdateID        int64          `json:"update_id"`
+	Message         *message       `json:"message"`
+	EditedMessage   *message       `json:"edited_message"`
+	MessageReaction *reactionUpd   `json:"message_reaction"`
+	MyChatMember    *memberUpd     `json:"my_chat_member"`
+	ChatMember      *memberUpd     `json:"chat_member"`
+	CallbackQuery   *callbackQuery `json:"callback_query"`
 }
 
 type user struct {
@@ -62,6 +61,15 @@ type file struct {
 	FileSize int    `json:"file_size"`
 }
 
+// animation is a GIF, which Telegram usually turns into a silent MP4; its
+// thumbnail is a still the model can see.
+type animation struct {
+	FileID    string     `json:"file_id"`
+	MimeType  string     `json:"mime_type"`
+	FileSize  int        `json:"file_size"`
+	Thumbnail *photoSize `json:"thumbnail"`
+}
+
 type sticker struct {
 	FileID     string     `json:"file_id"`
 	Emoji      string     `json:"emoji"`
@@ -69,6 +77,16 @@ type sticker struct {
 	IsAnimated bool       `json:"is_animated"`
 	IsVideo    bool       `json:"is_video"`
 	Thumbnail  *photoSize `json:"thumbnail"`
+}
+
+// video is a video, or a video note, a round one with no name or type;
+// its thumbnail is a still the model can see.
+type video struct {
+	FileID    string     `json:"file_id"`
+	FileName  string     `json:"file_name"`
+	MimeType  string     `json:"mime_type"`
+	FileSize  int        `json:"file_size"`
+	Thumbnail *photoSize `json:"thumbnail"`
 }
 
 // location is a point on a map; LivePeriod is set on a live location, one
@@ -90,6 +108,7 @@ type message struct {
 	IsTopic         bool                   `json:"is_topic_message"`
 	TopicCreated    *struct{}              `json:"forum_topic_created"`
 	MigrateTo       int64                  `json:"migrate_to_chat_id"`
+	MigrateFrom     int64                  `json:"migrate_from_chat_id"`
 	From            *user                  `json:"from"`
 	Chat            chat                   `json:"chat"`
 	Date            int64                  `json:"date"`
@@ -102,6 +121,9 @@ type message struct {
 	Quote           *struct{ Text string } `json:"quote"`
 	Photo           []photoSize            `json:"photo"`
 	Document        *file                  `json:"document"`
+	Animation       *animation             `json:"animation"` // a GIF; Document holds it too, for old clients
+	Video           *video                 `json:"video"`
+	VideoNote       *video                 `json:"video_note"`
 	Audio           *file                  `json:"audio"`
 	Voice           *file                  `json:"voice"`
 	Sticker         *sticker               `json:"sticker"`
@@ -192,6 +214,7 @@ func (c *Client) events(u update) []bot.Received {
 // event is u as the core gets it, decided without waiting on the network;
 // false if the core has nothing to do with it.
 func (c *Client) event(u update) (bot.Received, bool) {
+	c.learn(u)
 	switch {
 	case u.Message != nil:
 		return c.received(u.Message, 0)
@@ -199,18 +222,63 @@ func (c *Client) event(u update) (bot.Received, bool) {
 		return c.received(u.EditedMessage, cmp.Or(u.EditedMessage.EditDate, u.EditedMessage.Date))
 	case u.MyChatMember != nil:
 		return c.botMembership(u.MyChatMember)
-	case u.ChatMember != nil && c.watch.Load():
+	case u.ChatMember != nil:
+		c.adminChanged(u.ChatMember)
+		if !c.watch.Load() {
+			return nil, false
+		}
 		return c.membership(u.ChatMember)
-	case u.MessageReaction != nil && c.watch.Load():
+	case u.MessageReaction != nil:
+		log.Debugf("a reaction received")
+		if !c.watch.Load() {
+			return nil, false
+		}
 		return c.reacted(u.MessageReaction)
+	case u.CallbackQuery != nil:
+		return c.pressed(u.CallbackQuery)
 	}
 	return nil, false
 }
 
+// learn notes, in the roster, the group an update comes from, but for the
+// bot's own membership, which botMembership reads. A message that moves a
+// group to a supergroup moves it, from either side; one saying the bot
+// left drops it, whether it comes before the bot's my_chat_member or after.
+func (c *Client) learn(u update) {
+	var ch *chat
+	switch {
+	case u.Message != nil:
+		m := u.Message
+		switch {
+		case m.MigrateTo != 0: // the old group's last word
+			c.migrated(id(m.Chat.ID), id(m.MigrateTo))
+			return
+		case m.MigrateFrom != 0: // the new supergroup's first
+			c.migrated(id(m.MigrateFrom), id(m.Chat.ID))
+		case m.LeftMember != nil && id(m.LeftMember.ID) == c.selfID():
+			c.dropGroup(id(m.Chat.ID))
+			return
+		}
+		ch = &m.Chat
+	case u.EditedMessage != nil:
+		ch = &u.EditedMessage.Chat
+	case u.CallbackQuery != nil && u.CallbackQuery.Message != nil:
+		ch = &u.CallbackQuery.Message.Chat
+	case u.MessageReaction != nil:
+		ch = &u.MessageReaction.Chat
+	case u.ChatMember != nil:
+		ch = &u.ChatMember.Chat
+	}
+	if ch != nil {
+		c.learnGroup(*ch)
+	}
+}
+
 // received is a message, or with edited an edit of one, as the core gets
-// it. An edit in the DM of someone the bot doesn't answer, such as someone
-// removed from TELEGRAM_DM_USER_IDS since, forgets the original and keeps
-// nothing: the Bot API never reports deletes, but edits it does.
+// it. A DM from someone TELEGRAM_DM_USERS doesn't allow is refused here
+// when that is known without asking Telegram, else in its slot (load); an
+// edit refused here forgets the original and keeps nothing (the Bot API
+// never reports deletes, but edits it does).
 func (c *Client) received(m *message, edited int64) (bot.Received, bool) {
 	if m.From == nil || m.Chat.Type == "channel" {
 		return nil, false
@@ -222,10 +290,7 @@ func (c *Client) received(m *message, edited int64) (bot.Received, bool) {
 			return bot.GroupChanged{Chat: ch}, true
 		}
 		c.seen(id(m.Chat.ID), ch.GroupID, m)
-		c.checkGroup(id(m.Chat.ID)) // leave a stranger's group without waiting to be asked
-	}
-	if m.LeftMember != nil {
-		c.recheck(id(m.Chat.ID)) // a listed user may have been the one there
+		c.checkStatus(id(m.Chat.ID))
 	}
 	if len(m.NewMembers) > 0 || m.LeftMember != nil {
 		return bot.GroupChanged{Chat: feature.Chat{GroupID: id(m.Chat.ID)}}, true // forget the names it links to
@@ -233,12 +298,14 @@ func (c *Client) received(m *message, edited int64) (bot.Received, bool) {
 	if self == "" || id(m.From.ID) == self {
 		return nil, false
 	}
-	if ch.GroupID == "" && !c.allowed[id(m.From.ID)] {
-		if edited != 0 {
-			return bot.Deleted{Chat: ch, Sender: id(m.From.ID), Sent: m.MessageID, At: edited}, true
+	if ch.GroupID == "" {
+		if ok, known := c.dmKnown(id(m.From.ID)); known && !ok {
+			if edited != 0 {
+				return bot.Deleted{Chat: ch, Sender: id(m.From.ID), Sent: m.MessageID, At: edited}, true
+			}
+			c.refused.Log(id(m.From.ID))
+			return nil, false
 		}
-		logx.Infof("%s ignored because not in TELEGRAM_DM_USER_IDS (add this ID to allow DMs)", id(m.From.ID))
-		return nil, false
 	}
 	if t := m.TimerChanged; t != nil {
 		c.mu.Lock()
@@ -256,19 +323,18 @@ func (c *Client) received(m *message, edited int64) (bot.Received, bool) {
 			return c.load(ctx, m, msg, learn)
 		}}, true
 	case ch.GroupID != "":
-		if ok, known := c.gated(id(m.Chat.ID)); known && !ok {
-			return nil, false
-		}
 		return bot.Chatter{Message: msg}, true
 	}
 	return nil, false
 }
 
-// load completes an addressed message in its slot: the chat's auto-delete
-// timer, and the names it shows the model, for @Name in the reply.
+// load completes an addressed message in its slot: in a DM, only from
+// someone TELEGRAM_DM_USERS allows, asking Telegram whether they are an
+// admin if need be; the chat's auto-delete timer; and the names it shows
+// the model, for @Name in the reply.
 func (c *Client) load(ctx context.Context, m *message, msg feature.Message, learn func(name, id string)) (feature.Message, bool) {
-	if msg.Chat.GroupID != "" && !c.groupAllowed(ctx, id(m.Chat.ID)) {
-		logx.Infof("message ignored: no one in TELEGRAM_DM_USER_IDS is in that group")
+	if msg.Chat.GroupID == "" && !c.dmAllowed(ctx, msg.Sender) {
+		c.refused.Log(msg.Sender)
 		return msg, false
 	}
 	msg.Expires = c.timer(ctx, m.Chat.ID)
@@ -302,7 +368,7 @@ func (c *Client) timer(ctx context.Context, chatID int64) time.Duration {
 		Time int `json:"message_auto_delete_time"`
 	}
 	if err := c.call(ctx, "getChat", map[string]int64{"chat_id": chatID}, &full); err != nil {
-		logx.Warnf("telegram getChat failed: %v", err)
+		log.Warnf("getChat failed: %v", err)
 		return 0
 	}
 	t = time.Duration(full.Time) * time.Second
@@ -339,7 +405,28 @@ func (c *Client) message(m *message, edited int64) feature.Message {
 		if p := best(m.Photo); p != nil && len(images) < feature.MaxPictures {
 			images = append(images, feature.Media{ID: p.FileID, Quoted: quoted})
 		}
-		for _, f := range []*file{m.Document, m.Audio, m.Voice} {
+		doc := m.Document
+		if a := m.Animation; a != nil {
+			doc = nil // the same GIF, not a file to read
+			still := a.Thumbnail
+			if img.Supported(a.MimeType) && a.FileSize <= img.MaxReceived { // a GIF kept as one: itself
+				still = &photoSize{FileID: a.FileID, FileSize: a.FileSize}
+			}
+			if still != nil && still.FileSize <= img.MaxReceived && len(images) < feature.MaxPictures {
+				images = append(images, feature.Media{ID: still.FileID, Quoted: quoted})
+			}
+		}
+		fs := []*file{doc}
+		for _, v := range []*video{m.Video, m.VideoNote} {
+			if v == nil {
+				continue
+			}
+			if t := v.Thumbnail; t != nil && t.FileSize <= img.MaxReceived && len(images) < feature.MaxPictures {
+				images = append(images, feature.Media{ID: t.FileID, Quoted: quoted})
+			}
+			fs = append(fs, &file{FileID: v.FileID, FileName: v.FileName, MimeType: cmp.Or(v.MimeType, "video/mp4"), FileSize: v.FileSize})
+		}
+		for _, f := range append(fs, m.Audio, m.Voice) {
 			switch {
 			case f == nil:
 			case img.Supported(f.MimeType) && f.FileSize <= img.MaxReceived && len(images) < feature.MaxPictures:
@@ -464,8 +551,11 @@ const maxGroups = 1000
 func (c *Client) seen(group, chatGroup string, m *message) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, ok := c.groups[group]; !ok && len(c.groups) >= maxGroups {
-		return
+	if _, ok := c.groups[group]; !ok {
+		if len(c.groups) >= maxGroups {
+			return
+		}
+		c.forgetNoes() // someone refused may be an admin here
 	}
 	c.groups[group] = txt.SafeName(m.Chat.Title)
 	if chatGroup != group {
@@ -492,13 +582,16 @@ func (c *Client) seen(group, chatGroup string, m *message) {
 // became a supergroup.
 func (c *Client) migrated(from, to string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	changed := c.moveRoster(from, to)
+	defer func() {
+		c.mu.Unlock()
+		if changed {
+			c.saveRoster()
+		}
+	}()
 	c.moved[from] = to
-	if g, ok := c.gate[from]; ok {
-		c.gate[to] = g
-		delete(c.gate, from)
-	}
 	delete(c.topics, from) // a basic group has none
+	delete(c.admins, from)
 	if t, ok := c.groups[from]; ok {
 		c.groups[to] = t
 		delete(c.groups, from)
@@ -509,9 +602,9 @@ func (c *Client) migrated(from, to string) {
 	}
 }
 
-// botMembership is the bot added to a group or removed from one. Added by
-// someone listed, it says so; by anyone else, it checks the group, and
-// leaves it if no one listed is there.
+// botMembership is the bot added to a group or removed from one: it posts
+// in a group while it is in it. Who may DM the bot is asked again, as
+// someone may be an admin only of that group.
 func (c *Client) botMembership(u *memberUpd) (bot.Received, bool) {
 	if u.Chat.Type == "private" || u.Chat.Type == "channel" {
 		return nil, false
@@ -520,25 +613,28 @@ func (c *Client) botMembership(u *memberUpd) (bot.Received, bool) {
 	now := in(u.New.Status, u.New.IsMember)
 	added := now && !in(u.Old.Status, u.Old.IsMember)
 	c.mu.Lock()
-	delete(c.gate, g) // who is there may have changed: ask again
-	if added && c.allowed[id(u.From.ID)] {
-		c.gate[g] = gateState{ok: true, until: time.Now().Add(time.Hour)}
-	}
-	c.mu.Unlock()
-	if added && !c.allowed[id(u.From.ID)] {
-		c.checkGroup(g)
-		return nil, false
-	}
-	c.mu.Lock()
+	delete(c.admins, g)
+	delete(c.status, g) // asked again: the bot may have been made an admin, or stopped being one
+	clear(c.dmOK)
+	c.forgot++
 	if now {
+		delete(c.left, g)
 		if _, ok := c.groups[g]; ok || len(c.groups) < maxGroups {
 			c.groups[g] = txt.SafeName(u.Chat.Title)
 		}
 	} else {
+		if len(c.left) < 2*maxGroups {
+			c.left[g] = true
+		}
 		delete(c.groups, g)
 		delete(c.chats, g)
 	}
 	c.mu.Unlock()
+	if now {
+		c.learnGroup(u.Chat)
+	} else {
+		c.dropGroup(g)
+	}
 	if added && c.watch.Load() {
 		return bot.Happened{Event: feature.Event{Chat: feature.Chat{GroupID: g}, By: c.person(&u.From), Members: &feature.Members{BotAdded: true}}}, true
 	}
@@ -553,12 +649,6 @@ func (c *Client) membership(u *memberUpd) (bot.Received, bool) {
 	}
 	p, ms := c.person(&u.New.User), &feature.Members{}
 	was, is := in(u.Old.Status, u.Old.IsMember), in(u.New.Status, u.New.IsMember)
-	if was && !is {
-		c.recheck(id(u.Chat.ID))
-	}
-	if !c.answers(id(u.Chat.ID)) {
-		return nil, false
-	}
 	switch {
 	case is && !was:
 		ms.Joined = []feature.Person{p}
@@ -574,20 +664,20 @@ func (c *Client) membership(u *memberUpd) (bot.Received, bool) {
 	return bot.Happened{Event: feature.Event{Chat: feature.Chat{GroupID: id(u.Chat.ID)}, By: by, Members: ms}}, true
 }
 
-// reacted is a reaction as the core gets it: not the bot's own, nor in the
-// DM of someone the bot doesn't answer. Telegram sends reactions in a
-// group only when the bot is an admin there.
+// reacted is a reaction as the core gets it, but the bot's own, and in a DM
+// only from someone listed in TELEGRAM_DM_USERS or an admin by a
+// verdict from the last 10 minutes, as the reader can't ask Telegram.
+// Telegram sends reactions in a group only when the bot is an admin there.
 func (c *Client) reacted(u *reactionUpd) (bot.Received, bool) {
 	if u.User == nil || id(u.User.ID) == c.selfID() {
 		return nil, false
 	}
-	ch := feature.Chat{GroupID: id(u.Chat.ID)} // a topic's reaction doesn't say which topic
+	byBot, topic := c.sentByBot(id(u.Chat.ID), u.MessageID)
+	ch := feature.Chat{GroupID: cmp.Or(topic, id(u.Chat.ID))} // a reaction doesn't say which topic: the bot's own message's is known
 	if u.Chat.Type == "private" {
-		if ch = (feature.Chat{User: id(u.Chat.ID)}); !c.allowed[id(u.User.ID)] {
+		if ch = (feature.Chat{User: id(u.Chat.ID)}); !c.dmFresh(id(u.User.ID)) {
 			return nil, false
 		}
-	} else if !c.answers(ch.GroupID) {
-		return nil, false
 	}
 	emoji, removed := "", false
 	for _, r := range u.New {
@@ -605,7 +695,6 @@ func (c *Client) reacted(u *reactionUpd) (bot.Received, bool) {
 	if emoji == "" {
 		return nil, false
 	}
-	byBot := c.sentByBot(id(u.Chat.ID), u.MessageID)
 	author := ""
 	if byBot {
 		author = c.selfID()
@@ -622,18 +711,20 @@ func (c *Client) person(u *user) feature.Person {
 }
 
 // Delivered readies a message a feature delivers as its sender, in its
-// slot: never in the DM of someone the bot doesn't answer, nor in a group
-// its sender has left. Its members are the group's admins and the people
-// seen posting there, as the Bot API can't list a group's members.
+// slot: in a DM, only while TELEGRAM_DM_USERS allows its sender
+// (asking Telegram whether they are an admin if need be); in a group,
+// only while its sender is there. Its members are the group's admins and
+// the people seen posting there, as the Bot API can't list a group's
+// members.
 func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready, bool) {
 	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if c.WaitID(wait) == "" {
-		logx.Warnf("delivered message dropped: not connected to Telegram after 10s")
+		log.Warnf("delivered message dropped: not connected to Telegram after 10s")
 		return bot.Ready{}, false
 	}
-	if msg.Chat.GroupID == "" && !c.allowed[msg.Sender] {
-		logx.Infof("delivered message from %s dropped because not in TELEGRAM_DM_USER_IDS (add this ID to allow DMs)", cmp.Or(msg.Sender, "unknown sender"))
+	if msg.Chat.GroupID == "" && !c.dmAllowed(wait, msg.Sender) {
+		log.Infof("delivered message dropped: its sender may no longer DM the bot")
 		return bot.Ready{}, false
 	}
 	c.mu.Lock()
@@ -643,21 +734,18 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 	if msg.Chat.GroupID != "" {
 		g := c.dest(msg.Chat).chat
 		if !c.member(wait, g, msg.Sender) {
-			logx.Infof("delivered message dropped: its sender is not in the group")
+			log.Infof("delivered message dropped: its sender is not in the group")
 			return bot.Ready{}, false
 		}
-		if g = c.dest(msg.Chat).chat; !c.groupAllowed(wait, g) { // at its new ID, if it moved
-			logx.Infof("delivered message dropped: no one in TELEGRAM_DM_USER_IDS is in the group")
-			return bot.Ready{}, false
-		}
-		var admins []struct{ User user }
-		if err := c.call(wait, "getChatAdministrators", map[string]string{"chat_id": g}, &admins); err != nil {
-			logx.Warnf("telegram getChatAdministrators failed: %v", err)
+		g = c.dest(msg.Chat).chat // at its new ID, if it moved
+		admins, err := c.groupAdmins(wait, g)
+		if err != nil {
+			log.Warnf("getChatAdministrators failed: %v", err)
 		}
 		seen := map[string]bool{}
 		for _, a := range admins {
-			if n := nameOf(&a.User); n != "" && !a.User.IsBot {
-				r.Members, seen[id(a.User.ID)] = append(r.Members, bot.Member{Name: n, ID: id(a.User.ID)}), true
+			if n := nameOf(&a); n != "" && !a.IsBot {
+				r.Members, seen[id(a.ID)] = append(r.Members, bot.Member{Name: n, ID: id(a.ID)}), true
 			}
 		}
 		c.mu.Lock()
@@ -689,20 +777,25 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 	return r, true
 }
 
-// Reachable reports whether the bot may still post in chat on its own:
-// in a group, while it answers there (groupAllowed); in a DM, while the
-// user is in TELEGRAM_DM_USER_IDS.
+// Reachable reports whether the bot may still post in chat on its own: the
+// DM of a user TELEGRAM_DM_USERS still allows (asking Telegram whether
+// they are an admin if need be; a failed lookup refuses), or a group it
+// hasn't been removed from. (A user who blocked the bot, or a group that
+// is gone, refuses the send itself.)
 func (c *Client) Reachable(ctx context.Context, chat feature.Chat) bool {
 	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if c.WaitID(wait) == "" {
-		logx.Warnf("not connected to Telegram after 10s")
+		log.Warnf("not connected to Telegram after 10s")
 		return false
 	}
 	if chat.GroupID == "" {
-		return c.allowed[chat.User]
+		return c.dmAllowed(wait, chat.User)
 	}
-	return c.groupAllowed(wait, c.dest(chat).chat)
+	g := c.dest(chat).chat
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.left[g]
 }
 
 // member reports whether user is in group, by getChatMember, logging a
@@ -710,7 +803,7 @@ func (c *Client) Reachable(ctx context.Context, chat feature.Chat) bool {
 func (c *Client) member(ctx context.Context, group, user string) bool {
 	there, err := c.isMember(ctx, group, user)
 	if err != nil {
-		logx.Warnf("telegram getChatMember failed: %v", err)
+		log.Warnf("getChatMember failed: %v", err)
 	}
 	return there
 }
@@ -730,128 +823,10 @@ func (c *Client) isMember(ctx context.Context, group, user string) (bool, error)
 	return err == nil && in(m.Status, m.IsMember), err
 }
 
-// gateState is whether the bot answers in a group, until when, and when it
-// last tried to leave.
-type gateState struct {
-	ok          bool
-	until, left time.Time
-}
-
-// gated is what the bot last learned of whether it answers in group, and
-// whether that is still current.
-func (c *Client) gated(group string) (ok, known bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	g, found := c.gate[group]
-	if !found || time.Now().After(g.until) {
-		return false, false
-	}
-	return g.ok, true
-}
-
-// groupAllowed reports whether the bot answers in group: only while someone
-// in TELEGRAM_DM_USER_IDS is a member, since anyone can add a bot to a group
-// of their own. The answer is kept an hour, or ten minutes if no; with no,
-// the bot leaves the group, at most once in that time.
-func (c *Client) groupAllowed(ctx context.Context, group string) bool {
-	if ok, known := c.gated(group); known {
-		return ok
-	}
-	ids := slices.Sorted(maps.Keys(c.allowed)) // none: a definite no
-	ok, sure := false, true
-	for _, u := range ids {
-		there, err := c.isMember(ctx, group, u)
-		if err != nil {
-			sure = false
-			continue
-		}
-		if there {
-			ok = true
-			break
-		}
-	}
-	group = c.dest(feature.Chat{GroupID: group}).chat // at its new ID, if it moved
-	ttl := time.Hour
-	switch {
-	case ok:
-	case sure:
-		ttl = 10 * time.Minute
-	default:
-		ttl = time.Minute
-		logx.Warnf("telegram: couldn't check who is in a group; not answering there for now")
-	}
-	c.mu.Lock()
-	g := c.gate[group]
-	leave := !ok && sure && time.Since(g.left) > 10*time.Minute
-	g.ok, g.until = ok, time.Now().Add(ttl)
-	if leave {
-		g.left = time.Now()
-	}
-	if _, found := c.gate[group]; found || len(c.gate) < 2*maxGroups {
-		c.gate[group] = g
-	}
-	c.mu.Unlock()
-	if leave {
-		logx.Noticef("leaving a group no one in TELEGRAM_DM_USER_IDS is in")
-		if err := c.call(ctx, "leaveChat", map[string]string{"chat_id": group}, nil); err != nil {
-			logx.Warnf("telegram leaveChat failed: %v", err)
-		}
-	}
-	return ok
-}
-
-// answers is for events, which come without a slot to check in: whether
-// the bot answers in group, by what it last learned, even if that is out of
-// date, which it then checks again. Never checked, no.
-func (c *Client) answers(group string) bool {
-	c.mu.Lock()
-	g, found := c.gate[group]
-	c.mu.Unlock()
-	if !found || time.Now().After(g.until) {
-		c.checkGroup(group)
-	}
-	return found && g.ok
-}
-
-// recheck forgets whether the bot answers in group, and checks again, as
-// someone left it.
-func (c *Client) recheck(group string) {
-	c.mu.Lock()
-	delete(c.gate, group)
-	c.mu.Unlock()
-	c.checkGroup(group)
-}
-
-// checkGroup runs groupAllowed in the background, so the bot leaves a group
-// it shouldn't be in without waiting for someone to address it.
-func (c *Client) checkGroup(group string) {
-	if _, known := c.gated(group); known {
-		return
-	}
-	c.mu.Lock()
-	busy := c.checking[group]
-	if !busy && len(c.checking) < maxGroups {
-		c.checking[group] = true
-	}
-	c.mu.Unlock()
-	if busy {
-		return
-	}
-	go func() {
-		defer func() {
-			c.mu.Lock()
-			delete(c.checking, group)
-			c.mu.Unlock()
-		}()
-		defer logx.Recover("checking a group")
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		c.groupAllowed(ctx, group)
-	}()
-}
-
 // Groups lists the groups the bot shares with user, among those it has
-// seen since it started: the Bot API can't list a bot's groups.
+// seen since it started: the Bot API can't list a bot's groups. Admin is
+// whether they are the group's owner or an administrator
+// (getChatAdministrators, kept 10 minutes); Telegram has no mods.
 func (c *Client) Groups(ctx context.Context, user string) ([]feature.Group, error) {
 	c.mu.Lock()
 	type g struct{ id, name string }
@@ -863,9 +838,14 @@ func (c *Client) Groups(ctx context.Context, user string) ([]feature.Group, erro
 	slices.SortFunc(gs, func(a, b g) int { return strings.Compare(a.name, b.name) })
 	var out []feature.Group
 	for _, x := range gs {
-		if c.member(ctx, x.id, user) {
-			out = append(out, feature.Group{ID: x.id, Name: x.name})
+		if !c.member(ctx, x.id, user) {
+			continue
 		}
+		admins, err := c.groupAdmins(ctx, x.id)
+		if err != nil {
+			log.Warnf("getChatAdministrators failed: %v", err)
+		}
+		out = append(out, feature.Group{ID: x.id, Name: x.name, Admin: slices.ContainsFunc(admins, isUser(user))})
 	}
 	return out, nil
 }
@@ -911,19 +891,29 @@ func redactWord(s, w string) string {
 }
 
 // sentByBot reports whether the bot sent the message, among those it sent
-// lately.
-func (c *Client) sentByBot(chat string, msgID int64) bool {
+// lately, and the topic chat it was sent in ("group/topic"), if any.
+func (c *Client) sentByBot(chat string, msgID int64) (ok bool, topic string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.sent[chat+"/"+id(msgID)]
+	topic, ok = c.sent[chat+"/"+id(msgID)]
+	return ok, topic
 }
 
-// noteSent remembers a message the bot sent, at most the last 2000.
-func (c *Client) noteSent(chat string, msgID int64) {
+// noteSent remembers a message the bot sent to ch, at chat, its ID there
+// (a group's new one, if it moved), and ch's topic, at most the last 2000.
+func (c *Client) noteSent(ch feature.Chat, chat string, msgID int64) {
+	topic := ""
+	if strings.Contains(ch.GroupID, "/") {
+		topic = ch.GroupID
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	k := chat + "/" + id(msgID)
-	c.sent[k] = true
+	if _, ok := c.sent[k]; ok {
+		c.sent[k] = topic
+		return
+	}
+	c.sent[k] = topic
 	if c.sentQ = append(c.sentQ, k); len(c.sentQ) > 2000 {
 		delete(c.sent, c.sentQ[0])
 		c.sentQ = c.sentQ[1:]
