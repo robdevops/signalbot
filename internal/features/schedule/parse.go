@@ -60,6 +60,9 @@ func parse(args string, loc *time.Location, example string) (request, string) {
 				dateOnly = true
 			}
 		}
+		if !dateOnly {
+			word, after = withZone(word, after)
+		}
 		switch {
 		case word == "" && !seen:
 			seen, problem = true, "Add a time after the message, like "+example+"."
@@ -73,8 +76,7 @@ func parse(args string, loc *time.Location, example string) (request, string) {
 			at, start, ok := parseTime(word, loc)
 			if !ok {
 				if !seen {
-					seen, problem = true, "I couldn't read the time "+word+". Write a date and time like "+example+
-						", or with an offset, like "+example+"+10:00."
+					seen, problem = true, timeProblem(word, example)
 				}
 				continue
 			}
@@ -96,6 +98,41 @@ func parse(args string, loc *time.Location, example string) (request, string) {
 			return r, ""
 		}
 	}
+}
+
+// withZone is word, a time, with the RFC 9557 time zone after it, such as
+// [America/New_York] or [New York], when that is typed after it with or
+// without a space, or with spaces inside it; and what follows it.
+func withZone(word, after string) (string, string) {
+	open := strings.Contains(word, "[")
+	if open && strings.HasSuffix(word, "]") || !open && !strings.HasPrefix(after, "[") {
+		return word, after
+	}
+	end := strings.IndexByte(after, ']')
+	if end < 0 {
+		return word, after
+	}
+	if open { // the zone's name holds a space, as in [New York]
+		word += " "
+	} else if loc, _ := zone(after[1:end]); loc == nil { // not a zone: a group named like [Team]
+		return word, after
+	}
+	return word + after[:end+1], strings.TrimSpace(after[end+1:])
+}
+
+// timeProblem says, for the user, what is wrong with word, a time that
+// couldn't be read, showing example as a time.
+func timeProblem(word, example string) string {
+	if clock, name, zoned := splitZone(word); zoned {
+		if loc, _ := zone(name); loc == nil {
+			return "I don't know the time zone " + name + ". Name it like [America/New_York], or by its city, like [New York]."
+		}
+		if _, _, ok := parseTime(clock, time.UTC); ok {
+			return "The offset in " + word + " isn't " + name + "'s at that time. Leave the offset out, like " + example + "[" + name + "]."
+		}
+	}
+	return "I couldn't read the time " + word + ". Write a date and time like " + example +
+		", with an offset, like " + example + "+10:00, or with a time zone, like " + example + "[America/New_York]."
 }
 
 // isDate reports whether s is a date alone, such as 2030-01-31.

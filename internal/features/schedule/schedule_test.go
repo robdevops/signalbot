@@ -140,7 +140,10 @@ func TestParse(t *testing.T) {
 		{`Hi all 2030-01-31T09:00`, "Put the message in quotes"},
 		{`"Hi all 2030-01-31T09:00`, "needs a closing quote"},
 		{`"Hi all"`, "Add a time after the message"},
-		{`"Hi all" tomorrow`, "I couldn't read the time tomorrow. Write a date and time like 2030-01-15 12:00, or with an offset, like 2030-01-15 12:00+10:00."},
+		{`"Hi all" tomorrow`, "I couldn't read the time tomorrow. Write a date and time like 2030-01-15 12:00, with an offset, like 2030-01-15 12:00+10:00, or with a time zone, like 2030-01-15 12:00[America/New_York]."},
+		{`"Hi all" 2030-01-31 09:00[Gotham]`, "I don't know the time zone Gotham. Name it like [America/New_York], or by its city, like [New York]."},
+		{`"Hi all" 2030-01-31 09:00[Gotham City]`, "I don't know the time zone Gotham City."},
+		{`"Hi all" 2030-01-31T09:00-04:00[America/New_York]`, "The offset in 2030-01-31T09:00-04:00[America/New_York] isn't America/New_York's at that time. Leave the offset out, like 2030-01-15 12:00[America/New_York]."},
 		{`"Hi all" 2030-01-31`, "Add a time after the date, like 2030-01-31 12:00."},
 		{`"Hi all" 2030-01-31 every day`, "Add a time after the date"},
 		{`"Hi all" 2030-01-31T09:00 every fortnight`, "Say how often"},
@@ -213,10 +216,61 @@ func TestAddListDel(t *testing.T) {
 	}
 	if got := w.dm("/schedule"); !strings.Contains(got, usage) || !strings.Contains(got, "my time zone (UTC)") || w.dm("/schedule help") != got ||
 		!strings.Contains(got, "\n\nCopy and edit this one, which has the time now:\n/schedule \"hello\" 2030-02-03 10:00\n\n") ||
-		!strings.Contains(got, "like 2030-02-03 10:00+10:00.\n\n- Without a group name") || !strings.HasSuffix(got, "/timer and /reminder work the same as /schedule.") {
+		!strings.Contains(got, "like 2030-02-03 10:00+10:00, or in a time zone, like 2030-02-03 10:00 [New York] or 2030-02-03 10:00[America/New_York], which follows that zone's daylight saving.\n\n- Without a group name") || !strings.HasSuffix(got, "/timer and /reminder work the same as /schedule.") {
 		t.Fatalf("help %q", got)
 	}
 	w.noTextLogged("Morning all", "forecast Paris")
+}
+
+// A time may name its time zone, as RFC 9557 has it, attached or after a
+// space, by its IANA name or its city, with or without spaces in it; what
+// follows is still the repeat and the group. A bracketed word that names no
+// zone is the group's name.
+func TestParseZone(t *testing.T) {
+	for _, c := range []struct{ in, start, every, group string }{
+		{`"Close" 2030-01-31T16:30[America/New_York]`, "2030-01-31T16:30:00[America/New_York]", "", ""},
+		{`"Close" 2030-01-31 16:30[New York] every day Work`, "2030-01-31T16:30:00[America/New_York]", "day", "Work"},
+		{`"Close" 2030-01-31 16:30 [new york] every day`, "2030-01-31T16:30:00[America/New_York]", "day", ""},
+		{`"Close" 2030-01-31 16:30 [Hong_Kong]`, "2030-01-31T16:30:00[Asia/Hong_Kong]", "", ""},
+		{`"Close" 2030-01-31T16:30-05:00[!America/New_York] every week`, "2030-01-31T16:30:00[America/New_York]", "week", ""},
+		{`"Close" 2030-01-31 16:30 [Team]`, "2030-01-31T16:30:00", "", "[Team]"},
+	} {
+		r, problem := parse(c.in, time.UTC, "2030-01-15 12:00")
+		if problem != "" || r.start != c.start || r.every != c.every || r.group != c.group || r.text != "Close" {
+			t.Errorf("%s: got %+v %q", c.in, r, problem)
+		}
+	}
+}
+
+// A schedule in a named zone is shown in that zone, named, and runs on its
+// clock through daylight saving: New York's 16:30 is 21:30 UTC in winter
+// and 20:30 in summer. It is saved with its zone, and read back so.
+func TestZonedSchedule(t *testing.T) {
+	if _, err := time.LoadLocation("America/New_York"); err != nil {
+		t.Skip("no tzdata:", err)
+	}
+	w := newWorld(t).start()
+	if got := w.dm(`/schedule "/movers close" 2030-03-08 16:30 [New York] every day Work`); got != "Scheduled for Fri 8 Mar 2030 16:30 EST (New York time), then every day, in Work." {
+		t.Fatalf("got %q", got)
+	}
+	equal(t, "timers", w.dues(), []string{"2030-03-08T21:30"})
+	if s := w.saved(); len(s) != 1 || s[0].Start != "2030-03-08T16:30:00[America/New_York]" {
+		t.Fatalf("saved %+v", s)
+	}
+	w.now = date("2030-03-08T21:30")
+	w.fire()
+	w.now = date("2030-03-09T21:30")
+	w.fire() // the clocks go forward on the 10th
+	equal(t, "timers", w.dues(), []string{"2030-03-10T20:30"})
+	if got := w.dm("/schedule list"); got != "Your schedules:\n1. \"/movers close\" Sun 10 Mar 2030 16:30 EDT (New York time), every day, in Work" {
+		t.Fatalf("list %q", got)
+	}
+	w2 := newWorld(t)
+	w2.dir = w.dir
+	w2.h.Settings["STATE_DIRECTORY"] = w.dir
+	w2.now = date("2030-03-10T00:00")
+	w2.start()
+	equal(t, "timers after a restart", w2.dues(), []string{"2030-03-10T20:30"})
 }
 
 // The group is matched exactly first, then without emoji, symbols or extra

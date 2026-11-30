@@ -53,10 +53,17 @@ func inZone(w time.Time, loc *time.Location) time.Time {
 }
 
 // parseTime reads an ISO 8601 date and time, such as 2030-01-31T09:00 or
-// 2030-01-31T09:00:00+10:00. One without an offset is in loc. It also
-// returns the time written the way it is saved: without an offset if it had
-// none, so it stays in the bot's time zone, else in RFC 3339.
+// 2030-01-31T09:00:00+10:00, or an RFC 9557 one, which names its time zone
+// after it, such as 2030-01-31T09:00[America/New_York]. One with neither an
+// offset nor a zone is in loc. It also returns the time written the way it
+// is saved: without an offset if it had none, so it stays in the bot's time
+// zone; with its zone, so it keeps that zone's clock through daylight
+// saving; else in RFC 3339.
 func parseTime(s string, loc *time.Location) (stamp, string, bool) {
+	clock, name, zoned := splitZone(s)
+	if zoned {
+		return parseZoned(clock, name)
+	}
 	s = strings.ToUpper(s) // "t" and "z" are allowed too
 	for _, l := range layouts {
 		// In UTC, which skips no times, so the clock stays as written.
@@ -73,6 +80,104 @@ func parseTime(s string, loc *time.Location) (stamp, string, bool) {
 		}
 	}
 	return stamp{}, "", false
+}
+
+// splitZone splits an RFC 9557 time into its ISO 8601 part and the time
+// zone named in brackets after it, without RFC 9557's "!" (critical) mark,
+// which changes nothing here: a zone that can't be used is refused anyway.
+func splitZone(s string) (clock, name string, zoned bool) {
+	i := strings.IndexByte(s, '[')
+	if i < 0 || !strings.HasSuffix(s, "]") {
+		return s, "", false
+	}
+	return s[:i], strings.TrimPrefix(strings.TrimSpace(s[i+1:len(s)-1]), "!"), true
+}
+
+// parseZoned reads clock, an ISO 8601 date and time, in the time zone name
+// names. An offset, if clock has one, must be the zone's at that time, as
+// RFC 9557 asks; 2030-01-31T09:00-04:00[America/New_York] is refused, New
+// York being 5 hours behind UTC in January.
+func parseZoned(clock, name string) (stamp, string, bool) {
+	loc, canonical := zone(name)
+	if loc == nil {
+		return stamp{}, "", false
+	}
+	clock = strings.ToUpper(clock)
+	for _, l := range layouts {
+		if w, err := time.Parse(l, clock); err == nil {
+			return checkYear(stamp{w, loc}, w.Format(savedLayout)+"["+canonical+"]")
+		}
+		for _, o := range offsets {
+			t, err := time.ParseInLocation(l+o, clock, time.UTC)
+			if err != nil {
+				continue
+			}
+			w := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+			_, written := t.Zone()
+			if _, has := inZone(w, loc).Zone(); has != written {
+				return stamp{}, "", false
+			}
+			return checkYear(stamp{w, loc}, w.Format(savedLayout)+"["+canonical+"]")
+		}
+	}
+	return stamp{}, "", false
+}
+
+// regions are the first part of the IANA time zone names, tried in turn for
+// a place written alone, such as New York for America/New_York.
+var regions = []string{"America", "Europe", "Asia", "Australia", "Africa", "Pacific", "Atlantic", "Indian", "Antarctica"}
+
+// zone is the IANA time zone name names, and that zone's name as saved: an
+// IANA name (America/New_York, in any capitals), or a place it is named by
+// (New York, new_york, Hong Kong); nil if none is.
+func zone(name string) (*time.Location, string) {
+	name = strings.Join(strings.Fields(name), "_")
+	if name == "" || strings.EqualFold(name, "local") { // Local is the bot's own zone, which may change
+		return nil, ""
+	}
+	tries := []string{name, titled(name)}
+	if !strings.Contains(name, "/") {
+		for _, r := range regions {
+			tries = append(tries, r+"/"+titled(name))
+		}
+	}
+	for _, n := range tries {
+		if loc, err := time.LoadLocation(n); err == nil {
+			return loc, n
+		}
+	}
+	return nil, ""
+}
+
+// titled is an IANA name's usual capitals: each part between "/", "_" and
+// "-" capitalised, the rest in lower case, so new_york is New_York. A few
+// zones are written otherwise (America/Port_of_Spain), and are found when
+// typed as they are.
+func titled(name string) string {
+	b := []byte(strings.ToLower(name))
+	for i := range b {
+		if (i == 0 || strings.IndexByte("/_-", b[i-1]) >= 0) && 'a' <= b[i] && b[i] <= 'z' {
+			b[i] -= 'a' - 'A'
+		}
+	}
+	if len(name) <= 3 { // UTC, GMT, EST: abbreviations stay in capitals
+		return strings.ToUpper(name)
+	}
+	return string(b)
+}
+
+// zoneName is how a schedule's time zone is named to the user, if it has
+// its own: New York time for America/New_York; "" for the bot's zone or a
+// fixed offset.
+func zoneName(saved string) string {
+	_, name, zoned := splitZone(saved)
+	if !zoned {
+		return ""
+	}
+	if i := strings.LastIndexByte(name, '/'); i >= 0 {
+		name = name[i+1:]
+	}
+	return strings.ReplaceAll(name, "_", " ") + " time"
 }
 
 // checkYear refuses years far from now, which can only be typos, and keep
