@@ -36,7 +36,7 @@ const (
 	maxPerChat      = 20          // feeds one chat follows
 	maxFeeds        = 200         // feeds followed, every chat's together
 	maxShown        = 5           // items of one feed posted at once; the rest are counted
-	maxSeen         = 1000        // item IDs remembered beyond those the feed lists now
+	maxSeen         = 500         // item IDs remembered of a feed: every one it lists now (at most maxListed), then the newest others
 	maxBody         = 5 << 20     // bytes read of a feed
 	maxURL          = 500         // bytes of a feed's URL
 	maxTitle        = 80          // characters of a feed's or an item's title shown
@@ -500,7 +500,7 @@ func (n *notifier) fetch(ctx context.Context, u, etag, mod string) (r result) {
 	if len(body) > maxBody {
 		return result{err: errTooBig}
 	}
-	p, err := parse(body)
+	p, err := parse(body, resp.Request.URL)
 	if err != nil {
 		return result{err: err}
 	}
@@ -577,7 +577,7 @@ func (st *feedState) take(r result, now func() time.Time) {
 		}
 	}
 	// Every ID the feed lists now, so none comes back, and the newest others.
-	st.Seen = seen[:min(len(seen), max(len(ids), maxSeen))]
+	st.Seen = seen[:min(len(seen), maxSeen)]
 	st.Seeded = true
 }
 
@@ -650,14 +650,25 @@ func (n *notifier) round(ctx context.Context) {
 	n.mu.Lock()
 	var posts []feature.Post
 	changed := false
+	before := map[string]feedState{} // as they were, for a save that fails
+	for _, d := range todo {
+		if st := n.feeds[d.url]; st != nil {
+			before[d.url] = st.clone()
+		}
+	}
 	for i, d := range todo {
 		p, c := n.apply(d.url, results[i])
 		posts, changed = append(posts, p...), changed || c
 	}
 	if changed {
 		if err := n.save(); err != nil {
-			logx.Errorf("RSS: feeds not saved, so their new items aren't posted: %v", err)
-			posts = nil // posted again next round rather than lost
+			logx.Errorf("RSS: feeds not saved, so their new items aren't posted yet: %v", err)
+			posts = nil // posted next round rather than lost: the feeds are as they were before it
+			for u, st := range before {
+				if cur := n.feeds[u]; cur != nil {
+					*cur = st
+				}
+			}
 		}
 	}
 	n.mu.Unlock()
@@ -702,7 +713,7 @@ func (n *notifier) apply(u string, r result) (posts []feature.Post, changed bool
 	for _, fl := range n.follows {
 		if fl.URL == u {
 			chat := fl.chat()
-			posts = append(posts, feature.Post{Chat: chat, Label: "RSS", Text: text, Markup: feature.Markup{Silent: true}})
+			posts = append(posts, feature.Post{Chat: chat, Text: text, Markup: feature.Markup{Silent: true}}) // no Label: the model never sees a feed's text
 			logx.For(n.h.Net(chat).Name).Infof("RSS: %d new item(s) of a feed posted", len(items))
 		}
 	}
@@ -718,11 +729,7 @@ func (n *notifier) text(u string, items []item) string {
 		if i > 0 {
 			b.WriteString("\n")
 		}
-		title := strings.TrimSpace(strings.TrimPrefix(it.title, name))
-		title = strings.TrimLeft(title, ":-–—|· ")
-		if title == "" {
-			title = it.title
-		}
+		title := withoutName(it.title, name)
 		fmt.Fprintf(&b, "📣 **%s**: %s", plainMarkdown(name), link(txt.Clamp(title, maxTitle), it.link))
 		if it.duration != "" {
 			b.WriteString(" (" + it.duration + ")")
@@ -745,16 +752,43 @@ func link(text, u string) string {
 	if !web(u) {
 		return text
 	}
-	return "[" + strings.NewReplacer("[", "(", "]", ")").Replace(text) + "](" + linkEscaper.Replace(u) + ")"
+	return "[" + text + "](" + linkEscaper.Replace(u) + ")"
 }
 
 // linkEscaper keeps a URL inside its Markdown link's parentheses.
 var linkEscaper = strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29", "<", "%3C", ">", "%3E")
 
-// plainMarkdown is a feed's text with nothing in it read as Markdown's
-// emphasis or code, which a title such as "a_b_c" or "**new**" would be.
-func plainMarkdown(s string) string {
-	return strings.NewReplacer("*", "∗", "_", " ", "~", "∼", "`", "'", "|", "∣").Replace(s)
+// plainMarkdown is a feed's text with nothing in it read as Markdown,
+// which a title such as "a_b_c", "**new**" or "[text](link)" would be, nor
+// as an @mention of someone in the chat: each such character is swapped
+// for one that looks like it.
+func plainMarkdown(s string) string { return markdownless.Replace(s) }
+
+var markdownless = strings.NewReplacer("*", "∗", "_", " ", "~", "∼", "`", "'", "|", "∣", "[", "(", "]", ")", "@", "＠")
+
+// withoutName is an item's title without the feed's name where it starts
+// with it and a separator ("Money Cafe: episode 2" in Money Cafe is
+// "episode 2"); otherwise, or where nothing would be left, the title.
+func withoutName(title, name string) string {
+	rest, ok := strings.CutPrefix(title, name)
+	if !ok {
+		return title
+	}
+	for _, sep := range []string{":", " -", " –", " —", " |", " ·"} {
+		if r, ok := strings.CutPrefix(rest, sep); ok {
+			if r = strings.TrimSpace(r); r != "" {
+				return r
+			}
+		}
+	}
+	return title
+}
+
+// clone is a copy of st that shares nothing with it.
+func (st *feedState) clone() feedState {
+	c := *st
+	c.Seen = slices.Clone(st.Seen)
+	return c
 }
 
 // cutField splits off s's first word.

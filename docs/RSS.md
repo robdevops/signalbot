@@ -15,7 +15,7 @@ A chat follows at most 20 feeds, and the bot at most 200 among all its chats. In
 
 ## Posts
 
-Each check posts a feed's new items to each chat that follows it, newest first, in one silent message (no notification, where the network can do that), with the feed's title, each item's title linked to its page (a podcast episode's, or its audio where it has no page) and an episode's length:
+Each check posts a feed's new items to each chat that follows it, newest first, in one silent message (no notification, where the network can do that), with the feed's title, each item's title (without the feed's name where it starts with it) linked to its page (a podcast episode's, or its audio where it has no page) and an episode's length:
 
 ```
 📣 Money Cafe: episode 212 (1:02:05)
@@ -29,4 +29,6 @@ The bot checks every followed feed every `RSS_INTERVAL` ([Configuration](CONFIGU
 
 A feed that can't be read is tried again after one interval, then two, four and so on, up to 6 hours between tries, or after the time a server asks for (`Retry-After` on a 429 or 503, up to a day); once it reads again it is checked every interval. A feed is fetched from the bot's own machine, only from a public address on the web's ports (80 and 443), with at most 5 redirects, 20 seconds and 5 MB.
 
-The bot remembers each feed's items by ID (its `guid` or Atom `id`, else its link or title): every one the feed lists now, and the last 1,000 others, so an item is never posted twice, across restarts too.
+The bot reads a feed's newest 300 items (by their dates, else as the feed lists them) and remembers them by ID (its `guid` or Atom `id`, else its link or title, hashed): every one the feed lists now, and the newest others, 500 in all, so an item is never posted twice, across restarts too. If the bot can't save what it read, it posts nothing and reads the feed again at the next check.
+
+A feed's posts are the bot's own, never the model's: the model isn't shown them, and they aren't kept in the chat's history. A feed's text can't style a post, link elsewhere or @mention anyone in the chat: the characters that would are swapped for ones that look like them.

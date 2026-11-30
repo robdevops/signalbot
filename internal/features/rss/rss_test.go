@@ -149,7 +149,7 @@ func TestFollowPostsOnlyNewItems(t *testing.T) {
 		t.Fatalf("posts: %+v", p)
 	}
 	want := "📣 **Money Cafe**: [episode 2](https://show.example/2) (1:02:05)"
-	if p[0].Text != want || p[0].Chat != dm || !p[0].Markup.Silent || p[0].Label != "RSS" {
+	if p[0].Text != want || p[0].Chat != dm || !p[0].Markup.Silent || p[0].Label != "" {
 		t.Errorf("post %+v, want text %q, silent, to the DM", p[0], want)
 	}
 	w.round()
@@ -343,7 +343,7 @@ func TestManyNewItems(t *testing.T) {
 }
 
 func TestLinksStayLinks(t *testing.T) {
-	if got := link("a [b] *c* d_e", "https://x.example/a (1)"); got != "[a (b) ∗c∗ d e](https://x.example/a%20%281%29)" {
+	if got := link("a [b](https://evil.example) *c* d_e @Alice", "https://x.example/a (1)"); got != "[a (b)(https://evil.example) ∗c∗ d e ＠Alice](https://x.example/a%20%281%29)" {
 		t.Errorf("link = %q", got)
 	}
 	if got := link("t", "javascript:alert(1)"); got != "t" {
@@ -400,5 +400,53 @@ func TestReasonHidesTheAddress(t *testing.T) {
 		if got := reason(err); got != want {
 			t.Errorf("reason(%v) = %q, want %q", err, got, want)
 		}
+	}
+}
+
+func TestWithoutName(t *testing.T) {
+	for title, want := range map[string]string{
+		"Money Cafe: episode 2": "episode 2", "Money Cafe - episode 2": "episode 2", "Money Cafe": "Money Cafe",
+		"Money Cafeteria review": "Money Cafeteria review", ": a talk": ": a talk", "Money Cafe:": "Money Cafe:",
+	} {
+		if got := withoutName(title, "Money Cafe"); got != want {
+			t.Errorf("withoutName(%q) = %q, want %q", title, got, want)
+		}
+	}
+}
+
+// failingStore is a Store whose saves fail, as on a full disk.
+type failingStore struct{ feature.Store }
+
+func (failingStore) Save(any) error { return errors.New("disk full") }
+
+func TestAFailedSaveLosesNothing(t *testing.T) {
+	w := newWorld(t)
+	s := newServer(t)
+	w.say(dm, alice, "/rss add "+s.URL)
+	s.add(1)
+	good := w.n.db
+	w.n.db = failingStore{good}
+	w.round()
+	if p := w.h.Posts(); len(p) != 0 {
+		t.Fatalf("posted though not saved: %+v", p)
+	}
+	w.n.db = good
+	w.round()
+	if p := w.h.Posts(); len(p) != 1 || !strings.Contains(p[0].Text, "episode 1") {
+		t.Errorf("after the save works again, posts %+v", p)
+	}
+}
+
+func TestSeenIsCapped(t *testing.T) {
+	st := &feedState{}
+	for round := range 5 {
+		var r result
+		for i := range maxListed {
+			r.feed.items = append(r.feed.items, item{id: fmt.Sprintf("%d-%d", round, i)})
+		}
+		st.take(r, time.Now)
+	}
+	if len(st.Seen) != maxSeen || st.Seen[0] != "4-0" {
+		t.Errorf("seen %d, the first %q", len(st.Seen), st.Seen[0])
 	}
 }
