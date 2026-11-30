@@ -31,10 +31,11 @@ const maxQueueWait = 10 * time.Second
 type plainDirect struct {
 	server, title string
 	conn          conn
-	busy          chan struct{} // a place for each call in flight
-	again         *reruns       // its posts with buttons to make the call again; nil without buttons
-	h             feature.Host  // to tell a schedule's owner its run failed
-	silent        bool          // its answers, and its buttons' posts, notify no one
+	busy          chan struct{}   // a place for each call in flight
+	again         *reruns         // its posts with buttons to make the call again; nil without buttons
+	h             feature.Host    // to tell a schedule's owner its run failed
+	silent        bool            // its answers, and its buttons' posts, notify no one
+	hidden        map[string]bool // its tools for the bot alone, never the model: the onPress a result may name
 }
 
 func newPlainDirect(h feature.Host, server, title string, c conn, again *reruns) *plainDirect {
@@ -48,7 +49,7 @@ func newPlainDirect(h feature.Host, server, title string, c conn, again *reruns)
 // and tells the schedule's owner by DM instead.
 func (d *plainDirect) run(ctx context.Context, m feature.Message, name string, c chatCommand, text string) feature.Action {
 	chat, scheduled := m.Chat, m.Delivered
-	act, done := d.call(ctx, name, c, text, scheduled)
+	act, onPress, done := d.call(ctx, name, c, text, scheduled)
 	switch {
 	case !done:
 		return undelivered(d.h, m, name, act.Answer)
@@ -56,7 +57,12 @@ func (d *plainDirect) run(ctx context.Context, m feature.Message, name string, c
 		return feature.Action{Done: true}
 	}
 	d.nothing(&act)
-	if done && d.again != nil {
+	switch {
+	case d.again == nil: // no store to remember a post by: no buttons
+		act.Markup.Buttons = nil
+	case onPress != "": // the result's own buttons, in place of the command's values
+		d.again.offerPress(&act, chat, d, name, onPress)
+	default:
 		value := "" // the arg's default, for a bare command: refresh makes it bare again
 		if args, _ := c.arguments(text); c.Arg != "" && strings.TrimSpace(text) != "" {
 			value, _ = args[c.Arg].(string) // one of Values, or the text, clamped
@@ -96,26 +102,14 @@ func (d *plainDirect) nothing(act *feature.Action) {
 // call answers /name with text: c's tool called with c's args, the text
 // as its arg if it has one, or c's resource read, its _meta saying so when
 // a schedule made it. done is false if it wasn't made, or failed, and the
-// answer says so; an empty answer is the server's, which had nothing.
-func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text string, scheduled bool) (act feature.Action, done bool) {
+// answer says so; an empty answer is the server's, which had nothing. The
+// answer may carry buttons the result declared, and onPress is then the
+// tool their presses call.
+func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text string, scheduled bool) (act feature.Action, onPress string, done bool) {
 	args, usage := c.arguments(text)
 	if usage != "" {
-		return feature.Action{Answer: strings.ReplaceAll(usage, "{name}", name)}, false
+		return feature.Action{Answer: strings.ReplaceAll(usage, "{name}", name)}, "", false
 	}
-	limit := cmp.Or(c.timeout, directTimeout)
-	// A scheduled call waits for a place, but briefly: it holds its chat's
-	// mailbox meanwhile, where later runs queue. Its own time starts after.
-	wait, stop := context.WithTimeout(ctx, min(limit, maxQueueWait))
-	took := d.take(wait, scheduled)
-	stop()
-	if !took {
-		logx.Ctx(ctx).Warnf("MCP server %s: /%s refused: %d calls already in flight", d.server, name, maxDirect)
-		return feature.Action{Answer: d.title + " is busy, try again in a moment."}, false
-	}
-	defer func() { <-d.busy }()
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	start := time.Now()
 	method, params, what := "tools/call", map[string]any{"name": c.Tool, "arguments": args}, c.Tool
 	if c.Resource != "" {
 		method, params, what = "resources/read", map[string]any{"uri": c.Resource}, "a resource"
@@ -123,6 +117,28 @@ func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text
 	if scheduled {
 		params["_meta"] = map[string]any{ext.KeyScheduled: true}
 	}
+	return d.invoke(ctx, "/"+name+" read "+what, c, method, params, scheduled)
+}
+
+// invoke makes a call for c, which what names in the log (never its text
+// or result): it takes a place, waiting for one if wait, as call says,
+// within c's timeout, and reads the result as an answer and the buttons it
+// declares, if they may be offered.
+func (d *plainDirect) invoke(ctx context.Context, what string, c chatCommand, method string, params map[string]any, wait bool) (feature.Action, string, bool) {
+	limit := cmp.Or(c.timeout, directTimeout)
+	// A scheduled call waits for a place, but briefly: it holds its chat's
+	// mailbox meanwhile, where later runs queue. Its own time starts after.
+	waiting, stop := context.WithTimeout(ctx, min(limit, maxQueueWait))
+	took := d.take(waiting, wait)
+	stop()
+	if !took {
+		logx.Ctx(ctx).Warnf("MCP server %s: %s refused: %d calls already in flight", d.server, strings.Fields(what)[0], maxDirect)
+		return feature.Action{Answer: d.title + " is busy, try again in a moment."}, "", false
+	}
+	defer func() { <-d.busy }()
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	start := time.Now()
 	res, err := d.conn.call(ctx, method, params)
 	var r directResult
 	outcome := "ok"
@@ -134,11 +150,51 @@ func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text
 	case r.IsError:
 		outcome = "an error result"
 	}
-	logx.Ctx(ctx).Infof("MCP server %s: /%s read %s: %s in %dms, %d bytes", d.server, name, what, outcome, time.Since(start).Milliseconds(), len(res))
+	logx.Ctx(ctx).Infof("MCP server %s: %s: %s in %dms, %d bytes", d.server, what, outcome, time.Since(start).Milliseconds(), len(res))
 	if outcome != "ok" {
-		return feature.Action{Answer: d.title + " couldn't do that just now."}, false
+		return feature.Action{Answer: d.title + " couldn't do that just now."}, "", false
 	}
-	return r.action(logx.Ctx(ctx), d.server), true
+	act := r.action(logx.Ctx(ctx), d.server)
+	mk, onPress := d.declared(logx.Ctx(ctx), r)
+	act.Markup.Buttons = mk.Buttons
+	return act, onPress, true
+}
+
+// reserved are the starts of button data the bot's own buttons use, which
+// a server's may not.
+var reserved = []string{pressRefresh, "feed="}
+
+// declared is the buttons r's _meta asks for, and the tool their presses
+// call, checked as an addon's are (buttonRows): onPress must be one of the
+// server's tools for the bot alone, and no data may start as the bot's own
+// buttons' does. Buttons that break a rule are left off with a warning.
+func (d *plainDirect) declared(log logx.L, r directResult) (feature.Markup, string) {
+	btns, tool := r.Meta.Buttons, r.Meta.OnPress
+	if len(btns) == 0 && tool == "" {
+		return feature.Markup{}, ""
+	}
+	why := ""
+	switch {
+	case len(btns) == 0 || tool == "":
+		why = "buttons without onPress, or onPress without buttons"
+	case !d.hidden[tool]:
+		why = "an onPress that isn't one of its tools for the bot alone"
+	case slices.ContainsFunc(btns, func(row []ext.Button) bool {
+		return slices.ContainsFunc(row, func(b ext.Button) bool {
+			return slices.ContainsFunc(reserved, func(p string) bool { return strings.HasPrefix(b.Data, p) })
+		})
+	}):
+		why = "button data starting rerun or feed=, which the bot's own buttons use"
+	}
+	mk, bad := buttonRows(btns)
+	if why == "" {
+		why = bad
+	}
+	if why != "" {
+		log.Warnf("MCP server %s: buttons left off: %s", d.server, why)
+		return feature.Markup{}, ""
+	}
+	return mk, tool
 }
 
 // arguments are the tool's arguments for text: c's args, with text as
@@ -176,6 +232,10 @@ type directResult struct {
 		MimeType string `json:"mimeType"`
 	} `json:"contents"`
 	IsError bool `json:"isError"`
+	Meta    struct {
+		Buttons [][]ext.Button `json:"io.github.robdevops.signalbot/buttons"` // buttons under the answer, as an addon's
+		OnPress string         `json:"io.github.robdevops.signalbot/onPress"` // the tool a press calls
+	} `json:"_meta"`
 }
 
 // contentPart is a part of a tool's result: text or an image.

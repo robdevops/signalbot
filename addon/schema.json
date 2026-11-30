@@ -108,7 +108,8 @@
       "type": "object",
       "properties": {
         "label": {"description": "What it shows: at most 32 characters, with no space around them.", "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^\\S([\\s\\S]*\\S)?$"},
-        "data": {"description": "What a press passes back to onPress: 1 to 64 bytes in UTF-8: up to 64 ASCII characters, or 16 of any. Unique among the buttons of one answer or buttons op.", "type": "string", "minLength": 1, "anyOf": [{"maxLength": 16}, {"pattern": "^[\\x00-\\x7f]{1,64}$"}]}
+        "data": {"description": "What a press passes back to onPress: 1 to 64 bytes in UTF-8: up to 64 ASCII characters, or 16 of any. Unique among the buttons of one answer or buttons op.", "type": "string", "minLength": 1, "anyOf": [{"maxLength": 16}, {"pattern": "^[\\x00-\\x7f]{1,64}$"}]},
+        "highlight": {"description": "Shown highlighted where the network can (Telegram's blue, Discord's primary, Slack's green), such as the choice shown now or a setting that is on.", "type": "boolean"}
       },
       "required": ["label", "data"],
       "additionalProperties": false

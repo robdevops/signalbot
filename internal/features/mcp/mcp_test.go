@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -96,6 +97,7 @@ type fakeMCP struct {
 	badCalls int      // requests that carried the wrong session id
 	feed     string   // the text of resource feed://items
 	meta     []string // each call's _meta, as sent
+	extra    string   // more tools for the second tools/list page, each starting with a comma
 }
 
 func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +144,7 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if p.Cursor == "" {
 			result = `{"tools":[{"name":"echo","description":"echoes","inputSchema":{"type":"object"}}],"nextCursor":"2"}`
 		} else {
-			result = `{"tools":[{"name":"fail","inputSchema":{"type":"object"}},{"name":"pic"},{"name":"worded"}]}`
+			result = `{"tools":[{"name":"fail","inputSchema":{"type":"object"}},{"name":"pic"},{"name":"worded"}` + f.extra + `]}`
 		}
 	case "resources/read":
 		var p struct {
@@ -169,9 +171,35 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.meta = append(f.meta, string(p.Meta))
 		args, _ := json.Marshal(p.Arguments)
 		text, _ := json.Marshal("echo " + string(args))
+		onPress := "press" // the tool a press calls; a test may name another
+		if v, ok := p.Arguments["onpress"].(string); ok {
+			onPress = v
+		}
+		buttons := func(page string) string { // the _meta of an answer with buttons
+			return `,"_meta":{"io.github.robdevops.signalbot/buttons":[[{"label":"A","data":"a","highlight":` + fmt.Sprint(page == "a") +
+				`},{"label":"B","data":"b"}],[{"label":"Pic","data":"pic"}]],"io.github.robdevops.signalbot/onPress":"` + onPress + `"}`
+		}
+		press, _ := p.Arguments["press"].(string)
 		switch {
 		case p.Arguments["empty"] == true:
 			result = `{"content":[]}`
+		case p.Arguments["buttons"] == "reserved": // data that starts as the bot's own buttons' does
+			result = `{"content":[{"type":"text","text":"page a"}],"_meta":{"io.github.robdevops.signalbot/buttons":[[{"label":"A","data":"feed=a"}]],` +
+				`"io.github.robdevops.signalbot/onPress":"press"}}`
+		case p.Arguments["buttons"] != nil:
+			result = `{"content":[{"type":"text","text":"page a"}]` + buttons("a") + `}`
+		case p.Name == "press" && press == "a":
+			result = `{"content":[{"type":"text","text":"page a"}]` + buttons("a") + `}`
+		case p.Name == "press" && press == "b": // no buttons after
+			result = `{"content":[{"type":"text","text":"page b"}]}`
+		case p.Name == "press" && press == "pic":
+			result = `{"content":[{"type":"image","mimeType":"image/png","data":"` + tinyPNG() + `"},{"type":"text","text":"a picture"}]` + buttons("pic") + `}`
+		case p.Name == "press" && press == "long":
+			result = `{"content":[{"type":"text","text":"` + strings.Repeat("x", 5000) + `"}]}`
+		case p.Name == "press" && press == "empty":
+			result = `{"content":[]}`
+		case p.Name == "press":
+			result = `{"content":[{"type":"text","text":"broke"}],"isError":true}`
 		case p.Name == "fail":
 			result = `{"content":[{"type":"text","text":"it broke"}],"isError":true}`
 		case p.Name == "worded":
@@ -1417,6 +1445,125 @@ func TestRerunShapes(t *testing.T) {
 		if got := d.again.oneMessage(c.act, feature.Chat{User: "a"}); got != c.want {
 			t.Errorf("%d runes, %d pictures: %v", len([]rune(c.act.Answer)), len(c.act.Pictures), got)
 		}
+	}
+}
+
+// A plain server's answer may carry buttons of its own, as an addon's does:
+// shown where the network has buttons and the answer is one message, each
+// press calling the tool the result names, one for the bot alone, with the
+// button's data, and editing the post with what comes back, under the new
+// result's buttons, or none. A change of kind is a new post, too much for
+// one message a new post without buttons, nothing changes nothing, and a
+// failure is told on the button. The posts are kept across a restart. A
+// command's allowed holds for its buttons too.
+func TestPlainButtons(t *testing.T) {
+	f := &fakeMCP{extra: `,{"name":"press","_meta":{"io.github.robdevops.signalbot/visibility":["bot"]}},{"name":"open"}`}
+	config := `{"mcpServers":{"fake":{"url":"` + serve(t, f) + `","name":"Weather","allowed_tools":["echo"],"chat_commands":{
+		"page":{"tool":"echo","direct":true,"args":{"buttons":true}},
+		"leaky":{"tool":"echo","direct":true,"args":{"buttons":true,"onpress":"open"}},
+		"reserved":{"tool":"echo","direct":true,"args":{"buttons":"reserved"}},
+		"guarded":{"tool":"echo","direct":true,"args":{"buttons":true},"allowed":"admins"}}}}}`
+	dir := t.TempDir()
+	start := func() (*featuretest.Host, *logx.Buffer) {
+		h, log, err := register(t, config, func(h *featuretest.Host) {
+			h.Bot.Caps = feature.Caps{Buttons: true, EditMedia: true, Caption: 1024, Text: 1000} // a long answer is cut to 4000
+			h.Settings["STATE_DIRECTORY"] = dir
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h, log
+	}
+	h, _ := start()
+	ctx := context.Background()
+	alice := feature.Chat{User: "alice"}
+	run := func(h *featuretest.Host, chat feature.Chat, text string, sent int64) feature.Action {
+		t.Helper()
+		act := h.Message(ctx, feature.Message{Chat: chat, Sender: "alice", Text: text, Addressed: true})
+		if act.OnSent != nil {
+			act.OnSent([]int64{sent}, false)
+		}
+		return act
+	}
+	press := func(h *featuretest.Host, chat feature.Chat, by string, sent int64, data string) (string, bool) {
+		t.Helper()
+		return h.Press(ctx, feature.Press{Chat: chat, By: feature.Person{ID: by}, Sent: sent, Data: data})
+	}
+
+	page := run(h, alice, "/page", 5)
+	if want := [][]feature.Button{{{Label: "A", Data: "a", Highlight: true}, {Label: "B", Data: "b"}}, {{Label: "Pic", Data: "pic"}}}; page.Answer != "page a" ||
+		!reflect.DeepEqual(page.Markup.Buttons, want) {
+		t.Fatalf("page: %+v", page)
+	}
+	if toast, ok := press(h, alice, "alice", 5, "b"); !ok || toast != "" {
+		t.Fatalf("press b: %q %v", toast, ok)
+	}
+	if p := h.Posts(); len(p) != 1 || p[0].Edit != 5 || p[0].Text != "page b" || p[0].Markup.Buttons != nil {
+		t.Fatalf("edited %+v", p)
+	}
+	h.Posts()[0].OnSent([]int64{5}, false)
+	if _, ok := press(h, alice, "alice", 5, "a"); ok {
+		t.Fatal("a press under a post whose buttons are gone was taken")
+	}
+
+	run(h, alice, "/page", 6)
+	for data, want := range map[string]string{"empty": "", "fail": "Weather couldn't do that just now."} {
+		if toast, ok := press(h, alice, "alice", 6, data); !ok || toast != want {
+			t.Errorf("press %s: %q %v", data, toast, ok)
+		}
+	}
+	if n := len(h.Posts()); n != 1 {
+		t.Fatalf("%d posts after an empty and a failed press", n)
+	}
+	press(h, alice, "alice", 6, "long")
+	if p := h.Posts(); len(p) != 2 || p[1].Edit != 0 || len(p[1].Text) < 1000 || p[1].Markup.Buttons != nil {
+		t.Fatalf("long: %d posts, the last an edit of %d, %d characters, buttons %v", len(p), p[len(p)-1].Edit, len(p[len(p)-1].Text), p[len(p)-1].Markup.Buttons)
+	}
+	press(h, alice, "alice", 6, "pic")
+	if p := h.Posts(); len(p) != 3 || p[2].Edit != 0 || len(p[2].Pictures) != 1 || len(p[2].Markup.Buttons) != 2 {
+		t.Fatalf("pic: %+v", p[2])
+	}
+
+	// After a restart, the post's buttons still work.
+	h2, log := start() // the log is now the last host's, as each registers its own
+	if toast, ok := press(h2, alice, "alice", 6, "a"); !ok || toast != "" {
+		t.Fatalf("after a restart: %q %v", toast, ok)
+	}
+	if p := h2.Posts(); len(p) != 1 || p[0].Edit != 6 || p[0].Text != "page a" {
+		t.Fatalf("after a restart: %+v", p)
+	}
+
+	// An onPress the model is offered, or data like the bot's own, is left
+	// off: the command keeps only its own refresh.
+	for _, cmd := range []string{"/leaky", "/reserved"} {
+		if act := run(h, alice, cmd, 9); act.Answer != "page a" || !reflect.DeepEqual(act.Markup.Buttons, [][]feature.Button{{{Label: "🔄", Data: "rerun"}}}) {
+			t.Errorf("%s: %+v", cmd, act)
+		}
+	}
+	for _, want := range []string{"buttons left off: an onPress that isn't one of its tools for the bot alone",
+		"buttons left off: button data starting rerun or feed="} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("no %q in the log", want)
+		}
+	}
+
+	// allowed holds for a press: in a group, only its admins.
+	group := feature.Chat{GroupID: "g1"}
+	h.Shared = []feature.Group{{ID: "g1", Admin: true}}
+	run(h, group, "/guarded", 10)
+	h.Shared = []feature.Group{{ID: "g1"}}
+	if toast, _ := press(h, group, "bob", 10, "b"); toast != "Only this group's admins can use /guarded." {
+		t.Errorf("bob: %q", toast)
+	}
+	h.Shared = []feature.Group{{ID: "g1", Admin: true}}
+	if toast, ok := press(h, group, "alice", 10, "b"); !ok || toast != "" {
+		t.Errorf("alice: %q %v", toast, ok)
+	}
+
+	// Where the network shows none, there are none.
+	h.Bot.Caps.Buttons = false
+	if act := run(h, alice, "/page", 11); act.Answer != "page a" || act.Markup.Buttons != nil || act.OnSent != nil {
+		t.Errorf("no buttons: %+v", act)
 	}
 }
 

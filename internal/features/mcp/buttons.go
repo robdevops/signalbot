@@ -94,7 +94,7 @@ func buttonRows(btns [][]ext.Button) (feature.Markup, string) {
 				return feature.Markup{}, "two buttons with the same data"
 			}
 			seen[b.Data] = true
-			out = append(out, feature.Button{Label: b.Label, Data: b.Data})
+			out = append(out, feature.Button{Label: b.Label, Data: b.Data, Highlight: b.Highlight})
 		}
 		mk.Buttons = append(mk.Buttons, out)
 	}
