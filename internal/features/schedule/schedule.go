@@ -382,7 +382,7 @@ func (s *scheduler) help() string {
 	example := s.example()
 	return strings.Join([]string{
 		"Schedule a message, or a /command, to post as if you'd sent it:\n\n" + usage,
-		"Copy and edit one of these, which have the time now: the first in a time zone, the second at a fixed offset, "+
+		"Copy and edit one of these, which have the time now: the first in a time zone, the second at a fixed offset, " +
 			"the others repeating every few days or minutes:\n" +
 			strings.Join(s.examples(), "\n"),
 		"- The time is a date and time in my time zone (" + s.now().In(s.loc).Format("MST") +
