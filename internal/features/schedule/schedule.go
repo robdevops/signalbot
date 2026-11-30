@@ -315,13 +315,24 @@ func (s *scheduler) looksLikeASchedule(args string) bool {
 // example is the current time, as the help and the errors show a time.
 func (s *scheduler) example() string { return s.now().In(s.loc).Format(exampleLayout) }
 
+// zonedExample is the help's schedule to copy: the current time in New
+// York, in that zone, every day, so it shows a time zone and a repeat; the
+// current time in the bot's zone if New York's can't be loaded.
+func (s *scheduler) zonedExample() string {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return s.example()
+	}
+	return s.now().In(ny).Format(exampleLayout) + " [New York] every day"
+}
+
 func answer(text string) feature.Action { return feature.Action{Answer: text} }
 
 func (s *scheduler) help() string {
 	example := s.example()
 	return strings.Join([]string{
 		"Schedule a message, or a /command, to post as if you'd sent it:\n\n" + usage,
-		"Copy and edit this one, which has the time now:\n/schedule \"hello\" " + example,
+		"Copy and edit this one, which has the time now:\n/schedule \"hello\" " + s.zonedExample(),
 		"- The time is a date and time in my time zone (" + s.now().In(s.loc).Format("MST") +
 			"), with an offset, like " + example + "+10:00, or in a time zone, like " + example +
 			" [New York] or " + example + "[America/New_York], which follows that zone's daylight saving.",

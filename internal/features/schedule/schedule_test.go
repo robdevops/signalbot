@@ -214,8 +214,14 @@ func TestAddListDel(t *testing.T) {
 	if got := w.dm("/schedule del 1"); !strings.HasPrefix(got, "Schedule 1 has already run or been deleted.") {
 		t.Fatalf("got %q", got)
 	}
+	// The example to copy is now in New York (05:00 EST), with its zone and a
+	// repeat; without tzdata, in the bot's zone.
+	helpExample := "2030-02-03 05:00 [New York] every day"
+	if _, err := time.LoadLocation("America/New_York"); err != nil {
+		helpExample = "2030-02-03 10:00"
+	}
 	if got := w.dm("/schedule"); !strings.Contains(got, usage) || !strings.Contains(got, "my time zone (UTC)") || w.dm("/schedule help") != got ||
-		!strings.Contains(got, "\n\nCopy and edit this one, which has the time now:\n/schedule \"hello\" 2030-02-03 10:00\n\n") ||
+		!strings.Contains(got, "\n\nCopy and edit this one, which has the time now:\n/schedule \"hello\" "+helpExample+"\n\n") ||
 		!strings.Contains(got, "like 2030-02-03 10:00+10:00, or in a time zone, like 2030-02-03 10:00 [New York] or 2030-02-03 10:00[America/New_York], which follows that zone's daylight saving.\n\n- Without a group name") || !strings.HasSuffix(got, "/timer and /reminder work the same as /schedule.") {
 		t.Fatalf("help %q", got)
 	}
