@@ -183,6 +183,8 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case p.Arguments["empty"] == true:
 			result = `{"content":[]}`
+		case p.Arguments["page"] == "2": // a command's value whose result declares buttons
+			result = `{"content":[{"type":"text","text":"page 2"}]` + buttons("a") + `}`
 		case p.Arguments["buttons"] == "reserved": // data that starts as the bot's own buttons' does
 			result = `{"content":[{"type":"text","text":"page a"}],"_meta":{"io.github.robdevops.signalbot/buttons":[[{"label":"A","data":"feed=a"}]],` +
 				`"io.github.robdevops.signalbot/onPress":"press"}}`
@@ -1462,7 +1464,9 @@ func TestPlainButtons(t *testing.T) {
 		"page":{"tool":"echo","direct":true,"args":{"buttons":true}},
 		"leaky":{"tool":"echo","direct":true,"args":{"buttons":true,"onpress":"open"}},
 		"reserved":{"tool":"echo","direct":true,"args":{"buttons":"reserved"}},
-		"guarded":{"tool":"echo","direct":true,"args":{"buttons":true},"allowed":"admins"}}}}}`
+		"guarded":{"tool":"echo","direct":true,"args":{"buttons":true},"allowed":"admins"},
+		"pages":{"tool":"echo","direct":true,"arg":"page","values":["1","2"]},
+		"choose":{"tool":"echo","direct":true,"arg":"what","values":["x","y"],"allowed":"admins"}}}}}`
 	dir := t.TempDir()
 	start := func() (*featuretest.Host, *logx.Buffer) {
 		h, log, err := register(t, config, func(h *featuretest.Host) {
@@ -1558,6 +1562,30 @@ func TestPlainButtons(t *testing.T) {
 	h.Shared = []feature.Group{{ID: "g1", Admin: true}}
 	if toast, ok := press(h, group, "alice", 10, "b"); !ok || toast != "" {
 		t.Errorf("alice: %q %v", toast, ok)
+	}
+
+	// allowed holds for a value button too.
+	run(h, group, "/choose x", 12)
+	h.Shared = []feature.Group{{ID: "g1"}}
+	if toast, _ := press(h, group, "bob", 12, "rerun=y"); toast != "Only this group's admins can use /choose." {
+		t.Errorf("bob's value press: %q", toast)
+	}
+	h.Shared = []feature.Group{{ID: "g1", Admin: true}}
+
+	// A value whose result declares buttons swaps the values for them, and
+	// its post's presses then call the server's tool.
+	run(h, alice, "/pages 1", 13)
+	n := len(h.Posts())
+	if toast, ok := press(h, alice, "alice", 13, "rerun=2"); !ok || toast != "" {
+		t.Fatalf("value 2: %q %v", toast, ok)
+	}
+	p := h.Posts()[n]
+	if p.Edit != 13 || p.Text != "page 2" || len(p.Markup.Buttons) != 2 || p.Markup.Buttons[0][0].Data != "a" {
+		t.Fatalf("value 2: an edit of %d, %q, buttons %v", p.Edit, p.Text, p.Markup.Buttons)
+	}
+	p.OnSent([]int64{13}, false)
+	if toast, ok := press(h, alice, "alice", 13, "b"); !ok || toast != "" || h.Posts()[n+1].Text != "page b" {
+		t.Fatalf("then b: %q %v", toast, ok)
 	}
 
 	// Where the network shows none, there are none.

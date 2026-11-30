@@ -117,14 +117,15 @@ func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text
 	if scheduled {
 		params["_meta"] = map[string]any{ext.KeyScheduled: true}
 	}
-	return d.invoke(ctx, "/"+name+" read "+what, c, method, params, scheduled)
+	return d.invoke(ctx, "/"+name, "/"+name+" read "+what, c, method, params, scheduled)
 }
 
-// invoke makes a call for c, which what names in the log (never its text
-// or result): it takes a place, waiting for one if wait, as call says,
+// invoke makes a call for c, which who and what name in the log (never its
+// text or result: "/rain" and "/rain read summary", or "a press" and "a
+// press called press"): it takes a place, waiting for one if wait, as call says,
 // within c's timeout, and reads the result as an answer and the buttons it
 // declares, if they may be offered.
-func (d *plainDirect) invoke(ctx context.Context, what string, c chatCommand, method string, params map[string]any, wait bool) (feature.Action, string, bool) {
+func (d *plainDirect) invoke(ctx context.Context, who, what string, c chatCommand, method string, params map[string]any, wait bool) (feature.Action, string, bool) {
 	limit := cmp.Or(c.timeout, directTimeout)
 	// A scheduled call waits for a place, but briefly: it holds its chat's
 	// mailbox meanwhile, where later runs queue. Its own time starts after.
@@ -132,7 +133,7 @@ func (d *plainDirect) invoke(ctx context.Context, what string, c chatCommand, me
 	took := d.take(waiting, wait)
 	stop()
 	if !took {
-		logx.Ctx(ctx).Warnf("MCP server %s: %s refused: %d calls already in flight", d.server, strings.Fields(what)[0], maxDirect)
+		logx.Ctx(ctx).Warnf("MCP server %s: %s refused: %d calls already in flight", d.server, who, maxDirect)
 		return feature.Action{Answer: d.title + " is busy, try again in a moment."}, "", false
 	}
 	defer func() { <-d.busy }()

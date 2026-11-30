@@ -233,11 +233,18 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 	case !slices.Contains(cmd.c.Values, value):
 		return "That choice no longer works.", true
 	}
-	act, _, done := cmd.d.call(ctx, post.Command, cmd.c, value, false)
+	if why := r.refused(ctx, p, post.Command, cmd.c); why != "" {
+		return why, true
+	}
+	act, onPress, done := cmd.d.call(ctx, post.Command, cmd.c, value, false)
 	if !done {
 		return act.Answer, true // told on the button, leaving the post as it was
 	}
 	cmd.d.nothing(&act)
+	if onPress != "" { // the result declares buttons of its own: they take the place of the values
+		post.Value = value
+		return r.redrawn(p, post, cmd, act, onPress), true
+	}
 	next := post
 	next.Value, next.Picture = value, len(act.Pictures) > 0
 	switch {
@@ -297,12 +304,10 @@ func (r *reruns) pressed(ctx context.Context, p feature.Press, post rerunPost) (
 	if !known {
 		return "That button no longer works.", true
 	}
-	if cmd.c.Allowed != nil {
-		if why := refusal(ctx, r.h, feature.Message{Chat: p.Chat, Sender: p.By.ID}, post.Command, cmd.c.allowed); why != "" {
-			return why, true
-		}
+	if why := r.refused(ctx, p, post.Command, cmd.c); why != "" {
+		return why, true
 	}
-	act, onPress, done := cmd.d.invoke(ctx, "a press called "+post.OnPress, cmd.c, "tools/call",
+	act, onPress, done := cmd.d.invoke(ctx, "a press", "a press called "+post.OnPress, cmd.c, "tools/call",
 		map[string]any{"name": post.OnPress, "arguments": map[string]any{"press": p.Data}}, false)
 	switch {
 	case !done:
@@ -310,6 +315,21 @@ func (r *reruns) pressed(ctx context.Context, p feature.Press, post rerunPost) (
 	case act.Answer == "" && len(act.Pictures) == 0:
 		return "", true
 	}
+	return r.redrawn(p, post, cmd, act, onPress), true
+}
+
+// refused is why p's presser may not run name, c, by its allowed; "" if
+// they may, as anyone may a command without one.
+func (r *reruns) refused(ctx context.Context, p feature.Press, name string, c chatCommand) string {
+	if c.Allowed == nil {
+		return ""
+	}
+	return refusal(ctx, r.h, feature.Message{Chat: p.Chat, Sender: p.By.ID}, name, c.allowed)
+}
+
+// redrawn posts act, what a press under post brought, in place of post,
+// under the buttons act declared, whose presses call onPress, or none.
+func (r *reruns) redrawn(p feature.Press, post rerunPost, cmd rerunCmd, act feature.Action, onPress string) string {
 	next := post
 	next.Picture, next.OnPress = len(act.Pictures) > 0, onPress
 	markup := feature.Markup{Buttons: act.Markup.Buttons, Silent: cmd.d.silent}
@@ -337,7 +357,7 @@ func (r *reruns) pressed(ctx context.Context, p feature.Press, post rerunPost) (
 	default:
 		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Edit: p.Sent, Markup: markup, OnSent: keep(p.Sent)})
 	}
-	return "", true
+	return ""
 }
 
 // redraw makes a feed item's chart again, with value as its arg if chose,
