@@ -220,8 +220,9 @@ func TestAddListDel(t *testing.T) {
 	if _, err := time.LoadLocation("America/New_York"); err != nil {
 		examples = "/schedule \"hello\" 2030-02-03 10:00 every day\n/schedule \"hello\" 2030-02-03 10:00+00:00 every day"
 	}
+	examples += "\n/schedule \"hello\" 2030-02-03 10:00 every 3 days\n/schedule \"hello\" 2030-02-03 10:00 every 20 minutes on weekdays"
 	if got := w.dm("/schedule"); !strings.Contains(got, usage) || !strings.Contains(got, "my time zone (UTC)") || w.dm("/schedule help") != got ||
-		!strings.Contains(got, "\n\nCopy and edit one of these, which have the time now, the first in a time zone and the second at a fixed offset:\n"+examples+"\n\n") ||
+		!strings.Contains(got, "\n\nCopy and edit one of these, which have the time now: the first in a time zone, the second at a fixed offset, the others repeating every few days or minutes:\n"+examples+"\n\n") ||
 		!strings.Contains(got, "like 2030-02-03 10:00+10:00, or in a time zone, like 2030-02-03 10:00 [New York] or 2030-02-03 10:00[America/New_York], which follows that zone's daylight saving.\n\n- Without a group name") || !strings.HasSuffix(got, "/timer and /reminder work the same as /schedule.") {
 		t.Fatalf("help %q", got)
 	}
@@ -280,15 +281,21 @@ func TestZonedSchedule(t *testing.T) {
 }
 
 // The help's examples to copy are schedules that parse as they are shown:
-// the zoned one in New York, the other at New York's offset then.
+// the zoned one in New York, the other at New York's offset then, every
+// day; then every 3 days, and every 20 minutes on weekdays.
 func TestHelpExamplesParse(t *testing.T) {
 	w := newWorld(t).start()
+	var got []string
 	for _, ex := range (&scheduler{loc: time.UTC, now: func() time.Time { return w.now }}).examples() {
 		args, _ := strings.CutPrefix(ex, "/schedule ")
-		if r, problem := parse(args, time.UTC, "2030-01-15 12:00"); problem != "" || iso(r.every) != "P1D" || r.text != "hello" {
+		r, problem := parse(args, time.UTC, "2030-01-15 12:00")
+		if problem != "" || r.text != "hello" || r.every == nil || r.group != "" {
 			t.Errorf("%s: %+v %q", ex, r, problem)
+			continue
 		}
+		got = append(got, r.every.ISO()+" "+r.every.Days())
 	}
+	equal(t, "repeats", got, []string{"P1D ", "P1D ", "P3D ", "PT20M mon,tue,wed,thu,fri"})
 }
 
 // The group is matched exactly first, then without emoji, symbols or extra

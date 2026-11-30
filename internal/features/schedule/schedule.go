@@ -358,17 +358,21 @@ func (s *scheduler) example() string { return s.now().In(s.loc).Format(exampleLa
 // examples are the help's schedules to copy, each at the current time:
 // one in New York's time zone, which keeps its clock through daylight
 // saving, and the same time at New York's offset now, which stays fixed;
-// every day, so they show a repeat. Where New York can't be loaded, they
-// are in the bot's zone, and at its offset now.
+// every day, so they show a repeat; then two in the bot's zone that repeat
+// otherwise: every 3 days, and every 20 minutes on weekdays. Where New York
+// can't be loaded, the first two are in the bot's zone, and at its offset
+// now.
 func (s *scheduler) examples() []string {
 	loc, zone := s.loc, ""
 	if ny, err := time.LoadLocation("America/New_York"); err == nil {
 		loc, zone = ny, " [New York]"
 	}
-	now := s.now().In(loc)
+	now, here := s.now().In(loc), s.example()
 	return []string{
 		`/schedule "hello" ` + now.Format(exampleLayout) + zone + " every day",
 		`/schedule "hello" ` + now.Format(exampleLayout+"-07:00") + " every day",
+		`/schedule "hello" ` + here + " every 3 days",
+		`/schedule "hello" ` + here + " every 20 minutes on weekdays",
 	}
 }
 
@@ -378,7 +382,8 @@ func (s *scheduler) help() string {
 	example := s.example()
 	return strings.Join([]string{
 		"Schedule a message, or a /command, to post as if you'd sent it:\n\n" + usage,
-		"Copy and edit one of these, which have the time now, the first in a time zone and the second at a fixed offset:\n" +
+		"Copy and edit one of these, which have the time now: the first in a time zone, the second at a fixed offset, "+
+			"the others repeating every few days or minutes:\n" +
 			strings.Join(s.examples(), "\n"),
 		"- The time is a date and time in my time zone (" + s.now().In(s.loc).Format("MST") +
 			"), with an offset, like " + example + "+10:00, or in a time zone, like " + example +
