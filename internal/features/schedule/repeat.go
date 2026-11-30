@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,7 +19,21 @@ type repeat struct {
 }
 
 // minStep is the shortest repeat: a schedule may run at most each minute.
-const minStep = time.Minute
+// maxYears bounds the longest, in every unit it can be written in, so no
+// step overflows a time.Duration and every one saved reads back.
+const (
+	minStep  = time.Minute
+	maxYears = 100
+	maxDays  = maxYears * 366
+	maxExact = maxDays * 24 * time.Hour
+)
+
+// tooLong is the answer to a repeat past maxYears.
+var tooLong = fmt.Sprintf("A schedule can repeat at most every %d years.", maxYears)
+
+// ordinals are the words for a count that people say before a unit:
+// every second month, every other week.
+var ordinals = map[string]int{"other": 2, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4}
 
 // isoDuration is an ISO 8601 duration, such as P3D, P2W, P1Y6M, PT20M or
 // P1DT12H: at least one part, each a whole number.
@@ -69,11 +84,19 @@ func parseRepeat(words []string) (r repeat, used int, why string) {
 	case isoDuration.MatchString(strings.ToUpper(w)):
 		r, why = fromISO(strings.ToUpper(w))
 		used = 1
-	case unitWords[w] != repeat{}:
-		r, used = unitWords[w], 1
+	case len(words) > 1 && ordinals[w] > 0 && unitWords[strings.ToLower(words[1])] != repeat{}:
+		r, used = unitWords[strings.ToLower(words[1])].times(ordinals[w]), 2 // checked before "second" alone
+	case len(words) > 1 && ordinals[w] > 0 && isDayName(words[1]):
+		return repeat{}, 0, fmt.Sprintf("To run every %s %s, start on one and repeat every %d weeks.", w, strings.TrimSuffix(strings.ToLower(words[1]), "s"), ordinals[w])
 	case len(words) > 1 && isCount(w) && unitWords[strings.ToLower(words[1])] != repeat{}:
 		n, _ := strconv.Atoi(w)
-		r, used = unitWords[strings.ToLower(words[1])].times(n), 2
+		base := unitWords[strings.ToLower(words[1])]
+		if base.exact > 0 && n > int(maxExact/base.exact) || base.months > 0 && n > maxYears*12/base.months || base.days > 0 && n > maxDays/base.days {
+			return repeat{}, 0, tooLong // checked before times, which would overflow
+		}
+		r, used = base.times(n), 2
+	case unitWords[w] != repeat{}:
+		r, used = unitWords[w], 1
 	default:
 		if on, ok := parseDays(w); ok {
 			r = repeat{days: 1, on: on}
@@ -84,11 +107,8 @@ func parseRepeat(words []string) (r repeat, used int, why string) {
 	if why != "" {
 		return repeat{}, 0, why
 	}
-	switch {
-	case r.zero():
-		return repeat{}, 0, "A schedule can't repeat every 0."
-	case r.exact > 0 && r.exact < minStep:
-		return repeat{}, 0, "A schedule can repeat at most every minute."
+	if why := r.check(); why != "" {
+		return repeat{}, 0, why
 	}
 	if len(words) > used+1 && strings.EqualFold(words[used], "on") {
 		on, ok := parseDays(strings.ToLower(words[used+1]))
@@ -102,10 +122,30 @@ func parseRepeat(words []string) (r repeat, used int, why string) {
 	return r, used, ""
 }
 
+// check says, for the user, what is wrong with r's step: none, under a
+// minute, or past maxYears; "" if nothing is.
+func (r repeat) check() string {
+	switch {
+	case r.zero():
+		return "A schedule can't repeat every 0."
+	case r.exact < 0 || r.months < 0 || r.days < 0 || r.months > maxYears*12 || r.days > maxDays || r.exact > maxExact:
+		return tooLong
+	case r.exact > 0 && r.exact < minStep:
+		return "A schedule can repeat at most every minute."
+	}
+	return ""
+}
+
 // isCount reports whether s is a whole number of at least 1.
 func isCount(s string) bool {
 	n, err := strconv.Atoi(s)
-	return err == nil && n >= 1 && n <= 10000
+	return err == nil && n >= 1
+}
+
+// isDayName reports whether s names a weekday.
+func isDayName(s string) bool {
+	_, ok := dayNames[strings.ToLower(s)]
+	return ok
 }
 
 // times is r n times over.
@@ -119,22 +159,31 @@ func (r repeat) times(n int) repeat {
 func fromISO(s string) (repeat, string) {
 	m := isoDuration.FindStringSubmatch(s)
 	n := func(i int) int {
-		v, _ := strconv.Atoi(m[i])
+		v, err := strconv.Atoi(m[i])
+		if err != nil && m[i] != "" {
+			return math.MaxInt // too many digits: too long
+		}
 		return v
 	}
 	if strings.HasSuffix(s, "T") || s == "P" {
 		return repeat{}, "I couldn't read the repeat " + s + "."
 	}
 	y, mo, wk, d, h, mi, sec := n(1), n(2), n(3), n(4), n(5), n(6), n(7)
-	if max(y, mo, wk, d, h, mi, sec) > 100000 {
-		return repeat{}, "The repeat " + s + " is too long."
+	// Each part on its own past the longest step makes the whole too long;
+	// checked first, so the sums below can't overflow.
+	limit := maxDays * 24 * 3600 // seconds
+	if y > maxYears || mo > maxYears*12 || wk > maxDays || d > maxDays || h > limit/3600 || mi > limit/60 || sec > limit {
+		return repeat{}, tooLong
 	}
-	exact := time.Duration(h)*time.Hour + time.Duration(mi)*time.Minute + time.Duration(sec)*time.Second
-	if exact > 0 {
+	if h+mi+sec > 0 {
 		if y > 0 || mo > 0 {
 			return repeat{}, "A repeat can't mix months or years with hours or minutes; use days, like P1DT12H, or one or the other."
 		}
-		return repeat{exact: exact + time.Duration(wk*7+d)*24*time.Hour}, ""
+		secs := int64((wk*7+d)*24*3600) + int64(h)*3600 + int64(mi)*60 + int64(sec)
+		if secs > int64(limit) {
+			return repeat{}, tooLong
+		}
+		return repeat{exact: time.Duration(secs) * time.Second}, ""
 	}
 	return repeat{months: y*12 + mo, days: wk*7 + d}, ""
 }
@@ -185,7 +234,7 @@ func loadRepeat(every, on string) (repeat, bool) {
 		return repeat{}, false
 	}
 	r, why := fromISO(every)
-	if why != "" || r.zero() || r.exact > 0 && r.exact < minStep {
+	if why != "" || r.check() != "" {
 		return repeat{}, false
 	}
 	if on != "" {

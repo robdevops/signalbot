@@ -549,6 +549,32 @@ func TestStagger(t *testing.T) {
 		got = append(got, tm.Due.UTC().Format("15:04:05"))
 	}
 	equal(t, "timers", got, []string{"09:00:00", "09:00:05", "09:00:00"})
+
+	// A slot freed is taken by the next: never two in a chat at once.
+	w.dm(`/schedule "/earnings" 2030-01-16T09:00 every day work`)
+	w.dm("/schedule del 2")
+	w.dm(`/schedule "/rating" 2030-01-16T09:00 every day work`)
+	got = nil
+	for _, tm := range w.h.Timers() {
+		got = append(got, tm.Due.UTC().Format("15:04:05"))
+	}
+	equal(t, "timers", got, []string{"09:00:00", "09:00:00", "09:00:10", "09:00:05"})
+}
+
+// A paused one-off is dropped when its time comes, even late, posting
+// nothing and telling no one.
+func TestPausedOneOff(t *testing.T) {
+	w := newWorld(t).start()
+	w.dm(`/schedule "hi" 2030-01-15T13:00`)
+	w.dm("/schedule off 1")
+	w.now = date("2030-01-15T15:00") // two hours late
+	w.fire()
+	if d, p := w.h.Delivered(), w.h.Posts(); len(d) != 0 || len(p) != 0 {
+		t.Fatalf("delivered %+v, posted %+v", d, p)
+	}
+	if s := w.saved(); len(s) != 0 {
+		t.Fatalf("saved %+v", s)
+	}
 }
 
 func TestRepeatRuns(t *testing.T) {

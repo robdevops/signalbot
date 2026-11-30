@@ -46,6 +46,13 @@ func TestParseRepeat(t *testing.T) {
 		{"PT1H on tue-sat Work", "PT1H", "tue,wed,thu,fri,sat", "every hour on Tue–Sat", 3},
 		{"day on mon,wed", "P1D", "mon,wed", "every Mon and Wed", 3},
 		{"day online", "P1D", "", "every day", 1}, // "online" is the group's name
+		{"second month", "P2M", "", "every 2 months", 2},
+		{"other week Work", "P2W", "", "every 2 weeks", 2},
+		{"third day", "P3D", "", "every 3 days", 2},
+		{"100 years", "P100Y", "", "every 100 years", 2},
+		{"P36600D", "P36600D", "", "every 36600 days", 1},
+		{"P1DT1M", "PT24H1M", "", "every 1441 minutes", 1},
+		{"P5000DT1M", "PT120000H1M", "", "every 7200001 minutes", 1}, // saved, it reads back
 	} {
 		r, used, why := parseRepeat(strings.Fields(c.in))
 		if why != "" || used != c.used || r.ISO() != c.iso || r.Days() != c.days || r.String() != c.words {
@@ -58,13 +65,23 @@ func TestParseRepeat(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{
-		"P0D":             "can't repeat every 0",
-		"PT30S":           "at most every minute",
-		"P1MT1H":          "can't mix months or years with hours",
-		"P1W on weekdays": "Only a repeat of a day, or shorter",
-		"3 days on mon":   "Only a repeat of a day, or shorter",
-		"PT48H on mon":    "Only a repeat of a day, or shorter",
+		"P15300WT1H":             "at most every 100 years", // overflowed to a negative step, and next never returned
+		"P100000WT1M":            "at most every 100 years",
+		"P99999999999999999999D": "at most every 100 years",
+		"10001 years":            "at most every 100 years",
+		"9999999999 hours":       "at most every 100 years",
+		"second month":           "", // read below
+		"second monday":          "To run every second monday, start on one and repeat every 2 weeks.",
+		"P0D":                    "can't repeat every 0",
+		"PT30S":                  "at most every minute",
+		"P1MT1H":                 "can't mix months or years with hours",
+		"P1W on weekdays":        "Only a repeat of a day, or shorter",
+		"3 days on mon":          "Only a repeat of a day, or shorter",
+		"PT48H on mon":           "Only a repeat of a day, or shorter",
 	} {
+		if want == "" {
+			continue
+		}
 		if _, _, why := parseRepeat(strings.Fields(in)); !strings.Contains(why, want) {
 			t.Errorf("%q: %q", in, why)
 		}

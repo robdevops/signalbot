@@ -20,6 +20,10 @@ import (
 // maxArg caps the text a direct command passes as its argument, in runes.
 const maxArg = 200
 
+// maxQueueWait is the longest a scheduled direct call waits for a place
+// before it is turned away as busy, its owner told by DM.
+const maxQueueWait = 10 * time.Second
+
 // plainDirect runs a plain server's direct commands: the bot calls a tool,
 // or reads a resource, itself, and sends what comes back without the
 // model. Unlike an addon's, the call carries no chat context: a plain
@@ -99,7 +103,9 @@ func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text
 		return feature.Action{Answer: strings.ReplaceAll(usage, "{name}", name)}, false
 	}
 	limit := cmp.Or(c.timeout, directTimeout)
-	wait, stop := context.WithTimeout(ctx, limit) // a scheduled call waits for a place up to its own time, then has it all
+	// A scheduled call waits for a place, but briefly: it holds its chat's
+	// mailbox meanwhile, where later runs queue. Its own time starts after.
+	wait, stop := context.WithTimeout(ctx, min(limit, maxQueueWait))
 	took := d.take(wait, scheduled)
 	stop()
 	if !took {

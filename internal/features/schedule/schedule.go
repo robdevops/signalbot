@@ -200,17 +200,20 @@ func (e *entry) first(now time.Time) time.Time {
 // save writes every schedule, whole. s.mu is held.
 func (s *scheduler) save() error { return s.db.Save(savedFile{Schedules: s.all, Last: s.last}) }
 
-// arm sets e's timer for t, a few seconds later for each other schedule
-// set for the same minute in the same chat, so a chat's 9:00 reports go
-// out one after another, not at once. s.mu is held.
+// arm sets e's timer for t, or, if another schedule in the same chat is
+// set for then, the first of t, t+5s, t+10s, … that none is, so a chat's
+// 9:00 reports go out one after another, not at once. s.mu is held.
 func (s *scheduler) arm(e *entry, t time.Time) error {
-	n := 0
+	taken := map[int64]bool{} // by instant, whatever zone each is in
 	for _, x := range s.all {
-		if x != e && x.cancel != nil && x.chat() == e.chat() && x.due.Truncate(time.Minute).Equal(t.Truncate(time.Minute)) {
-			n++
+		if x != e && x.cancel != nil && x.chat() == e.chat() {
+			taken[x.due.UnixNano()] = true
 		}
 	}
-	e.due = t.Add(time.Duration(n) * stagger)
+	e.due = t
+	for taken[e.due.UnixNano()] {
+		e.due = e.due.Add(stagger)
+	}
 	cancel, err := s.h.At(timerName, e.due, func(ctx context.Context, due time.Time) { s.run(ctx, e, due) })
 	e.cancel = cancel
 	return err
@@ -222,10 +225,6 @@ func (s *scheduler) run(ctx context.Context, e *entry, dueAt time.Time) {
 	// A timer is no chat's, so its lines name the network of e's chat.
 	ctx = logx.With(ctx, logx.For(s.h.Net(e.chat()).Name))
 	if !s.settle(ctx, e, dueAt) {
-		return
-	}
-	if e.Off {
-		logx.Ctx(ctx).Debugf("a paused schedule skipped a run")
 		return
 	}
 	if e.Group != "" && !s.mayPost(ctx, e.User, e.Group) {
@@ -257,7 +256,9 @@ func role(g feature.Group) func() (bool, bool) { return func() (bool, bool) { re
 // settle settles e's run that was due at dueAt, and reports whether to
 // deliver it: a one-off is deleted, and dropped if it is an hour late, its
 // owner told by DM; a repeat is set again, worked out from the clock, and
-// skips a run it missed.
+// skips a run it missed. A paused schedule delivers nothing: a repeat is
+// still set again, and a one-off is deleted, its owner not told, as they
+// paused it.
 func (s *scheduler) settle(ctx context.Context, e *entry, dueAt time.Time) (deliver bool) {
 	log := logx.Ctx(ctx)
 	s.mu.Lock()
@@ -276,7 +277,11 @@ func (s *scheduler) settle(ctx context.Context, e *entry, dueAt time.Time) (deli
 		if err := s.arm(e, next(e.start, *e.every, after)); err != nil {
 			log.Errorf("a repeating schedule can't be set again: %v", err)
 		}
-		if late >= onTime {
+		switch {
+		case e.Off:
+			log.Debugf("a paused schedule skipped a run")
+			return false
+		case late >= onTime:
 			log.Infof("a repeating schedule skipped a run missed by %s", late.Round(time.Second))
 			return false
 		}
@@ -285,6 +290,10 @@ func (s *scheduler) settle(ctx context.Context, e *entry, dueAt time.Time) (deli
 	s.all = slices.DeleteFunc(s.all, func(x *entry) bool { return x == e })
 	if err := s.save(); err != nil {
 		log.Errorf("schedules not saved: %v", err)
+	}
+	if e.Off {
+		log.Debugf("a paused one-off schedule was dropped at its time")
+		return false
 	}
 	if late >= grace {
 		log.Warnf("a one-off schedule was dropped: it was due %s ago", late.Round(time.Minute))
@@ -583,7 +592,8 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 }
 
 // pause pauses (off) or resumes the user's schedule with the number their
-// list shows: a paused one keeps its times, and its runs post nothing.
+// list shows: a paused one keeps its times, and its runs post nothing; a
+// paused one-off is dropped when its time comes.
 func (s *scheduler) pause(ctx context.Context, user, arg string, off bool) string {
 	verb := map[bool]string{true: "off", false: "on"}[off]
 	n, err := strconv.Atoi(arg)
