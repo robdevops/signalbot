@@ -214,14 +214,14 @@ func TestAddListDel(t *testing.T) {
 	if got := w.dm("/schedule del 1"); !strings.HasPrefix(got, "Schedule 1 has already run or been deleted.") {
 		t.Fatalf("got %q", got)
 	}
-	// The example to copy is now in New York (05:00 EST), with its zone and a
-	// repeat; without tzdata, in the bot's zone.
-	helpExample := "2030-02-03 05:00 [New York] every day"
+	// The examples to copy are in New York (05:00 EST), in its zone and at
+	// its offset, with a repeat; without tzdata, in the bot's zone.
+	examples := "/schedule \"hello\" 2030-02-03 05:00 [New York] every day\n/schedule \"hello\" 2030-02-03 05:00-05:00 every day"
 	if _, err := time.LoadLocation("America/New_York"); err != nil {
-		helpExample = "2030-02-03 10:00"
+		examples = "/schedule \"hello\" 2030-02-03 10:00 every day\n/schedule \"hello\" 2030-02-03 10:00+00:00 every day"
 	}
 	if got := w.dm("/schedule"); !strings.Contains(got, usage) || !strings.Contains(got, "my time zone (UTC)") || w.dm("/schedule help") != got ||
-		!strings.Contains(got, "\n\nCopy and edit this one, which has the time now:\n/schedule \"hello\" "+helpExample+"\n\n") ||
+		!strings.Contains(got, "\n\nCopy and edit one of these, which have the time now, the first in a time zone and the second at a fixed offset:\n"+examples+"\n\n") ||
 		!strings.Contains(got, "like 2030-02-03 10:00+10:00, or in a time zone, like 2030-02-03 10:00 [New York] or 2030-02-03 10:00[America/New_York], which follows that zone's daylight saving.\n\n- Without a group name") || !strings.HasSuffix(got, "/timer and /reminder work the same as /schedule.") {
 		t.Fatalf("help %q", got)
 	}
@@ -277,6 +277,18 @@ func TestZonedSchedule(t *testing.T) {
 	w2.now = date("2030-03-10T00:00")
 	w2.start()
 	equal(t, "timers after a restart", w2.dues(), []string{"2030-03-10T20:30"})
+}
+
+// The help's examples to copy are schedules that parse as they are shown:
+// the zoned one in New York, the other at New York's offset then.
+func TestHelpExamplesParse(t *testing.T) {
+	w := newWorld(t).start()
+	for _, ex := range (&scheduler{loc: time.UTC, now: func() time.Time { return w.now }}).examples() {
+		args, _ := strings.CutPrefix(ex, "/schedule ")
+		if r, problem := parse(args, time.UTC, "2030-01-15 12:00"); problem != "" || r.every != "day" || r.text != "hello" {
+			t.Errorf("%s: %+v %q", ex, r, problem)
+		}
+	}
 }
 
 // The group is matched exactly first, then without emoji, symbols or extra

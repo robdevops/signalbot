@@ -315,15 +315,21 @@ func (s *scheduler) looksLikeASchedule(args string) bool {
 // example is the current time, as the help and the errors show a time.
 func (s *scheduler) example() string { return s.now().In(s.loc).Format(exampleLayout) }
 
-// zonedExample is the help's schedule to copy: the current time in New
-// York, in that zone, every day, so it shows a time zone and a repeat; the
-// current time in the bot's zone if New York's can't be loaded.
-func (s *scheduler) zonedExample() string {
-	ny, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		return s.example()
+// examples are the help's schedules to copy, each at the current time:
+// one in New York's time zone, which keeps its clock through daylight
+// saving, and the same time at New York's offset now, which stays fixed;
+// every day, so they show a repeat. Where New York can't be loaded, they
+// are in the bot's zone, and at its offset now.
+func (s *scheduler) examples() []string {
+	loc, zone := s.loc, ""
+	if ny, err := time.LoadLocation("America/New_York"); err == nil {
+		loc, zone = ny, " [New York]"
 	}
-	return s.now().In(ny).Format(exampleLayout) + " [New York] every day"
+	now := s.now().In(loc)
+	return []string{
+		`/schedule "hello" ` + now.Format(exampleLayout) + zone + " every day",
+		`/schedule "hello" ` + now.Format(exampleLayout+"-07:00") + " every day",
+	}
 }
 
 func answer(text string) feature.Action { return feature.Action{Answer: text} }
@@ -332,7 +338,8 @@ func (s *scheduler) help() string {
 	example := s.example()
 	return strings.Join([]string{
 		"Schedule a message, or a /command, to post as if you'd sent it:\n\n" + usage,
-		"Copy and edit this one, which has the time now:\n/schedule \"hello\" " + s.zonedExample(),
+		"Copy and edit one of these, which have the time now, the first in a time zone and the second at a fixed offset:\n" +
+			strings.Join(s.examples(), "\n"),
 		"- The time is a date and time in my time zone (" + s.now().In(s.loc).Format("MST") +
 			"), with an offset, like " + example + "+10:00, or in a time zone, like " + example +
 			" [New York] or " + example + "[America/New_York], which follows that zone's daylight saving.",
