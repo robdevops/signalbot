@@ -453,7 +453,9 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 
 // React puts emoji on msg, as a reaction from the bot, by Slack's name for
 // it, and says whether it went on, or was refused: an emoji the table
-// doesn't know sends nothing. Any other failure is logged.
+// doesn't know sends nothing, and one Slack doesn't know (invalid_name,
+// with and without a skin tone) is refused too. Any other failure is
+// logged.
 func (c *Client) React(ch feature.Chat, msg feature.Message, emoji string) (on, refused bool) {
 	name := nameOfEmoji(emoji)
 	if name == "" {
@@ -468,6 +470,9 @@ func (c *Client) React(ch feature.Chat, msg feature.Message, emoji string) (on, 
 			// an emoji that takes no skin tone: put it on without one
 			err = c.call(ctx, "reactions.add", map[string]string{"channel": channel, "timestamp": tsString(msg.Timestamp), "name": base}, nil)
 		}
+	}
+	if code(err) == "invalid_name" {
+		return false, true
 	}
 	if err != nil && code(err) != "already_reacted" {
 		log.Errorf("reaction failed: %v", err)

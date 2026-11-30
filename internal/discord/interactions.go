@@ -32,7 +32,11 @@ const tokenLife = 14 * time.Minute
 // handed on at once, counts only from someone listed or with a fresh
 // verdict, as no lookup can wait on the reader; a slash command whose
 // sender must be looked up is decided in its slot. A slash command
-// refused loses its "thinking…", with nothing said.
+// refused loses its "thinking…", with nothing said. One run outside the
+// bot's own DM with the user and the servers it is in, as User Install
+// lets one be (in a DM between other people, or a server without the
+// bot), is acknowledged and dropped the same way, so its answer never goes
+// to others and the user's DM with the bot stays theirs.
 func (c *Client) interaction(d json.RawMessage) bot.Received {
 	var e struct {
 		ID        string  `json:"id"`
@@ -41,6 +45,7 @@ func (c *Client) interaction(d json.RawMessage) bot.Received {
 		Token     string  `json:"token"`
 		ChannelID string  `json:"channel_id"`
 		GuildID   string  `json:"guild_id"`
+		Context   *int    `json:"context"` // 0 a server, 1 the bot's DM, 2 another DM or group DM
 		Member    *member `json:"member"`
 		User      *user   `json:"user"`
 		Message   *struct {
@@ -67,14 +72,20 @@ func (c *Client) interaction(d json.RawMessage) bot.Received {
 		go c.respond(ix, e.ID, 6)
 		return nil
 	}
+	elsewhere := e.Context != nil && *e.Context == 2 || e.GuildID != "" && !c.inGuild(e.GuildID)
 	dmOK, known := true, true
-	if e.GuildID == "" {
+	if elsewhere {
+		log.Debugf("an interaction outside the bot's DMs and servers ignored")
+		dmOK = false
+	} else if e.GuildID == "" {
 		dmOK, known = c.dmDecided(who.ID)
 	}
 	switch {
 	case dmOK || !known:
 	case e.Type == 2 && e.Data.Name != "": // a slash command refused: its "thinking…" taken away, nothing said
-		c.refuseDM(who.ID)
+		if !elsewhere {
+			c.refuseDM(who.ID)
+		}
 		go func() {
 			c.respond(ix, e.ID, 5)
 			c.unthink(ix)
@@ -283,4 +294,12 @@ func (c *Client) hook(msgID int64) *interaction {
 		return ix
 	}
 	return nil
+}
+
+// inGuild says whether the bot is in guild, as READY and GUILD_CREATE
+// said; before READY, it is taken to be.
+func (c *Client) inGuild(guild string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.joined == nil || c.joined[guild]
 }
