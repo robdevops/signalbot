@@ -358,8 +358,9 @@ func (s *scheduler) example() string { return s.now().In(s.loc).Format(exampleLa
 // examples are the help's schedules to copy, each at the current time:
 // one in New York's time zone, which keeps its clock through daylight
 // saving, and the same time at New York's offset now, which stays fixed;
-// every day, so they show a repeat; then two in the bot's zone that repeat
-// otherwise: every 3 days, and every 20 minutes on weekdays. Where New York
+// every day, so they show a repeat; then three in the bot's zone that
+// repeat otherwise: every 3 days, every 20 minutes on a range of days
+// (tue-sat), and on a list of days (mon,wed,fri). Where New York
 // can't be loaded, the first two are in the bot's zone, and at its offset
 // now.
 func (s *scheduler) examples() []string {
@@ -372,7 +373,8 @@ func (s *scheduler) examples() []string {
 		`/schedule "hello" ` + now.Format(exampleLayout) + zone + " every day",
 		`/schedule "hello" ` + now.Format(exampleLayout+"-07:00") + " every day",
 		`/schedule "hello" ` + here + " every 3 days",
-		`/schedule "hello" ` + here + " every 20 minutes on weekdays",
+		`/schedule "hello" ` + here + " every 20 minutes on tue-sat",
+		`/schedule "hello" ` + here + " every mon,wed,fri",
 	}
 }
 
@@ -383,7 +385,7 @@ func (s *scheduler) help() string {
 	return strings.Join([]string{
 		"Schedule a message, or a /command, to post as if you'd sent it:\n\n" + usage,
 		"Copy and edit one of these, which have the time now: the first in a time zone, the second at a fixed offset, " +
-			"the others repeating every few days or minutes:\n" +
+			"the others repeating every few days, every few minutes on a range of days, and on a list of days:\n" +
 			strings.Join(s.examples(), "\n"),
 		"- The time is a date and time in my time zone (" + s.now().In(s.loc).Format("MST") +
 			"), with an offset, like " + example + "+10:00, or in a time zone, like " + example +
