@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -273,5 +274,21 @@ func TestNicknameEverywhere(t *testing.T) {
 	c.loadNames(context.Background(), &envelope{SourceUUID: aliceID, SourceName: "Alice Smith"})
 	if got := c.Redact("Ally, Alice and Bob"); got != "redacted, redacted and Bob" {
 		t.Fatalf("redacted %q", got)
+	}
+}
+
+// IDs adds a sender's phone number, once the bot knows it, to their ACI,
+// so a setting that lists them by number matches.
+func TestIDs(t *testing.T) {
+	c := newClient("x", only(), nil)
+	if got := c.IDs(aliceID); !slices.Equal(got, []string{aliceID}) {
+		t.Fatalf("unknown number: %q", got)
+	}
+	c.names.learn(rankedName{"Alice", rankSeen}, aliceID, "+61400000000")
+	if got := c.IDs(aliceID); !slices.Equal(got, []string{aliceID, "+61400000000"}) {
+		t.Fatalf("known number: %q", got)
+	}
+	if got := c.IDs("+61400000000"); !slices.Equal(got, []string{"+61400000000"}) {
+		t.Fatalf("a number: %q", got)
 	}
 }

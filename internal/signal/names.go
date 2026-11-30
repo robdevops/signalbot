@@ -215,6 +215,15 @@ func (c *Client) number(aci string) string {
 	return c.names.numbers[aci]
 }
 
+// IDs are user and, for an ACI, their phone number where the bot knows it,
+// so a setting that lists a Signal user by number matches them.
+func (c *Client) IDs(user string) []string {
+	if n := c.number(user); n != "" && n != user {
+		return []string{user, n}
+	}
+	return []string{user}
+}
+
 // Name is the network's name.
 func (c *Client) Name() string { return "signal" }
 

@@ -3,8 +3,10 @@ package bot
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/robdevops/signalbot/internal/feature"
+	"github.com/robdevops/signalbot/internal/kit/logx"
 )
 
 // Owner is a Network that can say whether a chat is its own, by the shape
@@ -13,6 +15,19 @@ import (
 // messages' when it is one of several, and every chat when it is alone.
 type Owner interface {
 	Owns(chat feature.Chat) bool
+}
+
+// Grouper is a Network that can look up one group a user shares with the
+// bot directly, for Host.Group, where Groups may list only some (on
+// Telegram, those seen since the bot started).
+type Grouper interface {
+	Group(ctx context.Context, user, id string) (g feature.Group, in bool, err error)
+}
+
+// Aliaser is a Network that knows the other IDs a user goes by, for
+// Host.IDs: user first, then the others, such as a Signal user's number.
+type Aliaser interface {
+	IDs(user string) []string
 }
 
 // Answerer is a Network that wants to know which message the bot is
@@ -112,21 +127,41 @@ func (j *joined) React(chat feature.Chat, msg feature.Message, emoji string) (on
 
 func (j *joined) Typing(chat feature.Chat) (stop func()) { return j.on(chat).Typing(chat) }
 
+// upWait is how long Delivered and Reachable wait for a chat's network to
+// be up, holding its chat's slot.
+var upWait = 2 * time.Minute
+
 // Delivered and Reachable wait, in the chat's slot, for the chat's network
-// to know the bot's ID, however long it takes, as on one network the
-// timers do: they start once the first network is up, and a post due then
-// on another must wait for its own, not be dropped.
+// to know the bot's ID, as on one network the timers do: they start once
+// the first network is up, and a post due then on another waits for its
+// own, not dropped at once. They wait at most upWait, then drop it, so a
+// network that stays down, such as one refusing the bot's token, doesn't
+// hold slots the others need.
 func (j *joined) Delivered(ctx context.Context, msg feature.Message) (Ready, bool) {
 	n := j.on(msg.Chat)
-	if n.WaitID(ctx) == "" {
-		return Ready{}, false // stopping
+	if !up(ctx, n) {
+		return Ready{}, false
 	}
 	return n.Delivered(ctx, msg)
 }
 
 func (j *joined) Reachable(ctx context.Context, chat feature.Chat) bool {
 	n := j.on(chat)
-	return n.WaitID(ctx) != "" && n.Reachable(ctx, chat)
+	return up(ctx, n) && n.Reachable(ctx, chat)
+}
+
+// up waits up to upWait for n to know the bot's ID, and reports whether it
+// does, logging it if not, unless ctx ended: the bot is stopping.
+func up(ctx context.Context, n Network) bool {
+	wait, cancel := context.WithTimeout(ctx, upWait)
+	defer cancel()
+	if n.WaitID(wait) != "" {
+		return true
+	}
+	if ctx.Err() == nil {
+		logx.Ctx(ctx).Warnf("a post dropped: its network isn't reachable, not connected after %s", upWait)
+	}
+	return false
 }
 
 func (j *joined) Name() string    { return j.all[0].Name() }

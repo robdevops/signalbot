@@ -428,7 +428,7 @@ func (n *notifier) refusal(ctx context.Context, chat feature.Chat, user string) 
 		}
 		name = gs[i].Name
 		return gs[i].Admin, gs[i].Mod
-	}, user) {
+	}, n.h.IDs(user)...) {
 		return ""
 	}
 	who := n.admins.Who()
