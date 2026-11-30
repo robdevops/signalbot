@@ -29,6 +29,7 @@ func TestParseRepeat(t *testing.T) {
 		{"PT20M", "PT20M", "", "every 20 minutes", 1},
 		{"PT90M", "PT1H30M", "", "every 90 minutes", 1},
 		{"P1DT12H", "PT36H", "", "every 36 hours", 1},
+		{"PT24H", "PT24H", "", "every 24 hours", 1}, // exact, not a calendar day
 		{"3 days", "P3D", "", "every 3 days", 2},
 		{"2 Months Family", "P2M", "", "every 2 months", 2},
 		{"20 mins", "PT20M", "", "every 20 minutes", 2},
@@ -62,6 +63,7 @@ func TestParseRepeat(t *testing.T) {
 		"P1MT1H":          "can't mix months or years with hours",
 		"P1W on weekdays": "Only a repeat of a day, or shorter",
 		"3 days on mon":   "Only a repeat of a day, or shorter",
+		"PT48H on mon":    "Only a repeat of a day, or shorter",
 	} {
 		if _, _, why := parseRepeat(strings.Fields(in)); !strings.Contains(why, want) {
 			t.Errorf("%q: %q", in, why)

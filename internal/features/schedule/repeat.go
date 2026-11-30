@@ -215,14 +215,11 @@ func (r repeat) daily() bool {
 // PT20M; a whole number of weeks in weeks.
 func (r repeat) ISO() string {
 	if r.exact > 0 {
+		// Always in hours and less, never days, which read back as calendar
+		// days: PT24H stays 24 exact hours.
 		d := r.exact
 		var b strings.Builder
-		b.WriteString("P")
-		if days := int(d / (24 * time.Hour)); days > 0 && d%(24*time.Hour) == 0 {
-			fmt.Fprintf(&b, "%dD", days)
-			return b.String()
-		}
-		b.WriteString("T")
+		b.WriteString("PT")
 		h, m, s := int(d/time.Hour), int(d%time.Hour/time.Minute), int(d%time.Minute/time.Second)
 		for _, p := range []struct {
 			n    int
@@ -273,7 +270,7 @@ func (r repeat) String() string {
 	var step string
 	switch {
 	case r.exact > 0:
-		step = count(r.exact, []unit{{24 * time.Hour, "day"}, {time.Hour, "hour"}, {time.Minute, "minute"}, {time.Second, "second"}})
+		step = count(r.exact, []unit{{time.Hour, "hour"}, {time.Minute, "minute"}, {time.Second, "second"}}) // hours, never days, which keep the wall clock
 	case r.months == 0 && r.days%7 == 0:
 		step = plural(r.days/7, "week")
 	case r.months == 0:
