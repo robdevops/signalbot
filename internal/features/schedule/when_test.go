@@ -14,6 +14,23 @@ func date(s string) time.Time {
 	return t
 }
 
+// rep is a repeat as saved: an ISO 8601 duration, or a name saved before them.
+func rep(every string) repeat {
+	r, ok := loadRepeat(every, "")
+	if !ok {
+		panic(every)
+	}
+	return r
+}
+
+// iso is r's ISO 8601 duration, "" for a one-off.
+func iso(r *repeat) string {
+	if r == nil {
+		return ""
+	}
+	return r.ISO()
+}
+
 // utc is a start written as s, in UTC.
 func utc(s string) stamp { return stamp{date(s), time.UTC} }
 
@@ -121,7 +138,7 @@ func TestOccurrence(t *testing.T) {
 		t.Helper()
 		var got []string
 		for k := range want {
-			got = append(got, occurrence(utc(start), every, k).Format("2006-01-02T15:04"))
+			got = append(got, occurrence(utc(start), rep(every), k).Format("2006-01-02T15:04"))
 		}
 		if strings.Join(got, " ") != strings.Join(want, " ") {
 			t.Errorf("%s every %s: got %v", start, every, got)
@@ -142,7 +159,7 @@ func TestOccurrenceAcrossDST(t *testing.T) {
 		t.Skip("no tzdata:", err)
 	}
 	start, _, _ := parseTime("2030-03-30T09:00", loc) // the clocks go forward on the 31st
-	if got := occurrence(start, "day", 1); got.Hour() != 9 || got.Sub(start.at()) != 23*time.Hour {
+	if got := occurrence(start, rep("day"), 1); got.Hour() != 9 || got.Sub(start.at()) != 23*time.Hour {
 		t.Errorf("got %v", got)
 	}
 }
@@ -173,17 +190,17 @@ func TestStartInTheDSTGap(t *testing.T) {
 		start, _, _ := parseTime(c.dayBefore, loc)
 		var got []string
 		for k := range 4 {
-			got = append(got, show(occurrence(start, "day", k)))
+			got = append(got, show(occurrence(start, rep("day"), k)))
 		}
 		d0, d2, d3 := c.dayBefore[:10], date(c.dayBefore).AddDate(0, 0, 2), date(c.dayBefore).AddDate(0, 0, 3)
 		want := []string{d0 + " " + clock, c.moved, d2.Format("2006-01-02") + " " + clock, d3.Format("2006-01-02") + " " + clock}
 		if strings.Join(got, ", ") != strings.Join(want, ", ") {
 			t.Errorf("%s: daily from %s: got %v, want %v", c.zone, c.dayBefore, got, want)
 		}
-		if n := show(next(start, "day", start.at().Add(time.Hour))); n != c.moved {
+		if n := show(next(start, rep("day"), start.at().Add(time.Hour))); n != c.moved {
 			t.Errorf("%s: next is %s", c.zone, n)
 		}
-		if n := show(next(s, "week", s.at())); n != date(c.gap).AddDate(0, 0, 7).Format("2006-01-02")+" "+clock {
+		if n := show(next(s, rep("week"), s.at())); n != date(c.gap).AddDate(0, 0, 7).Format("2006-01-02")+" "+clock {
 			t.Errorf("%s: a week after a start in the gap is %s", c.zone, n)
 		}
 	}
@@ -202,7 +219,7 @@ func TestNext(t *testing.T) {
 		{"2030-01-01T09:00", "day", "2031-01-01T09:00", "2031-01-02T09:00"},
 		{"2030-11-30T10:00", "quarter", "2031-03-01T00:00", "2031-05-30T10:00"},
 	} {
-		if got := next(utc(c.start), c.every, date(c.after)); !got.Equal(date(c.want)) {
+		if got := next(utc(c.start), rep(c.every), date(c.after)); !got.Equal(date(c.want)) {
 			t.Errorf("%s every %s after %s: got %v, want %s", c.start, c.every, c.after, got, c.want)
 		}
 	}

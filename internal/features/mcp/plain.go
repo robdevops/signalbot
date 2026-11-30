@@ -62,6 +62,26 @@ func (d *plainDirect) run(ctx context.Context, m feature.Message, name string, c
 	return act
 }
 
+// take takes a place for a call, at once for one typed, which a person is
+// waiting on, or, for a scheduled one, as soon as one is free before ctx
+// ends, so the reports due at the same time take turns.
+func (d *plainDirect) take(ctx context.Context, wait bool) bool {
+	select {
+	case d.busy <- struct{}{}:
+		return true
+	default:
+	}
+	if !wait {
+		return false
+	}
+	select {
+	case d.busy <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // nothing says, in an empty answer, that the server had nothing to show.
 func (d *plainDirect) nothing(act *feature.Action) {
 	if act.Answer == "" && len(act.Pictures) == 0 {
@@ -78,14 +98,16 @@ func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text
 	if usage != "" {
 		return feature.Action{Answer: strings.ReplaceAll(usage, "{name}", name)}, false
 	}
-	select {
-	case d.busy <- struct{}{}:
-		defer func() { <-d.busy }()
-	default:
+	limit := cmp.Or(c.timeout, directTimeout)
+	wait, stop := context.WithTimeout(ctx, limit) // a scheduled call waits for a place up to its own time, then has it all
+	took := d.take(wait, scheduled)
+	stop()
+	if !took {
 		logx.Ctx(ctx).Warnf("MCP server %s: /%s refused: %d calls already in flight", d.server, name, maxDirect)
 		return feature.Action{Answer: d.title + " is busy, try again in a moment."}, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(c.timeout, directTimeout))
+	defer func() { <-d.busy }()
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	start := time.Now()
 	method, params, what := "tools/call", map[string]any{"name": c.Tool, "arguments": args}, c.Tool
