@@ -122,6 +122,7 @@ type Bot struct {
 	// The hooks and tool groups, in feature order. Features register them
 	// before Run.
 	messages   []func(context.Context, feature.Message) feature.Action
+	fallback   func(context.Context, feature.Message, string, string) feature.Action // the catch-all for /words no command takes; nil if none
 	turns      []func(context.Context, feature.Message) feature.Additions
 	groups     []feature.ToolGroup
 	commands   feature.Commands  // the command names taken
@@ -621,6 +622,9 @@ func (b *Bot) onMessage(ctx context.Context, msg feature.Message) feature.Action
 		if a := fn(ctx, msg).For(msg); !a.IsZero() {
 			return a
 		}
+	}
+	if word, args, ok := feature.ParseCommand(msg.Text); ok && msg.Addressed && b.fallback != nil && !b.commands.Has(word) {
+		return b.fallback(ctx, msg, word, args).For(msg)
 	}
 	return feature.Action{}
 }

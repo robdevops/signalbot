@@ -46,6 +46,14 @@ func (b *Bot) Command(name string, fn func(context.Context, feature.Message, str
 	return nil
 }
 
+func (b *Bot) Fallback(fn func(context.Context, feature.Message, string, string) feature.Action) error {
+	if b.fallback != nil {
+		return errors.New("a catch-all for unknown commands is already set")
+	}
+	b.fallback = fn
+	return nil
+}
+
 // ListCommands adds a group with no tools, only its name, which is kept for
 // the prompt's list of what the bot has and left out of {tools}.
 func (b *Bot) ListCommands(label string, names ...string) {

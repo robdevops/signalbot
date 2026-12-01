@@ -38,6 +38,13 @@ func (c *Commands) Take(name string) error {
 	return nil
 }
 
+// Has reports whether name is taken.
+func (c *Commands) Has(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.taken[name]
+}
+
 // Names lists the command names taken, sorted.
 func (c *Commands) Names() []string {
 	c.mu.Lock()

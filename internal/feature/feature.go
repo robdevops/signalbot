@@ -354,6 +354,11 @@ type Host interface {
 	// to 32 lowercase letters, digits, _ or -, and is refused if another
 	// feature has taken it.
 	Command(name string, fn func(ctx context.Context, m Message, args string) Action) error
+	// Fallback registers the catch-all: an addressed message whose text is
+	// "/word" or "/word args", where no command is named word, gets fn's
+	// Action once every OnMessage hook has passed, with word lowercased;
+	// a zero Action leaves it to the model. One per host: a second fails.
+	Fallback(fn func(ctx context.Context, m Message, word, args string) Action) error
 	// ListCommands names commands that use no model tool in the prompt's
 	// list of what the bot has, as "**label**: /a, /b", so the model can
 	// point a near-miss to them.

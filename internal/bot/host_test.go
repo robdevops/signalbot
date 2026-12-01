@@ -386,6 +386,42 @@ func TestDeliverPin(t *testing.T) {
 	}
 }
 
+// The catch-all gets an addressed /word no command takes, after the hooks,
+// never a registered command; nothing from it goes to the model; a second
+// is refused.
+func TestFallback(t *testing.T) {
+	h := start(t, options{features: func(b *Bot) {
+		b.Command("rain", func(context.Context, feature.Message, string) feature.Action { return feature.Action{Answer: "rain"} })
+		if err := b.Fallback(func(_ context.Context, _ feature.Message, word, args string) feature.Action {
+			if word == "skip" {
+				return feature.Action{}
+			}
+			return feature.Action{Answer: "fallback " + word + "|" + args}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if b.Fallback(func(context.Context, feature.Message, string, string) feature.Action { return feature.Action{} }) == nil {
+			t.Error("a second catch-all was taken")
+		}
+	}})
+	h.receive(dm("/AAPL 1y"))
+	if s := h.nextSend(); s.text != "fallback aapl|1y" {
+		t.Fatalf("sent %+v", s)
+	}
+	h.receive(dm("/rain"))
+	if s := h.nextSend(); s.text != "rain" {
+		t.Fatalf("a registered command: %+v", s)
+	}
+	h.receive(dm("/skip this"))
+	if s := h.nextSend(); s.text != "ok" { // the model's
+		t.Fatalf("a word the catch-all leaves: %+v", s)
+	}
+	h.b.Deliver(feature.Message{Chat: feature.Chat{GroupID: groupID}, Sender: aliceID, Text: "/MSFT", Pin: true})
+	if s := h.nextSend(); s.text != "fallback msft|" || !s.markup.Pin {
+		t.Fatalf("a scheduled one: %+v", s)
+	}
+}
+
 // A delivered message's Unpin and Pinned go with its Pin to the network,
 // which calls Pinned once it has pinned.
 func TestDeliverPinned(t *testing.T) {
