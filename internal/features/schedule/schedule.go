@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -463,7 +464,7 @@ func (s *scheduler) help() string {
 		"- How often: every day, every 3 days, every 2 weeks, every 2 months, every quarter, every year, every 20 minutes, " +
 			"every weekday, every tue-sat or every mon,wed,fri; every 20 minutes on weekdays; or an ISO 8601 duration, like every P3D or every PT20M.",
 		"- A monthly schedule from the 31st runs on the last day of shorter months.",
-		"/schedule list: your schedules, numbered",
+		"/schedule list: your schedules, numbered, grouped by the command each runs",
 		"/schedule off <number>: pause one, and /schedule on <number> to resume it",
 		"/schedule del <number>: delete one",
 		"/timer and /reminder work the same as /schedule.",
@@ -530,6 +531,14 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 // of the bot, which the core strips when the text is delivered. It matches
 // them as the core does: the longest name first, on a word boundary.
 func (s *scheduler) schedulesItself(chat feature.Chat, text string) bool {
+	name, ok := s.runs(chat, text)
+	return ok && slices.Contains(commands, name)
+}
+
+// runs is the /command text runs when it is delivered in chat, after
+// any leading @mentions of the bot, which the core takes out first; ok is
+// false for text that doesn't start with one.
+func (s *scheduler) runs(chat feature.Chat, text string) (string, bool) {
 	names := []string{"@" + s.h.Net(chat).Bot, "@signalbot"}
 	slices.SortFunc(names, func(a, b string) int { return utf8.RuneCountInString(b) - utf8.RuneCountInString(a) })
 	for t := strings.TrimSpace(text); ; {
@@ -541,7 +550,7 @@ func (s *scheduler) schedulesItself(chat feature.Chat, text string) bool {
 		}
 		if !ok {
 			name, _, ok := feature.ParseCommand(t)
-			return ok && slices.Contains(commands, name)
+			return name, ok
 		}
 		t = strings.TrimSpace(rest)
 	}
@@ -660,7 +669,13 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 	now := s.now()
 	var b strings.Builder
 	b.WriteString("Your schedules:")
-	for _, e := range mine {
+	section := ""
+	ordered, heads := s.grouped(mine)
+	for _, e := range ordered {
+		if h := heads[e]; h != section {
+			b.WriteString("\n\n**" + h + "**")
+			section = h
+		}
 		text := txt.Clamp(strings.Join(strings.Fields(e.Text), " "), 80)
 		fmt.Fprintf(&b, "\n%d. \"%s\" %s", e.ID, text, e.when(e.first(now)))
 		if e.every != nil {
@@ -681,6 +696,45 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 		}
 	}
 	return b.String()
+}
+
+// heading is the group /schedule list shows e under: the command its text
+// starts with, such as "/movers" (after any @mention of the bot), or
+// "Reminders" for a text to post. Only a name a command can have counts,
+// so "/forecast@Botty" or "//x", which are posted as written, are
+// reminders.
+func (s *scheduler) heading(e *entry) string {
+	if name, ok := s.runs(e.chat(), e.Text); ok && commandName.MatchString(name) {
+		return "/" + name
+	}
+	return "Reminders"
+}
+
+// commandName is what a command's name may be (feature.Host.Command).
+var commandName = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+
+// grouped is the schedules in the order /schedule list shows them, each
+// with its heading: those of each command together, the commands in the
+// order of their first schedule, then the reminders; each group in its own
+// order.
+func (s *scheduler) grouped(mine []*entry) ([]*entry, map[*entry]string) {
+	heads, first := map[*entry]string{}, map[string]int{}
+	for i, e := range mine {
+		h := s.heading(e)
+		heads[e] = h
+		if _, ok := first[h]; !ok && h != "Reminders" {
+			first[h] = i
+		}
+	}
+	rank := func(e *entry) int {
+		if r, ok := first[heads[e]]; ok {
+			return r
+		}
+		return len(mine) // reminders last
+	}
+	out := slices.Clone(mine)
+	slices.SortStableFunc(out, func(a, b *entry) int { return cmp.Compare(rank(a), rank(b)) })
+	return out, heads
 }
 
 // pause pauses (off) or resumes the user's schedule with the number their
