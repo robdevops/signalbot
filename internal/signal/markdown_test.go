@@ -65,7 +65,7 @@ func TestMarkdown(t *testing.T) {
 // Styles survive the own-@name stripping and the trimming, and a long
 // reply stays one message with its styles whole.
 func TestPrepareKeepsStyles(t *testing.T) {
-	m, ok := prepare("@Bot **hi** @Alice", "Bot")
+	m, ok := prepare("@Bot **hi** @Alice", "Bot", false)
 	if !ok || string(m.Runes) != "hi @Alice" {
 		t.Fatalf("got %q", string(m.Runes))
 	}
@@ -73,7 +73,7 @@ func TestPrepareKeepsStyles(t *testing.T) {
 		t.Errorf("styles %v", got)
 	}
 	long := "**" + strings.Repeat("a ", 1500) + "\U0001F389 past the old limit** after"
-	m, _ = prepare(long, "Bot")
+	m, _ = prepare(long, "Bot", false)
 	if n := len(m.Runes); !strings.HasSuffix(string(m.Runes), "limit after") || !reflect.DeepEqual(textStyles(m), []string{"0:" + strconv.Itoa(n-len(" after")+1) + ":BOLD"}) { // the emoji is two units
 		t.Errorf("long: %d runes, styles %v", n, textStyles(m))
 	}

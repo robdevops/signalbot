@@ -87,6 +87,7 @@ The model can call tools from [MCP](https://modelcontextprotocol.io) servers, re
 | `feed` | a resource of items, such as alerts, posted to the chats that subscribe: see [Feeds](FEEDS.md) |
 | `keyboard` | keys for Telegram's reply keyboard, each a label and the command it sends, such as `[["Status", "/status"], ["Rain", "/rain 7d"]]` (at most 15, three to a row). `/keyboard` shows the keys of every server that started in a DM, `/keyboard off` hides them; a label in two servers' keyboards is the first's, by server name. Signal has no keyboard, and no `/keyboard` |
 | `silent` | `true` to send its direct commands' answers, and the posts their buttons make, without a notification, where the network can (Telegram, Discord; Slack and Signal always notify) |
+| `link_texts` | `true` to show, on Signal, which writes a link as `text (url)`, only the texts of the links in a direct command's answer, a post its buttons make or a [feed](FEEDS.md) item that has more than 3, such as a list of stocks each linked to its page, so the URLs don't bury it; a bare URL is always shown. Other networks put a link under its text, and show answers as they are |
 | `addon` | makes a local server an addon, and says where it may act and what it may do (see [Addons](#addons)) |
 | `disabled` | leave the server out without deleting it |
 

@@ -38,14 +38,14 @@ func TestSendOneMessageAndCaps(t *testing.T) {
 }
 
 func TestPrepare(t *testing.T) {
-	text := func(reply string) string { m, _ := prepare(reply, "Bot"); return string(m.Runes) }
+	text := func(reply string) string { m, _ := prepare(reply, "Bot", false); return string(m.Runes) }
 	if got := text("@Bot hi @Alice"); got != "hi @Alice" {
 		t.Errorf("got %q", got)
 	}
 	if got := text("I respond to @Bot and @Alice"); got != "I respond to @Bot and @Alice" {
 		t.Errorf("a self-mention not at the start stays: %q", got)
 	}
-	if _, ok := prepare("  \n ", "Bot"); ok {
+	if _, ok := prepare("  \n ", "Bot", false); ok {
 		t.Error("blank is something")
 	}
 	long := strings.Repeat("word ", 300) + "\n" + strings.Repeat("x", 1500)
@@ -54,6 +54,31 @@ func TestPrepare(t *testing.T) {
 	}
 	if got := text(strings.Repeat("z ", 6000)); len([]rune(got)) != maxReply || !strings.HasSuffix(got, "[…truncated]") {
 		t.Errorf("capped: %d runes", len([]rune(got)))
+	}
+}
+
+// With LinkTexts, a few links show their URLs after their text, a message
+// with more only the texts; a bare URL stays whatever the count. Without
+// it, every link shows its URL.
+func TestPrepareLinks(t *testing.T) {
+	text := func(reply string, linkTexts bool) string {
+		m, _ := prepare(reply, "Bot", linkTexts)
+		return string(m.Runes)
+	}
+	few := "[AAPL](https://a.example/1) up, [MSFT](https://a.example/2) **down**, [NVDA](https://a.example/3)"
+	if got := text(few, true); got != "AAPL (https://a.example/1) up, MSFT (https://a.example/2) down, NVDA (https://a.example/3)" {
+		t.Errorf("three links: %q", got)
+	}
+	many := few + "\n[TSLA](https://a.example/4) and https://bare.example/x"
+	if got := text(many, true); got != "AAPL up, MSFT down, NVDA\nTSLA and https://bare.example/x" {
+		t.Errorf("four links: %q", got)
+	}
+	if got := text(many, false); !strings.Contains(got, "TSLA (https://a.example/4)") || !strings.Contains(got, "AAPL (https://a.example/1)") {
+		t.Errorf("four links without LinkTexts: %q", got)
+	}
+	m, _ := prepare(many, "Bot", true)
+	if len(m.Links) != 0 || len(m.Styles) != len(m.Runes) {
+		t.Errorf("links %v, %d styles for %d runes", m.Links, len(m.Styles), len(m.Runes))
 	}
 }
 

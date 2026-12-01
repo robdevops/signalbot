@@ -14,6 +14,7 @@ An MCP server can offer a **feed**: a resource listing items, such as weather wa
 |---|---|
 | `resource` | the resource the bot reads (`resources/read`), required |
 | `command` | the chat command for it; unset, `/alerts`. Two servers with feeds need different commands |
+| `dms` | `on`: a DM is subscribed to every kind from its first message to the bot; unset or `off`: a DM starts with alerts off, as a group does, until someone there turns them on |
 
 A server with a feed starts even with [no model](MODELS.md#no-model). A second feed is a second server entry, with its own URL or command and headers.
 
@@ -21,7 +22,7 @@ The bot reads the feed every 30 seconds, so an item reaches the chats at most ab
 
 ## In chat
 
-Alerts are on by default in a DM: every kind, silently, from the chat's first message to the bot (or its first `/alerts`), until someone there turns them off, which is remembered. A group starts with them off, so the bot never posts into a group unasked. An alert to a DM goes only while its person may DM the bot (`<NETWORK>_DM_USERS`, see [Who may use the bot](CONFIGURATION.md#who-may-use-the-bot)); one that may not is dropped.
+Every chat starts with alerts off, a DM as much as a group, so the bot never posts anywhere unasked: `/alerts on` (or a kind) turns them on. With `"dms": "on"` in the feed's entry, a DM instead has them on from the chat's first message to the bot (or its first `/alerts`): every kind, silently, until someone there turns them off, which is remembered. A DM subscribed before `dms` was turned off stays subscribed until it turns alerts off. An alert to a DM goes only while its person may DM the bot (`<NETWORK>_DM_USERS`, see [Who may use the bot](CONFIGURATION.md#who-may-use-the-bot)); one that may not is dropped.
 
 In a group, only those `GROUP_ADMINS` allows may change its alerts: by default the group's admins and mods (see [Who may use the bot](CONFIGURATION.md#who-may-use-the-bot)), or `all`, `none`, or listed IDs. Anyone there may see them with `/alerts` and open the menu; anything else, from someone it doesn't allow, is answered "Only <group>'s admins and mods can change its alerts.", with the group's name and the roles `GROUP_ADMINS` names (or "Changing this group's alerts isn't open to you." when it names none), and a refused button press shows the presser the same and changes nothing. In a DM, its owner changes their own alerts.
 

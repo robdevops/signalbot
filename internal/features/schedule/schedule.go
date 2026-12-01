@@ -267,7 +267,7 @@ func (s *scheduler) run(ctx context.Context, e *entry, dueAt time.Time) {
 			return // deleted while its group was asked about
 		}
 	}
-	s.h.Deliver(feature.Message{Chat: e.chat(), Sender: e.User, Text: e.Text})
+	s.h.Deliver(feature.Message{Chat: e.chat(), Sender: e.User, Text: fill(e.Text, dueAt, e.start.loc)})
 }
 
 // recheck sets one-off e to run again in a minute, if it is still saved
@@ -464,6 +464,7 @@ func (s *scheduler) help() string {
 		"- How often: every day, every 3 days, every 2 weeks, every 2 months, every quarter, every year, every 20 minutes, " +
 			"every weekday, every tue-sat or every mon,wed,fri; every 20 minutes on weekdays; or an ISO 8601 duration, like every P3D or every PT20M.",
 		"- A monthly schedule from the 31st runs on the last day of shorter months.",
+		"- {years since 2022-08-18} in the text is posted as the whole years since that date, like 4th, for a birthday or an anniversary.",
 		"/schedule list: your schedules, numbered, grouped by the command each runs",
 		"/schedule off <number>: pause one, and /schedule on <number> to resume it",
 		"/schedule del <number>: delete one",
@@ -479,6 +480,9 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 	}
 	if s.schedulesItself(m.Chat, r.text) {
 		return "A schedule can't make schedules."
+	}
+	if bad := badPlaceholder(r.text); bad != "" {
+		return bad + " isn't a date I can read: write it as {years since 2022-08-18}."
 	}
 	now := s.now()
 	e := &entry{User: m.Sender, Text: r.text, Start: r.start, start: r.at, every: r.every}

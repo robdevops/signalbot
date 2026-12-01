@@ -285,6 +285,7 @@ type Markup struct {
 	Buttons    [][]Button // rows of buttons under the post's last message; a press is a Press
 	Keyboard   [][]Key    // in a DM, the chat's reply keyboard from now on
 	NoKeyboard bool       // in a DM, the reply keyboard taken away
+	LinkTexts  bool       // where links show as "text (url)" (Signal), a message with more than 3 shows their texts alone, so a list of linked items stays readable
 }
 
 // Button is a button under a post. Pressing it is a Press with its Data.

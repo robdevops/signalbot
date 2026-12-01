@@ -35,6 +35,7 @@ type plainDirect struct {
 	again         *reruns         // its posts with buttons to make the call again; nil without buttons
 	h             feature.Host    // to tell a schedule's owner its run failed
 	silent        bool            // its answers, and its buttons' posts, notify no one
+	linkTexts     bool            // its answers, and its buttons' posts, show only their links' texts where many would show as "text (url)"
 	hidden        map[string]bool // its tools for the bot alone, never the model: the onPress a result may name
 }
 
