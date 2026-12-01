@@ -2547,7 +2547,7 @@ func TestScenarioScheduleRunsInAGroup(t *testing.T) {
 	if want := "Scheduled for " + at.Format("Mon 2 Jan 2006 15:04 MST") + ", in Test group."; s.Recipient != idAlice || s.Message != want {
 		t.Fatalf("sent %+v, want %q", s, want)
 	}
-	if s := h.ask(fromAlice("/schedule list")); !strings.HasPrefix(s.Message, "Your schedules:\n1. \"lunch is ready @Bob\" ") {
+	if s := h.ask(fromAlice("/schedule list")); !strings.HasPrefix(s.Message, "Your schedules:\n\nReminders\n1. \"lunch is ready @Bob\" ") {
 		t.Fatalf("list %q", s.Message)
 	}
 	s = h.nextSend()
@@ -2585,7 +2585,7 @@ func TestScenarioSchedulesSurviveARestart(t *testing.T) {
 	h.shutdown()
 
 	h = startBot(t, world{StateDir: dir})
-	if s := h.ask(fromAlice("/schedule list")); !strings.HasPrefix(s.Message, "Your schedules:\n1. \"/intro\" Thu 1 Jan 2099 09:00 ") {
+	if s := h.ask(fromAlice("/schedule list")); !strings.HasPrefix(s.Message, "Your schedules:\n\n/intro\n1. \"/intro\" Thu 1 Jan 2099 09:00 ") {
 		t.Fatalf("list %q", s.Message)
 	}
 	if s := h.ask(fromAlice("/schedule del 1")); s.Message != `Deleted schedule 1: "/intro".` {

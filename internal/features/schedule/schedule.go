@@ -463,7 +463,7 @@ func (s *scheduler) help() string {
 		"- How often: every day, every 3 days, every 2 weeks, every 2 months, every quarter, every year, every 20 minutes, " +
 			"every weekday, every tue-sat or every mon,wed,fri; every 20 minutes on weekdays; or an ISO 8601 duration, like every P3D or every PT20M.",
 		"- A monthly schedule from the 31st runs on the last day of shorter months.",
-		"/schedule list: your schedules, numbered",
+		"/schedule list: your schedules, numbered, grouped by the command each runs",
 		"/schedule off <number>: pause one, and /schedule on <number> to resume it",
 		"/schedule del <number>: delete one",
 		"/timer and /reminder work the same as /schedule.",
@@ -660,7 +660,12 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 	now := s.now()
 	var b strings.Builder
 	b.WriteString("Your schedules:")
-	for _, e := range mine {
+	section := ""
+	for _, e := range grouped(mine) {
+		if h := heading(e.Text); h != section {
+			b.WriteString("\n\n**" + h + "**")
+			section = h
+		}
 		text := txt.Clamp(strings.Join(strings.Fields(e.Text), " "), 80)
 		fmt.Fprintf(&b, "\n%d. \"%s\" %s", e.ID, text, e.when(e.first(now)))
 		if e.every != nil {
@@ -681,6 +686,40 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 		}
 	}
 	return b.String()
+}
+
+// heading is the group /schedule list shows a schedule under: the command
+// it runs, such as "/movers", or "Reminders" for a text to post.
+func heading(text string) string {
+	if name, _, ok := feature.ParseCommand(text); ok {
+		if name, _, _ = strings.Cut(name, "@"); name != "" { // Telegram's /command@bot
+			return "/" + txt.Clamp(name, 32)
+		}
+	}
+	return "Reminders"
+}
+
+// grouped is the schedules in the order /schedule list shows them: those
+// of each command together, the commands in the order of their first
+// schedule, then the reminders; each group in its own order.
+func grouped(mine []*entry) []*entry {
+	first := map[string]int{}
+	for i, e := range mine {
+		if h := heading(e.Text); h != "Reminders" {
+			if _, ok := first[h]; !ok {
+				first[h] = i
+			}
+		}
+	}
+	rank := func(e *entry) int {
+		if r, ok := first[heading(e.Text)]; ok {
+			return r
+		}
+		return len(mine) // reminders last
+	}
+	out := slices.Clone(mine)
+	slices.SortStableFunc(out, func(a, b *entry) int { return cmp.Compare(rank(a), rank(b)) })
+	return out
 }
 
 // pause pauses (off) or resumes the user's schedule with the number their

@@ -279,7 +279,7 @@ A user schedules anything they could post in the chat. The user guide is [docs/S
 
 ```
 /schedule "<message or /command>" <time> [every <how often>] [group name]
-/schedule list            (a numbered list of your schedules; also ls)
+/schedule list            (your schedules, numbered, under a heading per command they run, reminders last; also ls)
 /schedule off <number>    (also pause, stop); /schedule on <number> (also resume, start)
 /schedule del <number>    (also delete, remove, cancel, rm)
 /schedule help            (also /schedule alone)
