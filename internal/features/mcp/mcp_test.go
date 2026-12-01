@@ -314,7 +314,8 @@ func TestLoad(t *testing.T) {
 	// write are ignored, so a pasted entry starts.
 	for bad, want := range map[string]string{
 		`{"mcpServers":{"w":{"url":"u","feed":{"command":"a"}}}}`:                                                            `: MCP server "w": feed needs a resource`,
-		`{"mcpServers":{"w":{"url":"u","feed":{"uri":"a"}}}}`:                                                                `: MCP server "w": feed: unknown setting "uri" (settings are resource, command)`,
+		`{"mcpServers":{"w":{"url":"u","feed":{"uri":"a"}}}}`:                                                                `: MCP server "w": feed: unknown setting "uri" (settings are resource, command, dms)`,
+		`{"mcpServers":{"w":{"url":"u","feed":{"resource":"a","dms":"yes"}}}}`:                                               `: MCP server "w": feed: dms is on or off, not "yes"`,
 		`{"mcpServers":{"w":{"url":"u","allowedTools":["t"]}}}`:                                                              `: MCP server "w": unknown setting "allowedTools" (settings are url, headers, command, args, env, allowed_tools, blocked_tools, instructions, keywords, chat_commands, disabled, addon, name, feed, keyboard, silent)`,
 		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","requireArg":true}}}}}`:                              `: MCP server "w": chat command "x": unknown setting "requireArg" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed)`,
 		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","timeout":"30s"}}}}}`:                                `: MCP server "w": chat command "x" has a timeout, which only a direct command takes`,
@@ -1920,7 +1921,7 @@ func TestFeedOnByDefaultInDMs(t *testing.T) {
 	t.Cleanup(func() { feedEvery = old })
 	fake := &fakeMCP{feed: `{"kinds":[{"kind":"rain","label":"Rain"}],"items":[]}`}
 	dir := t.TempDir()
-	config := `{"mcpServers":{"eco":{"url":"` + serve(t, fake) + `","feed":{"resource":"feed://items"}}}}`
+	config := `{"mcpServers":{"eco":{"url":"` + serve(t, fake) + `","feed":{"resource":"feed://items","dms":"on"}}}}`
 	h, _, err := register(t, config, func(h *featuretest.Host) { h.Settings["STATE_DIRECTORY"] = dir })
 	if err != nil {
 		t.Fatal(err)
@@ -1961,6 +1962,33 @@ func TestFeedOnByDefaultInDMs(t *testing.T) {
 	}
 }
 
+// Unless the feed says "dms": "on", a DM starts with alerts off, as a group
+// does, and turns them on itself.
+func TestFeedOffByDefaultInDMs(t *testing.T) {
+	old := feedEvery
+	feedEvery = 20 * time.Millisecond
+	t.Cleanup(func() { feedEvery = old })
+	fake := &fakeMCP{feed: `{"kinds":[{"kind":"rain","label":"Rain"}],"items":[]}`}
+	for _, dms := range []string{``, `,"dms":"off"`, `,"dms":"OFF"`} {
+		config := `{"mcpServers":{"eco":{"url":"` + serve(t, fake) + `","feed":{"resource":"feed://items"` + dms + `}}}}`
+		h, _, err := register(t, config, func(h *featuretest.Host) { h.Settings["STATE_DIRECTORY"] = t.TempDir() })
+		if err != nil {
+			t.Fatal(err)
+		}
+		say := func(text string) string {
+			return h.Message(context.Background(), feature.Message{Chat: feature.Chat{User: "alice"}, Sender: "alice", Text: text, Addressed: true}).Answer
+		}
+		say("hello")
+		if a := say("/alerts"); !strings.Contains(a, "✅ On: nothing") && !strings.Contains(a, "chat: off") {
+			t.Errorf("dms %q: a DM after its first message: %q", dms, a)
+		}
+		if a := say("/alerts on"); !strings.Contains(a, "✅ On: Rain") && !strings.Contains(a, "chat: on, silently") {
+			t.Errorf("dms %q: turned on: %q", dms, a)
+		}
+		h.Stop()
+	}
+}
+
 // In a DM, 🔊 Sound opens a toggle per kind that is on, and replaces
 // 🔔 Alerts while open; a kind with sound notifies, the others are silent.
 func TestFeedSoundPerKind(t *testing.T) {
@@ -1968,7 +1996,7 @@ func TestFeedSoundPerKind(t *testing.T) {
 	feedEvery = 20 * time.Millisecond
 	t.Cleanup(func() { feedEvery = old })
 	fake := &fakeMCP{feed: `{"kinds":[{"kind":"rain","label":"Rain"},{"kind":"wind","label":"Wind"},{"kind":"uv","label":"UV"}],"items":[]}`}
-	h, _, err := register(t, `{"mcpServers":{"eco":{"url":"`+serve(t, fake)+`","feed":{"resource":"feed://items"}}}}`,
+	h, _, err := register(t, `{"mcpServers":{"eco":{"url":"`+serve(t, fake)+`","feed":{"resource":"feed://items","dms":"on"}}}}`,
 		func(h *featuretest.Host) { h.Bot.Caps.Buttons, h.Settings["STATE_DIRECTORY"] = true, t.TempDir() })
 	if err != nil {
 		t.Fatal(err)

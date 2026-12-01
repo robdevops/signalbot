@@ -91,7 +91,7 @@ type chatCommand struct {
 var (
 	settings = []string{"url", "headers", "command", "args", "env", "allowed_tools", "blocked_tools",
 		"instructions", "keywords", "chat_commands", "disabled", "addon", "name", "feed", "keyboard", "silent"}
-	feedSettings    = []string{"resource", "command"}
+	feedSettings    = []string{"resource", "command", "dms"}
 	commandSettings = []string{"tool", "require_arg", "example", "direct", "timeout", "args", "arg", "values", "resource", "help", "aliases", "allowed"}
 	ignored         = []string{"type", "transport", "timeout", "alwaysAllow", "autoApprove", "description"}
 )
@@ -287,6 +287,9 @@ func load(path string) (map[string]server, error) {
 			}
 			if s.Feed.Resource == "" {
 				return nil, bad("feed needs a resource")
+			}
+			if d := strings.ToLower(strings.TrimSpace(s.Feed.DMs)); d != "" && d != "on" && d != "off" {
+				return nil, bad("feed: dms is on or off, not %q", txt.Clamp(s.Feed.DMs, 20))
 			}
 		}
 		switch {

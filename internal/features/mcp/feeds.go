@@ -48,6 +48,7 @@ const (
 type feedConfig struct {
 	Resource string `json:"resource"`
 	Command  string `json:"command"` // unset: "alerts"
+	DMs      string `json:"dms"`     // "on": a DM is subscribed from its first message; unset or "off": it subscribes itself, as a group does
 }
 
 // feedDoc is what a feed resource's text says, as docs/FEEDS.md has it.
@@ -144,6 +145,7 @@ type feed struct {
 	has                              map[string]bool // the server's tools, which a chart may call
 	kinds                            []feedKind      // as the last read had them; under feeds.mu
 	failing                          bool            // its last read failed
+	dmsOn                            bool            // a DM is subscribed from its first message (feed "dms": "on")
 }
 
 func newFeeds(h feature.Host, store feature.Store) *feeds {
@@ -183,7 +185,8 @@ func (fs *feeds) state(server string) *feedState {
 // add starts server's feed, read every feedEvery, and registers its
 // command, returned as "/name", or "" if it can't be.
 func (fs *feeds) add(server, title string, cfg feedConfig, c conn, has map[string]bool) string {
-	f := &feed{server: server, title: title, command: strings.ToLower(cmp.Or(strings.TrimPrefix(strings.TrimSpace(cfg.Command), "/"), "alerts")), resource: cfg.Resource, conn: c, has: has}
+	f := &feed{server: server, title: title, command: strings.ToLower(cmp.Or(strings.TrimPrefix(strings.TrimSpace(cfg.Command), "/"), "alerts")), resource: cfg.Resource, conn: c, has: has,
+		dmsOn: strings.EqualFold(strings.TrimSpace(cfg.DMs), "on")}
 	err := fs.h.Command(f.command, func(ctx context.Context, m feature.Message, args string) feature.Action {
 		return fs.chat(ctx, f, m, args)
 	})
@@ -444,12 +447,12 @@ func (fs *feeds) refusal(ctx context.Context, chat feature.Chat, user string) st
 	return "Only " + cmp.Or(name, "this group") + "'s " + who + " can change its alerts."
 }
 
-// adopt subscribes chat to f, every kind, silently, if it is a DM that
-// never was and never turned alerts off: alerts are on by default in DMs,
-// from the first message to the bot. Groups choose for themselves. Under
-// mu.
+// adopt subscribes chat to f, every kind, silently, if f's DMs are on by
+// default ("dms": "on") and chat is a DM that never was and never turned
+// alerts off: from its first message to the bot. Otherwise a DM chooses
+// for itself, as a group does. Under mu.
 func (fs *feeds) adopt(f *feed, chat feature.Chat) {
-	if chat.GroupID != "" || chat.User == "" {
+	if !f.dmsOn || chat.GroupID != "" || chat.User == "" {
 		return
 	}
 	st, key := fs.state(f.server), chat.Key()

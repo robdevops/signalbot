@@ -57,6 +57,24 @@ func TestPrepare(t *testing.T) {
 	}
 }
 
+// A few links show their URLs after their text; a message with more shows
+// only the texts, and a bare URL stays whatever the count.
+func TestPrepareLinks(t *testing.T) {
+	text := func(reply string) string { m, _ := prepare(reply, "Bot"); return string(m.Runes) }
+	few := "[AAPL](https://a.example/1) up, [MSFT](https://a.example/2) **down**, [NVDA](https://a.example/3)"
+	if got := text(few); got != "AAPL (https://a.example/1) up, MSFT (https://a.example/2) down, NVDA (https://a.example/3)" {
+		t.Errorf("three links: %q", got)
+	}
+	many := few + "\n[TSLA](https://a.example/4) and https://bare.example/x"
+	if got := text(many); got != "AAPL up, MSFT down, NVDA\nTSLA and https://bare.example/x" {
+		t.Errorf("four links: %q", got)
+	}
+	m, _ := prepare(many, "Bot")
+	if len(m.Links) != 0 || len(m.Styles) != len(m.Runes) {
+		t.Errorf("links %v, %d styles for %d runes", m.Links, len(m.Styles), len(m.Runes))
+	}
+}
+
 // A picture's name is made safe for a file name, or left to the fallback.
 func TestFileName(t *testing.T) {
 	for in, want := range map[string]string{
