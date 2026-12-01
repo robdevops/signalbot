@@ -182,15 +182,17 @@ func TestAddListDel(t *testing.T) {
 	}
 
 	w.now = date("2030-02-03T10:00")
-	want := "Your schedules:\n" +
-		"1. \"Morning all\" Mon 4 Feb 2030 09:00 UTC, every day, in 🏡 Family 🎉\n" +
-		"2. \"/forecast Paris\" Fri 1 Mar 2030 07:30 +1000, here"
+	want := "Your schedules:\n\n" +
+		"**/forecast**\n" +
+		"2. \"/forecast Paris\" Fri 1 Mar 2030 07:30 +1000, here\n\n" +
+		"**Reminders**\n" +
+		"1. \"Morning all\" Mon 4 Feb 2030 09:00 UTC, every day, in 🏡 Family 🎉"
 	if got := w.dm("/schedule LIST"); got != want {
 		t.Fatalf("list:\n%s", got)
 	}
 	// Alice leaves the group: the schedule stays, marked.
 	w.h.Shared = nil
-	if got := w.dm("/schedule list"); !strings.Contains(got, "in 🏡 Family 🎉 (you've left it, so it won't post)\n") {
+	if got := w.dm("/schedule list"); !strings.Contains(got, "in 🏡 Family 🎉 (you've left it, so it won't post)") {
 		t.Fatalf("list:\n%s", got)
 	}
 
@@ -208,7 +210,7 @@ func TestAddListDel(t *testing.T) {
 		t.Fatalf("saved %+v", s)
 	}
 	// The rest keep their numbers.
-	if got := w.dm("/schedule list"); !strings.HasPrefix(got, "Your schedules:\n2. \"/forecast Paris\" ") {
+	if got := w.dm("/schedule list"); !strings.HasPrefix(got, "Your schedules:\n\n**/forecast**\n2. \"/forecast Paris\" ") {
 		t.Fatalf("list:\n%s", got)
 	}
 	if got := w.dm("/schedule del 1"); !strings.HasPrefix(got, "Schedule 1 has already run or been deleted.") {
@@ -270,7 +272,7 @@ func TestZonedSchedule(t *testing.T) {
 	w.now = date("2030-03-09T21:30")
 	w.fire() // the clocks go forward on the 10th
 	equal(t, "timers", w.dues(), []string{"2030-03-10T20:30"})
-	if got := w.dm("/schedule list"); got != "Your schedules:\n1. \"/movers close\" Sun 10 Mar 2030 16:30 EDT (New York time), every day, in Work" {
+	if got := w.dm("/schedule list"); got != "Your schedules:\n\n**/movers**\n1. \"/movers close\" Sun 10 Mar 2030 16:30 EDT (New York time), every day, in Work" {
 		t.Fatalf("list %q", got)
 	}
 	w2 := newWorld(t)
@@ -501,7 +503,7 @@ func TestNumbersDontShift(t *testing.T) {
 	// Bob's numbers are his own.
 	b := w2.h.Message(context.Background(), feature.Message{Chat: feature.Chat{User: bob}, Sender: bob, Text: `/schedule "mine" 2030-01-17T09:00`, Addressed: true})
 	l := w2.h.Message(context.Background(), feature.Message{Chat: feature.Chat{User: bob}, Sender: bob, Text: "/schedule list", Addressed: true})
-	if !strings.HasPrefix(b.Answer, "Scheduled") || !strings.HasPrefix(l.Answer, "Your schedules:\n1. \"mine\" ") {
+	if !strings.HasPrefix(b.Answer, "Scheduled") || !strings.HasPrefix(l.Answer, "Your schedules:\n\n**Reminders**\n1. \"mine\" ") {
 		t.Fatalf("Bob got %q, %q", b.Answer, l.Answer)
 	}
 }
@@ -526,7 +528,7 @@ func TestPauseAndResume(t *testing.T) {
 	if s := w.saved(); len(s) != 1 || !s[0].Off || s[0].Every != "P1D" || s[0].On != "mon,tue,wed,thu,fri" {
 		t.Fatalf("saved %+v", s)
 	}
-	if got := w.dm("/schedule list"); got != "Your schedules:\n1. \"stand-up\" Tue 15 Jan 2030 13:00 UTC, every weekday, here (paused)" {
+	if got := w.dm("/schedule list"); got != "Your schedules:\n\n**Reminders**\n1. \"stand-up\" Tue 15 Jan 2030 13:00 UTC, every weekday, here (paused)" {
 		t.Fatalf("list %q", got)
 	}
 	w.now = date("2030-01-15T13:00")
@@ -643,7 +645,7 @@ func TestLoad(t *testing.T) {
 			t.Errorf("no %q in:\n%s", want, logs)
 		}
 	}
-	if got := w.dm("/schedule list"); got != "Your schedules:\n4. \"weekly\" Tue 22 Jan 2030 09:00 UTC, every week, in Work" {
+	if got := w.dm("/schedule list"); got != "Your schedules:\n\n**Reminders**\n4. \"weekly\" Tue 22 Jan 2030 09:00 UTC, every week, in Work" {
 		t.Fatalf("list %q", got)
 	}
 	w.noTextLogged("recent", "stale one", "weekly")
@@ -872,4 +874,25 @@ func TestListedByNumber(t *testing.T) {
 	if got := w.h.Delivered(); len(got) != 1 {
 		t.Fatalf("delivered %+v", got)
 	}
+}
+
+func TestListGroupedByCommand(t *testing.T) {
+	w := newWorld(t).start()
+	for _, text := range []string{`"tea" 2030-01-16 09:00`, `"/movers close" 2030-01-16 09:00`, `"/forecast Paris" 2030-01-16 09:00`,
+		`"/Movers premarket" 2030-01-16 09:00`, `"/forecast@Botty Rome" 2030-01-16 09:00`, `"lunch" 2030-01-16 09:00`,
+		`"@Botty /forecast Oslo" 2030-01-16 09:00`, `"//x" 2030-01-16 09:00`} {
+		if got := w.dm("/schedule " + text); !strings.HasPrefix(got, "Scheduled") {
+			t.Fatalf("%s: %q", text, got)
+		}
+	}
+	got := w.dm("/schedule list")
+	var order []string
+	for _, line := range strings.Split(got, "\n") {
+		if line != "" {
+			order = append(order, strings.SplitN(line, " Wed", 2)[0])
+		}
+	}
+	equal(t, "list", order, []string{"Your schedules:", "**/movers**", `2. "/movers close"`, `4. "/Movers premarket"`,
+		"**/forecast**", `3. "/forecast Paris"`, `7. "@Botty /forecast Oslo"`, "**Reminders**", `1. "tea"`,
+		`5. "/forecast@Botty Rome"`, `6. "lunch"`, `8. "//x"`})
 }
