@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -22,16 +23,17 @@ const (
 	pressValue   = "rerun="
 )
 
-// reruns are the posts of plain servers' direct commands, and feed items'
-// charts, each with the call it shows, so a button under one makes the
-// call again, with another of its values or the same, and edits the post.
+// reruns are the posts of plain servers' direct commands, feed items'
+// charts, and plain servers' charts in the model's answers, each with the
+// call it shows, so a button under one makes the call again, with another
+// of its values or the same, and edits the post.
 // Only on a network with buttons; where there are none, /name value does
 // it.
 type reruns struct {
 	store  feature.Store
 	h      feature.Host
 	cmds   map[string]rerunCmd // by server and command, "server/name"
-	charts map[string]drawer   // by server, those with a feed
+	charts map[string]drawer   // by server: plain servers, and those with a feed
 
 	mu    sync.Mutex
 	posts []rerunPost // oldest first
@@ -43,12 +45,13 @@ type rerunCmd struct {
 	c chatCommand
 }
 
-// drawer draws a chart: tool called with args, its pictures; none if it
-// can't.
-type drawer func(ctx context.Context, tool string, args map[string]any) []feature.Picture
+// drawer draws a chart: tool called with args, its pictures and the text
+// for its user; no pictures if it can't.
+type drawer func(ctx context.Context, tool string, args map[string]any) feature.Action
 
 // rerunPost is a post and the call it shows, as saved: a direct command,
-// or a feed item's chart (Tool set), whose text stays as the item's.
+// or a chart (Tool set): a feed item's, whose text stays as the item's, or
+// one in a model's answer (Caption), whose text becomes the tool's own.
 type rerunPost struct {
 	Chat    feature.Chat `json:"chat"`
 	Sent    int64        `json:"sent"` // the message its buttons are under
@@ -63,6 +66,7 @@ type rerunPost struct {
 	Arg       string         `json:"arg,omitempty"`
 	Values    []string       `json:"values,omitempty"`
 	Text      string         `json:"text,omitempty"`
+	Caption   bool           `json:"caption,omitempty"` // redrawn with the tool's text for its user in place of Text
 }
 
 // newReruns are the posts saved in store, if it can be read.
@@ -138,6 +142,32 @@ func (r *reruns) chart(p *feature.Post, server, tool string, args map[string]any
 		if !dropped && len(sent) == 1 {
 			post.Sent = sent[0]
 			r.keep(post, 0)
+		}
+	}
+}
+
+// toolChart is the hook of a picture that server's tool, called by the
+// model with arguments (its JSON), drew: under the model's answer, if it
+// is that one picture in one message, 🔄 alone (the arguments name no
+// choices), and the post remembered, so a press calls the tool again and
+// puts its own text under the new chart. nil if the arguments can't be
+// read.
+func (r *reruns) toolChart(server, tool, arguments string) func(*feature.Post) {
+	args := map[string]any{}
+	if strings.TrimSpace(arguments) != "" && json.Unmarshal([]byte(arguments), &args) != nil {
+		return nil
+	}
+	return func(p *feature.Post) {
+		if len(p.Pictures) != 1 || !r.h.Net(p.Chat).Caps.Buttons || !r.oneMessage(feature.Action{Answer: p.Text, Pictures: p.Pictures}, p.Chat) {
+			return
+		}
+		p.Markup.Buttons = buttons(nil, "")
+		post := rerunPost{Chat: p.Chat, Server: server, Picture: true, Tool: tool, Arguments: args, Caption: true}
+		p.OnSent = func(sent []int64, dropped bool) {
+			if !dropped && len(sent) == 1 {
+				post.Sent = sent[0]
+				r.keep(post, 0)
+			}
 		}
 	}
 }
@@ -360,8 +390,10 @@ func (r *reruns) redrawn(p feature.Press, post rerunPost, cmd rerunCmd, act feat
 	return ""
 }
 
-// redraw makes a feed item's chart again, with value as its arg if chose,
-// else as it was, and edits the post: the item's text over the new chart.
+// redraw makes a chart again, with value as its arg if chose, else as it
+// was, and edits the post: the item's text over the new chart, or, for a
+// chart in a model's answer, the tool's text for its user, left out if it
+// is too long for a caption.
 func (r *reruns) redraw(ctx context.Context, p feature.Press, post rerunPost, value string, chose bool) (string, bool) {
 	draw, known := r.charts[post.Server]
 	switch {
@@ -377,14 +409,20 @@ func (r *reruns) redraw(ctx context.Context, p feature.Press, post rerunPost, va
 	if chose {
 		args[post.Arg] = value
 	}
-	pics := draw(ctx, post.Tool, args)
-	if len(pics) == 0 {
+	act := draw(ctx, post.Tool, args)
+	if len(act.Pictures) == 0 {
 		return "The chart couldn't be drawn just now.", true
+	}
+	pics, text := act.Pictures[:1], post.Text
+	if post.Caption {
+		if text = act.Answer; !r.oneMessage(feature.Action{Answer: text, Pictures: pics}, p.Chat) {
+			text = ""
+		}
 	}
 	next := post
 	next.Arguments = args
 	current, _ := args[post.Arg].(string)
-	r.h.Post(feature.Post{Chat: p.Chat, Text: post.Text, Pictures: pics[:1], Edit: p.Sent,
+	r.h.Post(feature.Post{Chat: p.Chat, Text: text, Pictures: pics, Edit: p.Sent,
 		Markup: feature.Markup{Buttons: buttons(post.Values, current)},
 		OnSent: func(sent []int64, dropped bool) {
 			if len(sent) == 1 {

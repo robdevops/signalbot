@@ -198,8 +198,10 @@ func (fs *feeds) add(server, title string, cfg feedConfig, c conn, has map[strin
 	fs.mu.Lock()
 	fs.byCmd[f.command] = f
 	if fs.again != nil {
-		fs.again.charts[server] = func(ctx context.Context, tool string, args map[string]any) []feature.Picture {
-			return fs.chart(ctx, f, tool, args)
+		if _, drawn := fs.again.charts[server]; !drawn { // a plain server's own draws within its calls' places
+			fs.again.charts[server] = func(ctx context.Context, tool string, args map[string]any) feature.Action {
+				return fs.chart(ctx, f, tool, args)
+			}
 		}
 	}
 	fs.mu.Unlock()
@@ -345,7 +347,7 @@ func (fs *feeds) send(ctx context.Context, f *feed, it feedItem, subs []feedSub)
 	}
 	var pics []feature.Picture
 	if it.Chart != nil {
-		pics = fs.chart(ctx, f, it.Chart.Tool, it.Chart.Arguments)
+		pics = fs.chart(ctx, f, it.Chart.Tool, it.Chart.Arguments).Pictures
 	}
 	for _, s := range want {
 		p := feature.Post{Chat: s.Chat, Label: f.title, Text: text, Pictures: pics, Markup: feature.Markup{Silent: !s.loud(it.Kind), LinkTexts: f.linkTexts}}
@@ -356,12 +358,12 @@ func (fs *feeds) send(ctx context.Context, f *feed, it feedItem, subs []feedSub)
 	}
 }
 
-// chart is the pictures tool draws with args, if f's server has it; none
-// if it can't.
-func (fs *feeds) chart(ctx context.Context, f *feed, tool string, args map[string]any) []feature.Picture {
+// chart is what tool draws with args, its pictures and text for its user,
+// if f's server has it; nothing if it can't.
+func (fs *feeds) chart(ctx context.Context, f *feed, tool string, args map[string]any) feature.Action {
 	if !f.has[tool] {
 		logx.Ctx(ctx).Warnf("MCP server %s: a feed item's chart names tool %q, which the server doesn't have", f.server, txt.Clamp(tool, 64))
-		return nil
+		return feature.Action{}
 	}
 	if args == nil {
 		args = map[string]any{}
@@ -372,9 +374,9 @@ func (fs *feeds) chart(ctx context.Context, f *feed, tool string, args map[strin
 	var r directResult
 	if err != nil || json.Unmarshal(res, &r) != nil || r.IsError {
 		logx.Ctx(ctx).Warnf("MCP server %s: a feed item's chart couldn't be drawn", f.server)
-		return nil
+		return feature.Action{}
 	}
-	return r.action(logx.Ctx(ctx), f.server).Pictures
+	return r.action(logx.Ctx(ctx), f.server)
 }
 
 // chat answers /alerts with args in m's chat: on, off, sound on or off,

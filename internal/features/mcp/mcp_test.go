@@ -98,6 +98,7 @@ type fakeMCP struct {
 	feed     string   // the text of resource feed://items
 	meta     []string // each call's _meta, as sent
 	extra    string   // more tools for the second tools/list page, each starting with a comma
+	broken   bool     // tool chart fails
 }
 
 func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -208,6 +209,13 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			result = `{"content":[{"type":"text","text":"{\"rain\":3}"},{"type":"text","text":"for the model","annotations":{"audience":["assistant"]}},` +
 				`{"type":"image","mimeType":"image/png","data":"` + tinyPNG() + `","annotations":{"audience":["assistant"]}},` +
 				`{"type":"text","text":"3 mm of rain","annotations":{"audience":["user"]}}]}`
+		case p.Name == "chart" && f.broken:
+			result = `{"content":[{"type":"text","text":"broke"}],"isError":true}`
+		case p.Name == "chart": // a picture, words for the model, and a caption for its user with the arguments
+			caption, _ := json.Marshal("chart " + string(args))
+			result = `{"content":[{"type":"image","mimeType":"image/png","data":"` + tinyPNG() + `"},` +
+				`{"type":"text","text":"for the model","annotations":{"audience":["assistant"]}},` +
+				`{"type":"text","text":` + string(caption) + `,"annotations":{"audience":["user"]}}]}`
 		case p.Name == "pic":
 			result = `{"content":[{"type":"image","data":"x"},{"type":"image","mimeType":"image/png","data":"` + tinyPNG() + `"},{"type":"text","text":"caption"}]}`
 		default:
@@ -1416,7 +1424,7 @@ func TestKeyboardDownAndNoState(t *testing.T) {
 	if got := dm("/alerts"); !got.IsZero() {
 		t.Errorf("/alerts %+v", got)
 	}
-	if !strings.Contains(log.String(), "feeds are off") || !strings.Contains(log.String(), "direct commands and feed charts have no buttons") {
+	if !strings.Contains(log.String(), "feeds are off") || !strings.Contains(log.String(), "direct commands and charts have no buttons") {
 		t.Errorf("log %q", log.String())
 	}
 }
@@ -2183,3 +2191,115 @@ type nopStore struct{}
 
 func (nopStore) Load(any) (bool, error) { return false, nil }
 func (nopStore) Save(any) error         { return nil }
+
+// A plain server's chart in the model's answer gets 🔄, where the network
+// has buttons and the answer is that one picture in one message: a press
+// calls the tool again with the same arguments and edits the post, the
+// tool's caption for its user in place of the model's words, after a
+// restart too.
+func TestToolChartButton(t *testing.T) {
+	fake := &fakeMCP{extra: `,{"name":"chart"}`}
+	config := `{"mcpServers":{"eco":{"url":"` + serve(t, fake) + `","allowed_tools":["chart"]}}}`
+	dir := t.TempDir()
+	withButtons := func(h *featuretest.Host) {
+		h.Bot.Caps.Buttons, h.Bot.Caps.Caption, h.Settings["STATE_DIRECTORY"] = true, 1024, dir
+	}
+	h, _, err := register(t, config, withButtons)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	alice := feature.Chat{User: "alice"}
+	out, pics, err := tools(h)["eco__chart"].Run(ctx, `{"period":"3h"}`)
+	if err != nil || len(pics) != 1 || pics[0].Post == nil || !strings.Contains(out, "for the model") {
+		t.Fatalf("run %q, %d pictures, %v", out, len(pics), err)
+	}
+	labels := func(rows [][]feature.Button) (s []string) {
+		for _, row := range rows {
+			for _, b := range row {
+				s = append(s, b.Label+"="+b.Data)
+			}
+		}
+		return s
+	}
+	two := feature.Post{Chat: alice, Text: "two", Pictures: []feature.Picture{pics[0], pics[0]}}
+	pics[0].Post(&two)
+	long := feature.Post{Chat: alice, Text: strings.Repeat("x", 1025), Pictures: pics}
+	pics[0].Post(&long)
+	if two.Markup.Buttons != nil || two.OnSent != nil || long.Markup.Buttons != nil {
+		t.Fatalf("two pictures %+v, too long %+v", two.Markup, long.Markup)
+	}
+	post := feature.Post{Chat: alice, Text: "Air quality, past 3 hours", Pictures: pics}
+	pics[0].Post(&post)
+	if l := labels(post.Markup.Buttons); !slices.Equal(l, []string{"🔄=rerun"}) || post.OnSent == nil {
+		t.Fatalf("buttons %q", l)
+	}
+	post.OnSent([]int64{40}, false)
+	if a, ok := h.Press(ctx, feature.Press{Chat: alice, Sent: 41, Data: "rerun"}); ok {
+		t.Errorf("a press under another message was taken: %q", a)
+	}
+	if a, ok := h.Press(ctx, feature.Press{Chat: alice, Sent: 40, Data: "rerun"}); !ok || a != "" {
+		t.Fatalf("press %q %v", a, ok)
+	}
+	p := h.Posts()
+	if len(p) != 1 || p[0].Edit != 40 || p[0].Text != `chart {"period":"3h"}` || len(p[0].Pictures) != 1 || !slices.Equal(labels(p[0].Markup.Buttons), []string{"🔄=rerun"}) {
+		t.Fatalf("posts %+v", p)
+	}
+	p[0].OnSent([]int64{42}, false) // as a network that sends an edit anew
+	fake.mu.Lock()
+	fake.broken = true
+	fake.mu.Unlock()
+	if a, ok := h.Press(ctx, feature.Press{Chat: alice, Sent: 42, Data: "rerun"}); !ok || a != "The chart couldn't be drawn just now." || len(h.Posts()) != 1 {
+		t.Fatalf("failed redraw: %q %v, %d posts", a, ok, len(h.Posts()))
+	}
+	fake.mu.Lock()
+	fake.broken = false
+	fake.mu.Unlock()
+	h.Stop()
+
+	h, _, err = register(t, config, withButtons) // restarted
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := h.Press(ctx, feature.Press{Chat: alice, Sent: 42, Data: "rerun"}); !ok || a != "" {
+		t.Fatalf("press after a restart %q %v", a, ok)
+	}
+	if p := h.Posts(); len(p) != 1 || p[0].Edit != 42 || p[0].Text != `chart {"period":"3h"}` {
+		t.Fatalf("after a restart %+v", p)
+	}
+	h.Stop()
+
+	other := `{"mcpServers":{"other":{"url":"` + serve(t, fake) + `","allowed_tools":["chart"]}}}`
+	h, _, err = register(t, other, withButtons) // the server gone
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := h.Press(ctx, feature.Press{Chat: alice, Sent: 42, Data: "rerun"}); !ok || a != "That button no longer works." {
+		t.Errorf("unknown server: %q %v", a, ok)
+	}
+	h.Stop()
+
+	h, _, err = register(t, config) // a network without buttons
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pics, _ = tools(h)["eco__chart"].Run(ctx, `{}`)
+	if len(pics) != 1 || pics[0].Post != nil {
+		t.Fatalf("without buttons: %d pictures, hook %v", len(pics), len(pics) == 1 && pics[0].Post != nil)
+	}
+}
+
+// A kept post's caption mark round-trips, and a post saved before it
+// existed reads as before: a feed item's chart, redrawn under its text.
+func TestRerunPostCaptionSaved(t *testing.T) {
+	var old []rerunPost
+	if err := json.Unmarshal([]byte(`[{"chat":{"user":"a"},"sent":7,"server":"eco","picture":true,"tool":"chart","text":"Heavy rain"}]`), &old); err != nil ||
+		len(old) != 1 || old[0].Caption || old[0].Text != "Heavy rain" {
+		t.Fatalf("old %+v, %v", old, err)
+	}
+	data, _ := json.Marshal([]rerunPost{{Server: "eco", Tool: "chart", Picture: true, Caption: true}})
+	var back []rerunPost
+	if err := json.Unmarshal(data, &back); err != nil || !strings.Contains(string(data), `"caption":true`) || len(back) != 1 || !back[0].Caption {
+		t.Fatalf("saved %s, read %+v, %v", data, back, err)
+	}
+}

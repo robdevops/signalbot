@@ -101,6 +101,53 @@ func TestReplyPictures(t *testing.T) {
 	equal(t, "history", contents(r)[:4], []string{"user: draw", "assistant: [sent a picture]\n[sent an image]\n", "user: snap", "assistant: [sent an image]\nDone"})
 }
 
+// A tool's picture with a Post hook gives the model's reply its buttons
+// and is told what was sent, when it is the reply's only picture; history
+// keeps the reply as ever.
+func TestReplyPictureHook(t *testing.T) {
+	var told atomic.Int64
+	hook := func(p *feature.Post) {
+		if p.Text != "Done" || len(p.Pictures) != 1 {
+			t.Errorf("hook saw %q, %d pictures", p.Text, len(p.Pictures))
+		}
+		p.Markup.Buttons = [][]feature.Button{{{Label: "🔄", Data: "rerun"}}}
+		p.OnSent = func(sent []int64, dropped bool) {
+			if !dropped && len(sent) == 1 {
+				told.Store(sent[0])
+			}
+		}
+	}
+	tool := func(name string, pics ...feature.Picture) feature.Tool {
+		return feature.Tool{Name: name, Run: func(context.Context, string) (string, []feature.Picture, error) { return "drawn", pics, nil }}
+	}
+	h := start(t, options{tools: true, features: func(b *Bot) {
+		b.OfferTools(feature.ToolGroup{Names: []string{"pictures"}, Tools: []feature.Tool{
+			tool("one", feature.Picture{Data: png, Post: hook}),
+			tool("two", feature.Picture{Data: png, Post: hook}, feature.Picture{Data: png, Post: hook}),
+			tool("plain", feature.Picture{Data: png}),
+		}})
+	}})
+	h.answer(toolCall("one"), text("Done"))
+	h.receive(dm("one"))
+	s := h.nextSend()
+	if s.text != "Done" || len(s.images) != 1 || len(s.markup.Buttons) != 1 {
+		t.Fatalf("sent %+v", s)
+	}
+	h.eventually("the hook told what was sent", func() bool { return told.Load() != 0 })
+	h.answer(toolCall("two"), text("Done"))
+	h.receive(dm("two"))
+	if s := h.nextSend(); len(s.images) != 2 || s.markup.Buttons != nil {
+		t.Fatalf("two pictures sent %+v", s)
+	}
+	h.answer(toolCall("plain"), text("Done"))
+	h.receive(dm("plain"))
+	if s := h.nextSend(); len(s.images) != 1 || s.markup.Buttons != nil {
+		t.Fatalf("a picture without a hook sent %+v", s)
+	}
+	r, _ := h.ask(dm("again"))
+	equal(t, "history", contents(r)[:2], []string{"user: one", "assistant: [sent an image]\nDone"})
+}
+
 // A photo alone is answered only when a hook adds something to it.
 func TestPhotoAnsweredWhenAHookAdds(t *testing.T) {
 	var media []byte

@@ -162,6 +162,11 @@ type Picture struct {
 	Name        string // its file name without the extension, e.g. a title; "" lets the network choose
 	Caption     string // sent in place of the reply's text
 	HistoryNote string // what history keeps of it; "" keeps "[sent an image]"
+	// Post, if set, is told of the post a model's reply goes out in when
+	// this is the reply's only picture, before it is sent, and may give it
+	// Markup and OnSent (a tool's, to put buttons under it). Ignored
+	// anywhere else.
+	Post func(*Post)
 }
 
 // Usage is what the model has cost: in one chat today, against the daily

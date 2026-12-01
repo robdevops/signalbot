@@ -433,5 +433,5 @@ func (b *Bot) delivered(ctx context.Context, msg feature.Message) {
 	if b.ai != nil { // with no model, nothing would read it
 		b.chats.Add(key, b.now(), msg.Expires, chats.Entry{Role: "user", Content: cmp.Or(msg.Name, "someone") + ": " + msg.Text, Context: true, Refs: []chats.Ref{p}})
 	}
-	b.sendKept(key, p, msg.Chat, msg.Text, nil, known)
+	b.sendKept(key, p, msg.Chat, msg.Text, nil, known, feature.Markup{})
 }

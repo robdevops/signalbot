@@ -142,10 +142,12 @@ func Register(h feature.Host) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.Go(func(life context.Context) { <-life.Done(); cancel() })
-	var again *reruns // with buttons, direct commands' and feed charts' posts, to make again
-	if h.Info().Caps.Buttons && slices.ContainsFunc(slices.Collect(maps.Values(servers)), func(s server) bool { return plainDirects(s) || s.Feed != nil }) {
+	var again *reruns // with buttons, direct commands' and charts' posts, to make again
+	if h.Info().Caps.Buttons && slices.ContainsFunc(slices.Collect(maps.Values(servers)), func(s server) bool {
+		return plainDirects(s) || s.Feed != nil || s.Addon == nil && h.Info().Model != "" // a plain server's charts in the model's answers
+	}) {
 		if store, err := h.Store("mcp-posts"); err != nil {
-			logx.Errorf("direct commands and feed charts have no buttons: their posts can't be kept: %v", err)
+			logx.Errorf("direct commands and charts have no buttons: their posts can't be kept: %v", err)
 		} else {
 			again = newReruns(h, store)
 			h.OnPress(again.press)
@@ -572,7 +574,13 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			g.Names = append(g.Names, t.Name)
 			g.Tools = append(g.Tools, feature.Tool{Name: model, Description: t.Description, Schema: t.Schema,
 				Run: func(ctx context.Context, args string) (string, []feature.Picture, error) {
-					return call(ctx, c, t.Name, args)
+					out, pics, err := call(ctx, c, t.Name, args)
+					if again != nil && cfg.Addon == nil { // a plain server's chart: 🔄 under it, if it is the answer's one picture
+						for i := range pics {
+							pics[i].Post = again.toolChart(name, t.Name, args)
+						}
+					}
+					return out, pics, err
 				}})
 		}
 		label := name
@@ -599,6 +607,14 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 		has := map[string]bool{}
 		for _, t := range listed {
 			has[t.Name] = true
+		}
+		if plain != nil && again != nil { // its charts in the model's answers are drawn again by its tools
+			again.charts[name] = func(ctx context.Context, tool string, args map[string]any) feature.Action {
+				if !has[tool] {
+					return feature.Action{}
+				}
+				return plain.draw(ctx, tool, args)
+			}
 		}
 		for _, n := range slices.Sorted(maps.Keys(cfg.ChatCommands)) {
 			cc := cfg.ChatCommands[n]

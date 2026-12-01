@@ -73,6 +73,18 @@ func (d *plainDirect) run(ctx context.Context, m feature.Message, name string, c
 	return act
 }
 
+// draw calls tool with args for a chart's 🔄, in a place of its own, and
+// is what comes back; nothing if it failed or no place was free.
+func (d *plainDirect) draw(ctx context.Context, tool string, args map[string]any) feature.Action {
+	act, _, done := d.invoke(ctx, "a chart's 🔄", "a chart's 🔄 called "+tool, chatCommand{}, "tools/call",
+		map[string]any{"name": tool, "arguments": args}, false)
+	if !done {
+		return feature.Action{}
+	}
+	act.Markup = feature.Markup{}
+	return act
+}
+
 // take takes a place for a call, at once for one typed, which a person is
 // waiting on, or, for a scheduled one, as soon as one is free before ctx
 // ends, so the reports due at the same time take turns.
