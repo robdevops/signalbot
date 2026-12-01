@@ -481,7 +481,7 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 		return "A schedule can't make schedules."
 	}
 	if bad := badPlaceholder(r.text); bad != "" {
-		return bad + " has no such date: write it as {years since 2022-08-18}."
+		return bad + " isn't a date I can read: write it as {years since 2022-08-18}."
 	}
 	now := s.now()
 	e := &entry{User: m.Sender, Text: r.text, Start: r.start, start: r.at, every: r.every}

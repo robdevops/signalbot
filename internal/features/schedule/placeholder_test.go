@@ -42,8 +42,13 @@ func TestFillYearsSince(t *testing.T) {
 func TestPlaceholderInASchedule(t *testing.T) {
 	w := newWorld(t).start()
 	if got := w.dm(`/schedule "Happy {years since 2022-02-30}!" 2030-08-18 08:30 every year`); !strings.HasPrefix(got,
-		"{years since 2022-02-30} has no such date") {
+		"{years since 2022-02-30} isn't a date I can read") {
 		t.Errorf("a bad date: %q", got)
+	}
+	for _, bad := range []string{"{years since 2022-8-18}", "{Years Since 18/08/2022}", "{years since}"} {
+		if got := w.dm(`/schedule "Happy ` + bad + `!" 2030-08-18 08:30 every year`); !strings.HasPrefix(got, bad+" isn't a date I can read") {
+			t.Errorf("%s: %q", bad, got)
+		}
 	}
 	if got := w.dm(`/schedule "Happy {years since 2022-08-18} birthday!" 2030-08-18 08:30 every year`); !strings.HasPrefix(got, "Scheduled") {
 		t.Fatalf("got %q", got)

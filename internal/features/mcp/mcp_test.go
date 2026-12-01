@@ -316,7 +316,7 @@ func TestLoad(t *testing.T) {
 		`{"mcpServers":{"w":{"url":"u","feed":{"command":"a"}}}}`:                                                            `: MCP server "w": feed needs a resource`,
 		`{"mcpServers":{"w":{"url":"u","feed":{"uri":"a"}}}}`:                                                                `: MCP server "w": feed: unknown setting "uri" (settings are resource, command, dms)`,
 		`{"mcpServers":{"w":{"url":"u","feed":{"resource":"a","dms":"yes"}}}}`:                                               `: MCP server "w": feed: dms is on or off, not "yes"`,
-		`{"mcpServers":{"w":{"url":"u","allowedTools":["t"]}}}`:                                                              `: MCP server "w": unknown setting "allowedTools" (settings are url, headers, command, args, env, allowed_tools, blocked_tools, instructions, keywords, chat_commands, disabled, addon, name, feed, keyboard, silent)`,
+		`{"mcpServers":{"w":{"url":"u","allowedTools":["t"]}}}`:                                                              `: MCP server "w": unknown setting "allowedTools" (settings are url, headers, command, args, env, allowed_tools, blocked_tools, instructions, keywords, chat_commands, disabled, addon, name, feed, keyboard, silent, link_texts)`,
 		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","requireArg":true}}}}}`:                              `: MCP server "w": chat command "x": unknown setting "requireArg" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed)`,
 		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","timeout":"30s"}}}}}`:                                `: MCP server "w": chat command "x" has a timeout, which only a direct command takes`,
 		`{"mcpServers":{"w":{"command":"c","addon":{},"chat_commands":{"x":{"tool":"t","direct":true,"timeout":"3m"}}}}}`:    `: MCP server "w": chat command "x": timeout "3m" isn't a time from 1s to 2m, such as 15s or 1m`,
@@ -1004,6 +1004,23 @@ func TestPlainDirectSilent(t *testing.T) {
 		got := h.Message(context.Background(), feature.Message{Chat: feature.Chat{User: "alice"}, Sender: "alice", Text: "/say", Addressed: true, Timestamp: 1})
 		if got.Answer != "echo {}" || got.Markup.Silent != silent {
 			t.Errorf("silent %t: %+v", silent, got)
+		}
+	}
+}
+
+// With link_texts, a server's direct answers ask a network that writes
+// links as "text (url)" to show only the texts of a message with many;
+// without, they don't.
+func TestPlainDirectLinkTexts(t *testing.T) {
+	url := serve(t, &fakeMCP{})
+	for _, on := range []bool{true, false} {
+		h, _, err := register(t, fmt.Sprintf(`{"mcpServers":{"fake":{"url":"%s","link_texts":%t,"chat_commands":{"say":{"tool":"echo","direct":true}}}}}`, url, on))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := h.Message(context.Background(), feature.Message{Chat: feature.Chat{User: "alice"}, Sender: "alice", Text: "/say", Addressed: true, Timestamp: 1})
+		if got.Answer != "echo {}" || got.Markup.LinkTexts != on {
+			t.Errorf("link_texts %t: %+v", on, got)
 		}
 	}
 }

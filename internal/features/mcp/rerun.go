@@ -251,13 +251,13 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 	case !r.oneMessage(act, p.Chat):
 		// Too much for one message: sent anew, without buttons, and the
 		// post stays as it was, its buttons working.
-		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Markup: feature.Markup{Silent: cmd.d.silent}})
+		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Markup: feature.Markup{Silent: cmd.d.silent, LinkTexts: cmd.d.linkTexts}})
 	case next.Picture != post.Picture:
 		// A picture where there was none, or none where there was one: a
 		// message can't become the other, so it is a new post, with its own
 		// buttons, and the old one keeps its own.
 		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures,
-			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value), Silent: cmd.d.silent},
+			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value), Silent: cmd.d.silent, LinkTexts: cmd.d.linkTexts},
 			OnSent: func(sent []int64, dropped bool) {
 				if !dropped && len(sent) == 1 {
 					next.Sent = sent[0]
@@ -266,7 +266,7 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 			}})
 	default:
 		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Edit: p.Sent,
-			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value), Silent: cmd.d.silent},
+			Markup: feature.Markup{Buttons: cmdButtons(cmd.c, value), Silent: cmd.d.silent, LinkTexts: cmd.d.linkTexts},
 			OnSent: func(sent []int64, dropped bool) {
 				if len(sent) == 1 {
 					next.Sent = sent[0]
@@ -332,7 +332,7 @@ func (r *reruns) refused(ctx context.Context, p feature.Press, name string, c ch
 func (r *reruns) redrawn(p feature.Press, post rerunPost, cmd rerunCmd, act feature.Action, onPress string) string {
 	next := post
 	next.Picture, next.OnPress = len(act.Pictures) > 0, onPress
-	markup := feature.Markup{Buttons: act.Markup.Buttons, Silent: cmd.d.silent}
+	markup := feature.Markup{Buttons: act.Markup.Buttons, Silent: cmd.d.silent, LinkTexts: cmd.d.linkTexts}
 	keep := func(old int64) func([]int64, bool) {
 		return func(sent []int64, dropped bool) {
 			switch {
@@ -349,7 +349,7 @@ func (r *reruns) redrawn(p feature.Press, post rerunPost, cmd rerunCmd, act feat
 	case !r.oneMessage(act, p.Chat):
 		// Too much for one message: sent anew, without buttons, and the
 		// post stays as it was, its buttons working.
-		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Markup: feature.Markup{Silent: cmd.d.silent}})
+		r.h.Post(feature.Post{Chat: p.Chat, Text: act.Answer, Pictures: act.Pictures, Markup: feature.Markup{Silent: cmd.d.silent, LinkTexts: cmd.d.linkTexts}})
 	case next.Picture != post.Picture:
 		// A message can't turn from text into a picture, or back: a new
 		// post, with its own buttons; the old one keeps its own.

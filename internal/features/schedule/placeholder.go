@@ -10,12 +10,22 @@ import (
 // and spacing, which a schedule's text may hold, such as for a birthday.
 var yearsSince = regexp.MustCompile(`(?i)\{\s*years\s+since\s+(\d{4}-\d{2}-\d{2})\s*\}`)
 
-// badPlaceholder is the first {years since …} in text whose date isn't one,
-// such as 2022-02-30; "" if every one is.
+// anyYearsSince is any {years since …}, however its date is written, so
+// that one the placeholder can't read is refused rather than posted as it
+// is.
+var anyYearsSince = regexp.MustCompile(`(?i)\{\s*years\s+since\b[^{}]*\}`)
+
+// badPlaceholder is the first {years since …} in text whose date isn't
+// one written as YYYY-MM-DD, such as 2022-8-18 or 2022-02-30; "" if every
+// one is.
 func badPlaceholder(text string) string {
-	for _, m := range yearsSince.FindAllStringSubmatch(text, -1) {
-		if _, err := time.Parse(time.DateOnly, m[1]); err != nil {
-			return m[0]
+	for _, m := range anyYearsSince.FindAllString(text, -1) {
+		d := yearsSince.FindStringSubmatch(m)
+		if d == nil {
+			return m
+		}
+		if _, err := time.Parse(time.DateOnly, d[1]); err != nil {
+			return m
 		}
 	}
 	return ""

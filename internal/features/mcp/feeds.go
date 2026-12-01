@@ -146,6 +146,7 @@ type feed struct {
 	kinds                            []feedKind      // as the last read had them; under feeds.mu
 	failing                          bool            // its last read failed
 	dmsOn                            bool            // a DM is subscribed from its first message (feed "dms": "on")
+	linkTexts                        bool            // its server's link_texts
 }
 
 func newFeeds(h feature.Host, store feature.Store) *feeds {
@@ -184,9 +185,9 @@ func (fs *feeds) state(server string) *feedState {
 
 // add starts server's feed, read every feedEvery, and registers its
 // command, returned as "/name", or "" if it can't be.
-func (fs *feeds) add(server, title string, cfg feedConfig, c conn, has map[string]bool) string {
+func (fs *feeds) add(server, title string, cfg feedConfig, c conn, has map[string]bool, linkTexts bool) string {
 	f := &feed{server: server, title: title, command: strings.ToLower(cmp.Or(strings.TrimPrefix(strings.TrimSpace(cfg.Command), "/"), "alerts")), resource: cfg.Resource, conn: c, has: has,
-		dmsOn: strings.EqualFold(strings.TrimSpace(cfg.DMs), "on")}
+		dmsOn: strings.EqualFold(strings.TrimSpace(cfg.DMs), "on"), linkTexts: linkTexts}
 	err := fs.h.Command(f.command, func(ctx context.Context, m feature.Message, args string) feature.Action {
 		return fs.chat(ctx, f, m, args)
 	})
@@ -347,7 +348,7 @@ func (fs *feeds) send(ctx context.Context, f *feed, it feedItem, subs []feedSub)
 		pics = fs.chart(ctx, f, it.Chart.Tool, it.Chart.Arguments)
 	}
 	for _, s := range want {
-		p := feature.Post{Chat: s.Chat, Label: f.title, Text: text, Pictures: pics, Markup: feature.Markup{Silent: !s.loud(it.Kind)}}
+		p := feature.Post{Chat: s.Chat, Label: f.title, Text: text, Pictures: pics, Markup: feature.Markup{Silent: !s.loud(it.Kind), LinkTexts: f.linkTexts}}
 		if fs.again != nil && len(pics) > 0 {
 			fs.again.chart(&p, f.server, it.Chart.Tool, maps.Clone(it.Chart.Arguments), it.Chart.Arg, it.Chart.Values)
 		}

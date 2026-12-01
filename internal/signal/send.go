@@ -37,7 +37,7 @@ func (c *Client) Prompt() string {
 // replyTo if it isn't 0. A failure is logged, as is a message signal-cli
 // says it could not deliver. Signal shows none of mk: no buttons, no
 // keyboard, and no silent send.
-func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, _ feature.Markup) (sent []int64) {
+func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
 	if n := utf8.RuneCountInString(text); n > maxReply {
 		log.Warnf("reply truncated from %d chars", n)
 	}
@@ -60,7 +60,7 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 	if len(audio) > 0 { // named plainly, so the file gives nothing away
 		attachments = append(attachments, "data:audio/mpeg;filename=clip.mp3;base64,"+base64.StdEncoding.EncodeToString(audio))
 	}
-	msg, ok := prepare(text, c.BotName())
+	msg, ok := prepare(text, c.BotName(), mk.LinkTexts)
 	known = c.withSelf(chat, known)
 	if !ok && len(attachments) == 0 {
 		log.Warnf("empty reply, nothing sent")
@@ -104,7 +104,7 @@ func (c *Client) Edit(chat feature.Chat, sent int64, text string, pics []feature
 	if len(pics) > 0 {
 		return c.Send(chat, text, pics, known, 0, nil, mk)
 	}
-	msg, ok := prepare(text, c.BotName())
+	msg, ok := prepare(text, c.BotName(), mk.LinkTexts)
 	if !ok {
 		log.Warnf("empty edit, nothing sent")
 		return nil
@@ -256,20 +256,22 @@ func (c *Client) Typing(chat feature.Chat) (stop func()) {
 	})
 }
 
-// manyLinks is the most [text](url) links a message shows with their URLs.
-// Signal can't put a link under its text, so each shows as "text (url)";
-// in a message with more, such as a list of stocks each linked to its
-// page, the URLs would bury the list, so only the texts are shown.
+// manyLinks is the most [text](url) links a message with Markup.LinkTexts
+// shows with their URLs. Signal can't put a link under its text, so each
+// shows as "text (url)"; in a message with more, such as a list of stocks
+// each linked to its page, the URLs would bury the list, so only the texts
+// are shown.
 const manyLinks = 3
 
 // prepare turns a reply into the message to send: its Markdown converted,
-// links as "text (url)", or as their text alone in a message with more
-// than manyLinks; without a leading @ and the bot's own name (an echo of
-// how it was addressed; elsewhere it is a mention), trimmed and capped at
-// maxReply; false if nothing is left. A bare URL is always kept.
-func prepare(reply, self string) (mdstyle.Text, bool) {
+// links as "text (url)", or with linkTexts as their text alone in a
+// message with more than manyLinks; without a leading @ and the bot's own
+// name (an echo of how it was addressed; elsewhere it is a mention),
+// trimmed and capped at maxReply; false if nothing is left. A bare URL is
+// always kept.
+func prepare(reply, self string, linkTexts bool) (mdstyle.Text, bool) {
 	s := mdstyle.Parse(reply, true)
-	if len(s.Links) <= manyLinks {
+	if !linkTexts || len(s.Links) <= manyLinks {
 		s = mdstyle.Parse(reply, false)
 	}
 	s.Links = nil
