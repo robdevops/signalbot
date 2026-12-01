@@ -879,7 +879,8 @@ func TestListedByNumber(t *testing.T) {
 func TestListGroupedByCommand(t *testing.T) {
 	w := newWorld(t).start()
 	for _, text := range []string{`"tea" 2030-01-16 09:00`, `"/movers close" 2030-01-16 09:00`, `"/forecast Paris" 2030-01-16 09:00`,
-		`"/Movers premarket" 2030-01-16 09:00`, `"/forecast@Botty Rome" 2030-01-16 09:00`, `"lunch" 2030-01-16 09:00`} {
+		`"/Movers premarket" 2030-01-16 09:00`, `"/forecast@Botty Rome" 2030-01-16 09:00`, `"lunch" 2030-01-16 09:00`,
+		`"@Botty /forecast Oslo" 2030-01-16 09:00`, `"//x" 2030-01-16 09:00`} {
 		if got := w.dm("/schedule " + text); !strings.HasPrefix(got, "Scheduled") {
 			t.Fatalf("%s: %q", text, got)
 		}
@@ -892,5 +893,6 @@ func TestListGroupedByCommand(t *testing.T) {
 		}
 	}
 	equal(t, "list", order, []string{"Your schedules:", "**/movers**", `2. "/movers close"`, `4. "/Movers premarket"`,
-		"**/forecast**", `3. "/forecast Paris"`, `5. "/forecast@Botty Rome"`, "**Reminders**", `1. "tea"`, `6. "lunch"`})
+		"**/forecast**", `3. "/forecast Paris"`, `7. "@Botty /forecast Oslo"`, "**Reminders**", `1. "tea"`,
+		`5. "/forecast@Botty Rome"`, `6. "lunch"`, `8. "//x"`})
 }

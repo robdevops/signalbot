@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -530,6 +531,14 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 // of the bot, which the core strips when the text is delivered. It matches
 // them as the core does: the longest name first, on a word boundary.
 func (s *scheduler) schedulesItself(chat feature.Chat, text string) bool {
+	name, ok := s.runs(chat, text)
+	return ok && slices.Contains(commands, name)
+}
+
+// runs is the /command text runs when it is delivered in chat, after
+// any leading @mentions of the bot, which the core takes out first; ok is
+// false for text that doesn't start with one.
+func (s *scheduler) runs(chat feature.Chat, text string) (string, bool) {
 	names := []string{"@" + s.h.Net(chat).Bot, "@signalbot"}
 	slices.SortFunc(names, func(a, b string) int { return utf8.RuneCountInString(b) - utf8.RuneCountInString(a) })
 	for t := strings.TrimSpace(text); ; {
@@ -541,7 +550,7 @@ func (s *scheduler) schedulesItself(chat feature.Chat, text string) bool {
 		}
 		if !ok {
 			name, _, ok := feature.ParseCommand(t)
-			return ok && slices.Contains(commands, name)
+			return name, ok
 		}
 		t = strings.TrimSpace(rest)
 	}
@@ -661,8 +670,9 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 	var b strings.Builder
 	b.WriteString("Your schedules:")
 	section := ""
-	for _, e := range grouped(mine) {
-		if h := heading(e.Text); h != section {
+	ordered, heads := s.grouped(mine)
+	for _, e := range ordered {
+		if h := heads[e]; h != section {
 			b.WriteString("\n\n**" + h + "**")
 			section = h
 		}
@@ -688,38 +698,43 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 	return b.String()
 }
 
-// heading is the group /schedule list shows a schedule under: the command
-// it runs, such as "/movers", or "Reminders" for a text to post.
-func heading(text string) string {
-	if name, _, ok := feature.ParseCommand(text); ok {
-		if name, _, _ = strings.Cut(name, "@"); name != "" { // Telegram's /command@bot
-			return "/" + txt.Clamp(name, 32)
-		}
+// heading is the group /schedule list shows e under: the command its text
+// starts with, such as "/movers" (after any @mention of the bot), or
+// "Reminders" for a text to post. Only a name a command can have counts,
+// so "/forecast@Botty" or "//x", which are posted as written, are
+// reminders.
+func (s *scheduler) heading(e *entry) string {
+	if name, ok := s.runs(e.chat(), e.Text); ok && commandName.MatchString(name) {
+		return "/" + name
 	}
 	return "Reminders"
 }
 
-// grouped is the schedules in the order /schedule list shows them: those
-// of each command together, the commands in the order of their first
-// schedule, then the reminders; each group in its own order.
-func grouped(mine []*entry) []*entry {
-	first := map[string]int{}
+// commandName is what a command's name may be (feature.Host.Command).
+var commandName = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+
+// grouped is the schedules in the order /schedule list shows them, each
+// with its heading: those of each command together, the commands in the
+// order of their first schedule, then the reminders; each group in its own
+// order.
+func (s *scheduler) grouped(mine []*entry) ([]*entry, map[*entry]string) {
+	heads, first := map[*entry]string{}, map[string]int{}
 	for i, e := range mine {
-		if h := heading(e.Text); h != "Reminders" {
-			if _, ok := first[h]; !ok {
-				first[h] = i
-			}
+		h := s.heading(e)
+		heads[e] = h
+		if _, ok := first[h]; !ok && h != "Reminders" {
+			first[h] = i
 		}
 	}
 	rank := func(e *entry) int {
-		if r, ok := first[heading(e.Text)]; ok {
+		if r, ok := first[heads[e]]; ok {
 			return r
 		}
 		return len(mine) // reminders last
 	}
 	out := slices.Clone(mine)
 	slices.SortStableFunc(out, func(a, b *entry) int { return cmp.Compare(rank(a), rank(b)) })
-	return out
+	return out, heads
 }
 
 // pause pauses (off) or resumes the user's schedule with the number their
