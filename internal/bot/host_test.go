@@ -420,6 +420,10 @@ func TestFallback(t *testing.T) {
 	if s := h.nextSend(); s.text != "fallback msft|" || !s.markup.Pin {
 		t.Fatalf("a scheduled one: %+v", s)
 	}
+	h.b.Deliver(feature.Message{Chat: feature.Chat{GroupID: groupID}, Sender: aliceID, Text: "/skip standup in 10 min"})
+	if s := h.nextSend(); s.text != "/skip standup in 10 min" {
+		t.Fatalf("a scheduled reminder the catch-all leaves isn't posted as written: %+v", s)
+	}
 }
 
 // A delivered message's Unpin and Pinned go with its Pin to the network,

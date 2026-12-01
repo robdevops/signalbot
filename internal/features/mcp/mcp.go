@@ -262,8 +262,8 @@ func load(path string) (map[string]server, error) {
 				return nil, bad("chat command %q: values without the arg they are for", txt.Clamp(n, 40))
 			case cc.Tool == "" && cc.Resource == "":
 				return nil, bad("chat command %q needs a tool", txt.Clamp(n, 40))
-			case cc.Fallback && !cc.Direct:
-				return nil, bad("chat command %q: fallback is for a direct command", txt.Clamp(n, 40))
+			case cc.Fallback && (!cc.Direct || s.Addon != nil):
+				return nil, bad("chat command %q: fallback is for a direct command of a server without an addon block", txt.Clamp(n, 40))
 			}
 			if cc.Fallback {
 				fallbacks = append(fallbacks, txt.Clamp(name, 40)+" /"+txt.Clamp(n, 40))
@@ -765,12 +765,20 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		logx.Warnf("MCP server %s: chat command skipped: %v", server, err)
 		return ""
 	}
-	if c.Fallback {
+	if c.Fallback && c.Direct && a == nil {
 		fallback := func(ctx context.Context, m feature.Message, word, args string) feature.Action {
-			if !tickerLike.MatchString(word) {
-				return feature.Action{} // left to the model
+			switch {
+			case !tickerLike.MatchString(word) || notTickers[word]:
+				return feature.Action{} // left to the bot, as an unknown word
+			case c.Allowed != nil && refusal(ctx, h, m, name, c.allowed) != "":
+				return feature.Action{} // not theirs to run: as if unknown, naming no command they didn't type
 			}
-			return run(ctx, m, strings.TrimSpace(word+" "+args))
+			act := plain.fallback(ctx, m, name, c, strings.TrimSpace(word+" "+args))
+			if !act.IsZero() {
+				act.Markup.Silent = act.Markup.Silent || base.Silent
+				act.Markup.LinkTexts = act.Markup.LinkTexts || base.LinkTexts
+			}
+			return act
 		}
 		if err := h.Fallback(fallback); err != nil {
 			logx.Warnf("MCP server %s: fallback of /%s skipped: %v", server, txt.Clamp(name, 40), err)
@@ -798,6 +806,10 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 // and the . - ^ = that tickers hold (BRK.B, ^GSPC, EURUSD=X); any other is
 // left to the model.
 var tickerLike = regexp.MustCompile(`^[\p{L}\p{N}.^=-]{1,32}$`)
+
+// notTickers are /words that are a chat network's own, never a ticker, so
+// a fallback never takes them: Telegram's Start button sends /start.
+var notTickers = map[string]bool{"start": true, "stop": true, "help": true, "settings": true, "menu": true, "cancel": true}
 
 // maxAbout caps a command's menu description, in characters: Discord's
 // limit, the shortest of the networks'.

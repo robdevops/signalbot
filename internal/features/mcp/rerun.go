@@ -236,7 +236,7 @@ func (r *reruns) press(ctx context.Context, p feature.Press) (answer string, ok 
 	if why := r.refused(ctx, p, post.Command, cmd.c); why != "" {
 		return why, true
 	}
-	act, onPress, done := cmd.d.call(ctx, post.Command, cmd.c, value, false)
+	act, onPress, done := cmd.d.call(ctx, post.Command, cmd.c, value, false, false)
 	if !done {
 		return act.Answer, true // told on the button, leaving the post as it was
 	}

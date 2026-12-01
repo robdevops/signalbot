@@ -181,7 +181,7 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		press, _ := p.Arguments["press"].(string)
 		switch {
-		case p.Arguments["empty"] == true:
+		case p.Arguments["empty"] == true, strings.HasPrefix(fmt.Sprint(p.Arguments["text"]), "zzz"):
 			result = `{"content":[]}`
 		case p.Arguments["page"] == "2": // a command's value whose result declares buttons
 			result = `{"content":[{"type":"text","text":"page 2"}]` + buttons("a") + `}`
@@ -1012,7 +1012,8 @@ func TestPlainDirectSilent(t *testing.T) {
 // word first in its text: /AAPL 1y as /profile aapl 1y; a registered
 // command, or a word no ticker could be, is left alone.
 func TestPlainFallback(t *testing.T) {
-	url := serve(t, &fakeMCP{})
+	fake := &fakeMCP{}
+	url := serve(t, fake)
 	h, _, err := register(t, `{"mcpServers":{"fin":{"url":"`+url+`","silent":true,"chat_commands":{
 		"profile":{"tool":"echo","direct":true,"arg":"text","fallback":true},
 		"price":{"tool":"echo","direct":true,"arg":"text"}}}}}`)
@@ -1032,6 +1033,8 @@ func TestPlainFallback(t *testing.T) {
 		"/profile TSLA": `echo {"text":"TSLA"}`,
 		"/what?":        "",
 		"AAPL":          "",
+		"/zzz":          "", // nothing for it: left to the model
+		"/start":        "", // Telegram's Start button
 	} {
 		got := say(text)
 		if got.Answer != want {
@@ -1041,6 +1044,25 @@ func TestPlainFallback(t *testing.T) {
 			t.Errorf("%q: not silent", text)
 		}
 	}
+	if got := say("/zzz"); !got.IsZero() {
+		t.Errorf("nothing for a word isn't left to the model: %+v", got)
+	}
+	fake.mu.Lock()
+	meta := slices.Clone(fake.meta)
+	fake.mu.Unlock()
+	if !slices.ContainsFunc(meta, func(m string) bool { return strings.Contains(m, `"io.github.robdevops.signalbot/fallback":true`) }) ||
+		!slices.ContainsFunc(meta, func(m string) bool { return !strings.Contains(m, "fallback") }) {
+		t.Errorf("_meta %v: the catch-all's calls say so, the command's don't", meta)
+	}
+	f := &fakeMCP{}
+	h, _, err = register(t, `{"mcpServers":{"fin":{"url":"`+serve(t, f)+`","chat_commands":{
+		"profile":{"tool":"echo","direct":true,"arg":"text","fallback":true,"allowed":"none"}}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := say("/AAPL"); !got.IsZero() || len(f.meta) != 0 {
+		t.Errorf("a word for a command they may not run: %+v, calls %v", got, f.meta)
+	}
 	// Two fallbacks: a config error naming both.
 	_, _, err = register(t, `{"mcpServers":{"a":{"url":"`+url+`","chat_commands":{"x":{"tool":"echo","direct":true,"fallback":true}}},
 		"b":{"url":"`+url+`","chat_commands":{"y":{"tool":"echo","direct":true,"fallback":true}}}}}`)
@@ -1048,7 +1070,7 @@ func TestPlainFallback(t *testing.T) {
 		t.Errorf("two fallbacks: %v", err)
 	}
 	if _, _, err = register(t, `{"mcpServers":{"a":{"url":"`+url+`","chat_commands":{"x":{"tool":"echo","fallback":true}}}}}`); err == nil ||
-		!strings.Contains(err.Error(), "fallback is for a direct command") {
+		!strings.Contains(err.Error(), "fallback is for a direct command of a server without an addon block") {
 		t.Errorf("a fallback that isn't direct: %v", err)
 	}
 }
