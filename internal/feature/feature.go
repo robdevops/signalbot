@@ -48,17 +48,20 @@ func ChargedChat(ctx context.Context) (Chat, bool) {
 // Message is a message posted in a chat.
 type Message struct {
 	Chat      Chat
-	Sender    string        // the network's ID for the sender
-	Name      string        // the sender's display name, made safe; "" if unknown
-	Text      string        // the text, without the bot's @mention, other mentions as @Name or [unnamed user]
-	Quote     *Quote        // the message it replies to, if any
-	Media     []Media       // its images, then the quoted message's, at most MaxPictures; then its files and the quoted message's, at most MaxFiles; then its sticker
-	Expires   time.Duration // the chat's disappearing-messages timer; 0 if off
-	Timestamp int64         // when it was sent, by the sender's clock, as the network names it; 0 for one the bot made, such as a scheduled post. An edit keeps the original's
-	Edited    int64         // for an edit of the message sent at Timestamp, which it replaces, when it was edited; 0 for an original
-	Addressed bool          // it mentions the bot, replies to it, starts (in a group) with one of the bot's commands, or is a DM from an allowed sender
-	Bot       bool          // for React: the bot's own message, whose Timestamp an OnSent gave; Sender is unused
-	Delivered bool          // made by Deliver, as a feature such as a schedule acts for Sender, not typed by them; the core sets it
+	Sender    string                             // the network's ID for the sender
+	Name      string                             // the sender's display name, made safe; "" if unknown
+	Text      string                             // the text, without the bot's @mention, other mentions as @Name or [unnamed user]
+	Quote     *Quote                             // the message it replies to, if any
+	Media     []Media                            // its images, then the quoted message's, at most MaxPictures; then its files and the quoted message's, at most MaxFiles; then its sticker
+	Expires   time.Duration                      // the chat's disappearing-messages timer; 0 if off
+	Timestamp int64                              // when it was sent, by the sender's clock, as the network names it; 0 for one the bot made, such as a scheduled post. An edit keeps the original's
+	Edited    int64                              // for an edit of the message sent at Timestamp, which it replaces, when it was edited; 0 for an original
+	Addressed bool                               // it mentions the bot, replies to it, starts (in a group) with one of the bot's commands, or is a DM from an allowed sender
+	Bot       bool                               // for React: the bot's own message, whose Timestamp an OnSent gave; Sender is unused
+	Delivered bool                               // made by Deliver, as a feature such as a schedule acts for Sender, not typed by them; the core sets it
+	Pin       bool                               // for Deliver: whatever the bot sends for it, an answer or the text as written, is pinned in its chat where the network can (Caps.Pin)
+	Unpin     []int64                            // for Deliver with Pin: earlier messages of the bot's in the chat, as Pinned gave them, to unpin once the new one is pinned
+	Pinned    func(sent int64, unpinned []int64) // for Deliver with Pin: called by the network, once it pinned the first message it sent for it, with that message and those of Unpin now unpinned
 }
 
 // Quote is the message another one replies to, as the replier's app sent it.
@@ -220,6 +223,7 @@ type Caps struct {
 	EditWindow time.Duration // how long after it is sent a message may be edited; 0 for no limit
 	Caption    int           // the longest text one picture carries in its own message, in UTF-16 units; 0 for no limit
 	Text       int           // the longest text that goes out as one message, in UTF-16 units, before it is split; 0 if a reply is never split
+	Pin        bool          // a post can be pinned in its chat (Markup.Pin), where the bot is allowed to
 }
 
 // Info is what the core knows about itself. All but Name and Tools are
@@ -286,11 +290,14 @@ type Post struct {
 // Markup is what a post carries besides its content, on a network that
 // shows it (Info.Caps); another sends the post without it.
 type Markup struct {
-	Silent     bool       // sent without a notification
-	Buttons    [][]Button // rows of buttons under the post's last message; a press is a Press
-	Keyboard   [][]Key    // in a DM, the chat's reply keyboard from now on
-	NoKeyboard bool       // in a DM, the reply keyboard taken away
-	LinkTexts  bool       // where links show as "text (url)" (Signal), a message with more than 3 shows their texts alone, so a list of linked items stays readable
+	Silent     bool                               // sent without a notification
+	Buttons    [][]Button                         // rows of buttons under the post's last message; a press is a Press
+	Keyboard   [][]Key                            // in a DM, the chat's reply keyboard from now on
+	NoKeyboard bool                               // in a DM, the reply keyboard taken away
+	LinkTexts  bool                               // where links show as "text (url)" (Signal), a message with more than 3 shows their texts alone, so a list of linked items stays readable
+	Pin        bool                               // pinned in its chat once sent, without a notice, where the network can (Caps.Pin) and the bot may: a post of several messages pins its first
+	Unpin      []int64                            // with Pin: the bot's earlier messages in the chat (as Send returned them) to unpin once this one is pinned
+	Pinned     func(sent int64, unpinned []int64) // with Pin: called once the network pinned the first message sent, with it and those of Unpin now unpinned (or already); not if the pin failed
 }
 
 // Button is a button under a post. Pressing it is a Press with its Data.
@@ -352,6 +359,11 @@ type Host interface {
 	// to 32 lowercase letters, digits, _ or -, and is refused if another
 	// feature has taken it.
 	Command(name string, fn func(ctx context.Context, m Message, args string) Action) error
+	// Fallback registers the catch-all: an addressed message whose text is
+	// "/word" or "/word args", where no command is named word, gets fn's
+	// Action once every OnMessage hook has passed, with word lowercased;
+	// a zero Action leaves it to the model. One per host: a second fails.
+	Fallback(fn func(ctx context.Context, m Message, word, args string) Action) error
 	// ListCommands names commands that use no model tool in the prompt's
 	// list of what the bot has, as "**label**: /a, /b", so the model can
 	// point a near-miss to them.

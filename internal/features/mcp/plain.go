@@ -50,7 +50,7 @@ func newPlainDirect(h feature.Host, server, title string, c conn, again *reruns)
 // and tells the schedule's owner by DM instead.
 func (d *plainDirect) run(ctx context.Context, m feature.Message, name string, c chatCommand, text string) feature.Action {
 	chat, scheduled := m.Chat, m.Delivered
-	act, onPress, done := d.call(ctx, name, c, text, scheduled)
+	act, onPress, done := d.call(ctx, name, c, text, scheduled, false)
 	switch {
 	case !done:
 		return undelivered(d.h, m, name, act.Answer)
@@ -58,6 +58,25 @@ func (d *plainDirect) run(ctx context.Context, m feature.Message, name string, c
 		return feature.Action{Done: true}
 	}
 	d.nothing(&act)
+	return d.finish(act, chat, name, c, text, onPress)
+}
+
+// fallback answers m, a /word no command takes, as /name with text (the
+// word first): the call's _meta says it is the catch-all, and nothing from
+// it, an empty result, an error or no place for the call, is a zero Action,
+// which leaves the message to the bot as if the word were unknown: the
+// model, or a scheduled reminder posted as written.
+func (d *plainDirect) fallback(ctx context.Context, m feature.Message, name string, c chatCommand, text string) feature.Action {
+	act, onPress, done := d.call(ctx, name, c, text, m.Delivered, true)
+	if !done || act.Answer == "" && len(act.Pictures) == 0 {
+		return feature.Action{}
+	}
+	return d.finish(act, m.Chat, name, c, text, onPress)
+}
+
+// finish is an answer to /name text in chat with its buttons: the result's
+// own, with onPress, else the command's values to run it again with.
+func (d *plainDirect) finish(act feature.Action, chat feature.Chat, name string, c chatCommand, text, onPress string) feature.Action {
 	switch {
 	case d.again == nil: // no store to remember a post by: no buttons
 		act.Markup.Buttons = nil
@@ -118,7 +137,7 @@ func (d *plainDirect) nothing(act *feature.Action) {
 // answer says so; an empty answer is the server's, which had nothing. The
 // answer may carry buttons the result declared, and onPress is then the
 // tool their presses call.
-func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text string, scheduled bool) (act feature.Action, onPress string, done bool) {
+func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text string, scheduled, fallback bool) (act feature.Action, onPress string, done bool) {
 	args, usage := c.arguments(text)
 	if usage != "" {
 		return feature.Action{Answer: strings.ReplaceAll(usage, "{name}", name)}, "", false
@@ -127,8 +146,15 @@ func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text
 	if c.Resource != "" {
 		method, params, what = "resources/read", map[string]any{"uri": c.Resource}, "a resource"
 	}
+	meta := map[string]any{}
 	if scheduled {
-		params["_meta"] = map[string]any{ext.KeyScheduled: true}
+		meta[ext.KeyScheduled] = true
+	}
+	if fallback {
+		meta[ext.KeyFallback] = true
+	}
+	if len(meta) > 0 {
+		params["_meta"] = meta
 	}
 	return d.invoke(ctx, "/"+name, "/"+name+" read "+what, c, method, params, scheduled)
 }

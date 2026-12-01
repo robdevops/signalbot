@@ -514,6 +514,28 @@ func TestMrkdwn(t *testing.T) {
 // Send splits a long reply into sections within Slack's limit, puts
 // pictures above the text and buttons under it, highlighted in the primary
 // style, in a thread when the chat is one, and opens a DM's channel.
+// A post with Markup.Pin is pinned (pins.add), its first message; a
+// missing scope is only logged, saying what to do.
+func TestSendPin(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client(t))
+	ch := feature.Chat{GroupID: "slack:" + channel}
+	sent := c.Send(ch, "report", nil, nil, 0, nil, feature.Markup{Pin: true})
+	pins := f.callsTo("pins.add")
+	if len(sent) != 1 || len(pins) != 1 || pins[0].Params["channel"] != channel || pins[0].Params["timestamp"] != tsString(sent[0]) {
+		t.Fatalf("sent %v, pins %v", sent, pins)
+	}
+	c.Send(ch, "not pinned", nil, nil, 0, nil, feature.Markup{})
+	c.Send(ch, "next", nil, nil, 0, nil, feature.Markup{Pin: true, Unpin: []int64{sent[0]}})
+	if u := f.callsTo("pins.remove"); len(u) != 1 || u[0].Params["timestamp"] != tsString(sent[0]) {
+		t.Fatalf("unpins %v", u)
+	}
+	f.fail("pins.add", "missing_scope")
+	if sent := c.Send(ch, "refused", nil, nil, 0, nil, feature.Markup{Pin: true, Unpin: []int64{7}}); len(sent) != 1 || len(f.callsTo("pins.add")) != 3 || len(f.callsTo("pins.remove")) != 1 {
+		t.Fatalf("sent %v, pins %d, unpins %d", sent, len(f.callsTo("pins.add")), len(f.callsTo("pins.remove")))
+	}
+}
+
 func TestSend(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client(t))

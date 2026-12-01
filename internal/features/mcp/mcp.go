@@ -81,6 +81,7 @@ type chatCommand struct {
 	Help       string         `json:"help"`     // "/name help" answers this, and its first line is the command's menu description
 	Aliases    []string       `json:"aliases"`  // other names for it, which run it the same way but stay out of the menus
 	Allowed    *string        `json:"allowed"`  // who may run it, as SCHEDULE_ALLOWED_USERS says (all, none, admins, mods, IDs); unset: anyone
+	Fallback   bool           `json:"fallback"` // it also answers any /word no command takes, the word first in the text after it: /AAPL 1y as /name AAPL 1y
 
 	timeout time.Duration // Timeout, read; 0 if unset
 	allowed allow.Policy  // Allowed, read
@@ -93,7 +94,7 @@ var (
 	settings = []string{"url", "headers", "command", "args", "env", "allowed_tools", "blocked_tools",
 		"instructions", "keywords", "chat_commands", "disabled", "addon", "name", "feed", "keyboard", "silent", "link_texts"}
 	feedSettings    = []string{"resource", "command", "dms"}
-	commandSettings = []string{"tool", "require_arg", "example", "direct", "timeout", "args", "arg", "values", "resource", "help", "aliases", "allowed"}
+	commandSettings = []string{"tool", "require_arg", "example", "direct", "timeout", "args", "arg", "values", "resource", "help", "aliases", "allowed", "fallback"}
 	ignored         = []string{"type", "transport", "timeout", "alwaysAllow", "autoApprove", "description"}
 )
 
@@ -234,6 +235,7 @@ func load(path string) (map[string]server, error) {
 		Servers map[string]map[string]json.RawMessage `json:"mcpServers"`
 	}
 	json.Unmarshal(data, &raw) // it decoded above, into the same shape
+	var fallbacks []string     // the chat commands with fallback, as "server /name"
 	for name, s := range f.Servers {
 		if s.Disabled {
 			delete(f.Servers, name) // not started, and not checked, so it can be parked half-written
@@ -262,6 +264,11 @@ func load(path string) (map[string]server, error) {
 				return nil, bad("chat command %q: values without the arg they are for", txt.Clamp(n, 40))
 			case cc.Tool == "" && cc.Resource == "":
 				return nil, bad("chat command %q needs a tool", txt.Clamp(n, 40))
+			case cc.Fallback && (!cc.Direct || s.Addon != nil):
+				return nil, bad("chat command %q: fallback is for a direct command of a server without an addon block", txt.Clamp(n, 40))
+			}
+			if cc.Fallback {
+				fallbacks = append(fallbacks, txt.Clamp(name, 40)+" /"+txt.Clamp(n, 40))
 			}
 			if cc.Allowed != nil {
 				cc.allowed = allow.Parse(*cc.Allowed)
@@ -315,6 +322,10 @@ func load(path string) (map[string]server, error) {
 			return nil, bad("%v", err)
 		}
 		f.Servers[name] = s
+	}
+	if len(fallbacks) > 1 {
+		slices.Sort(fallbacks)
+		return nil, fmt.Errorf("%s: only one chat command may have fallback, not %s", path, strings.Join(fallbacks, " and "))
 	}
 	return f.Servers, nil
 }
@@ -773,6 +784,25 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		logx.Warnf("MCP server %s: chat command skipped: %v", server, err)
 		return ""
 	}
+	if c.Fallback && c.Direct && a == nil {
+		fallback := func(ctx context.Context, m feature.Message, word, args string) feature.Action {
+			switch {
+			case !tickerLike.MatchString(word) || notTickers[word]:
+				return feature.Action{} // left to the bot, as an unknown word
+			case c.Allowed != nil && refusal(ctx, h, m, name, c.allowed) != "":
+				return feature.Action{} // not theirs to run: as if unknown, naming no command they didn't type
+			}
+			act := plain.fallback(ctx, m, name, c, strings.TrimSpace(word+" "+args))
+			if !act.IsZero() {
+				act.Markup.Silent = act.Markup.Silent || base.Silent
+				act.Markup.LinkTexts = act.Markup.LinkTexts || base.LinkTexts
+			}
+			return act
+		}
+		if err := h.Fallback(fallback); err != nil {
+			logx.Warnf("MCP server %s: fallback of /%s skipped: %v", server, txt.Clamp(name, 40), err)
+		}
+	}
 	if about, _, _ := strings.Cut(strings.TrimSpace(c.Help), "\n"); about != "" {
 		h.Describe(name, txt.Clamp(strings.TrimSpace(about), maxAbout))
 	}
@@ -790,6 +820,15 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 	}
 	return "/" + name
 }
+
+// tickerLike is a /word a fallback command takes: up to 32 letters, digits,
+// and the . - ^ = that tickers hold (BRK.B, ^GSPC, EURUSD=X); any other is
+// left to the model.
+var tickerLike = regexp.MustCompile(`^[\p{L}\p{N}.^=-]{1,32}$`)
+
+// notTickers are /words that are a chat network's own, never a ticker, so
+// a fallback never takes them: Telegram's Start button sends /start.
+var notTickers = map[string]bool{"start": true, "stop": true, "help": true, "settings": true, "menu": true, "cancel": true}
 
 // maxAbout caps a command's menu description, in characters: Discord's
 // limit, the shortest of the networks'.

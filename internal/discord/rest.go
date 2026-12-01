@@ -205,7 +205,7 @@ func (c *Client) Prompt() string {
 // Markdown, each literal * _ ~ ` | or \ gains a backslash, so text of up to
 // half goes as one message however much of it is escaped.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars, Text: maxChars / 2}
+	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars, Text: maxChars / 2, Pin: true}
 }
 
 // Watch says whether the core has an event hook, so reactions are handed

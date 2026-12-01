@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -323,6 +324,41 @@ func TestSend(t *testing.T) {
 	}
 	if last := f.callsTo("sendMessage"); last[len(last)-1].Params["entities"] != nil || last[len(last)-1].Params["text"] != "x" {
 		t.Errorf("fallback %v", last[len(last)-1].Params)
+	}
+}
+
+// A post with Markup.Pin is pinned, its first message, without the notice;
+// a refused pin is only logged.
+func TestSendPin(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	ids := c.Send(feature.Chat{GroupID: groupS}, strings.Repeat("word ", 1000), nil, nil, 0, nil, feature.Markup{Pin: true})
+	pins := f.callsTo("pinChatMessage")
+	if len(ids) != 2 || len(pins) != 1 || pins[0].Params["chat_id"] != groupS || pins[0].Params["disable_notification"] != true ||
+		fmt.Sprint(pins[0].Params["message_id"]) != fmt.Sprint(ids[0]) {
+		t.Fatalf("ids %v, pins %v", ids, pins)
+	}
+	c.Send(feature.Chat{GroupID: groupS}, "not pinned", nil, nil, 0, nil, feature.Markup{})
+	if len(f.callsTo("pinChatMessage")) != 1 || len(f.callsTo("unpinChatMessage")) != 0 {
+		t.Error("pinned or unpinned unasked")
+	}
+	var told []int64
+	c.Send(feature.Chat{GroupID: groupS}, "next", nil, nil, 0, nil, feature.Markup{Pin: true, Unpin: []int64{ids[0]},
+		Pinned: func(sent int64, unpinned []int64) { told = append(append(told, sent), unpinned...) }})
+	if len(told) != 2 || told[1] != ids[0] {
+		t.Errorf("Pinned told %v", told)
+	}
+	if u := f.callsTo("unpinChatMessage"); len(u) != 1 || fmt.Sprint(u[0].Params["message_id"]) != fmt.Sprint(ids[0]) {
+		t.Errorf("unpins %v", u)
+	}
+	f.errs["pinChatMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: not enough rights to manage pinned messages in the chat"}`
+	refused := false
+	if ids := c.Send(feature.Chat{GroupID: groupS}, "x", nil, nil, 0, nil, feature.Markup{Pin: true, Unpin: []int64{7},
+		Pinned: func(int64, []int64) { refused = true }}); len(ids) != 1 || refused {
+		t.Errorf("a refused pin lost the post: %v", ids)
+	}
+	if len(f.callsTo("unpinChatMessage")) != 1 {
+		t.Error("unpinned though the new post wasn't pinned")
 	}
 }
 

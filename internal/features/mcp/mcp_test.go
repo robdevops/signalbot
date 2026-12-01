@@ -182,7 +182,7 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		press, _ := p.Arguments["press"].(string)
 		switch {
-		case p.Arguments["empty"] == true:
+		case p.Arguments["empty"] == true, strings.HasPrefix(fmt.Sprint(p.Arguments["text"]), "zzz"):
 			result = `{"content":[]}`
 		case p.Arguments["page"] == "2": // a command's value whose result declares buttons
 			result = `{"content":[{"type":"text","text":"page 2"}]` + buttons("a") + `}`
@@ -325,7 +325,7 @@ func TestLoad(t *testing.T) {
 		`{"mcpServers":{"w":{"url":"u","feed":{"uri":"a"}}}}`:                                                                `: MCP server "w": feed: unknown setting "uri" (settings are resource, command, dms)`,
 		`{"mcpServers":{"w":{"url":"u","feed":{"resource":"a","dms":"yes"}}}}`:                                               `: MCP server "w": feed: dms is on or off, not "yes"`,
 		`{"mcpServers":{"w":{"url":"u","allowedTools":["t"]}}}`:                                                              `: MCP server "w": unknown setting "allowedTools" (settings are url, headers, command, args, env, allowed_tools, blocked_tools, instructions, keywords, chat_commands, disabled, addon, name, feed, keyboard, silent, link_texts)`,
-		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","requireArg":true}}}}}`:                              `: MCP server "w": chat command "x": unknown setting "requireArg" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed)`,
+		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","requireArg":true}}}}}`:                              `: MCP server "w": chat command "x": unknown setting "requireArg" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed, fallback)`,
 		`{"mcpServers":{"w":{"url":"u","chat_commands":{"x":{"tool":"t","timeout":"30s"}}}}}`:                                `: MCP server "w": chat command "x" has a timeout, which only a direct command takes`,
 		`{"mcpServers":{"w":{"command":"c","addon":{},"chat_commands":{"x":{"tool":"t","direct":true,"timeout":"3m"}}}}}`:    `: MCP server "w": chat command "x": timeout "3m" isn't a time from 1s to 2m, such as 15s or 1m`,
 		`{"mcpServers":{"w":{"command":"c","addon":{},"chat_commands":{"x":{"tool":"t","direct":true,"timeout":"500ms"}}}}}`: `: MCP server "w": chat command "x": timeout "500ms" isn't a time from 1s to 2m, such as 15s or 1m`,
@@ -1013,6 +1013,73 @@ func TestPlainDirectSilent(t *testing.T) {
 		if got.Answer != "echo {}" || got.Markup.Silent != silent {
 			t.Errorf("silent %t: %+v", silent, got)
 		}
+	}
+}
+
+// A direct command with fallback answers any /word no command takes, the
+// word first in its text: /AAPL 1y as /profile aapl 1y; a registered
+// command, or a word no ticker could be, is left alone.
+func TestPlainFallback(t *testing.T) {
+	fake := &fakeMCP{}
+	url := serve(t, fake)
+	h, _, err := register(t, `{"mcpServers":{"fin":{"url":"`+url+`","silent":true,"chat_commands":{
+		"profile":{"tool":"echo","direct":true,"arg":"text","fallback":true},
+		"price":{"tool":"echo","direct":true,"arg":"text"}}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	say := func(text string) feature.Action {
+		return h.Message(ctx, feature.Message{Chat: feature.Chat{User: "alice"}, Sender: "alice", Text: text, Addressed: true, Timestamp: 1})
+	}
+	for text, want := range map[string]string{
+		"/AAPL":         `echo {"text":"aapl"}`,
+		"/AAPL 1y":      `echo {"text":"aapl 1y"}`,
+		"/brk.b":        `echo {"text":"brk.b"}`,
+		"/^GSPC":        `echo {"text":"^gspc"}`,
+		"/price MSFT":   `echo {"text":"MSFT"}`,
+		"/profile TSLA": `echo {"text":"TSLA"}`,
+		"/what?":        "",
+		"AAPL":          "",
+		"/zzz":          "", // nothing for it: left to the model
+		"/start":        "", // Telegram's Start button
+	} {
+		got := say(text)
+		if got.Answer != want {
+			t.Errorf("%q: %q, want %q", text, got.Answer, want)
+		}
+		if want != "" && !got.Markup.Silent {
+			t.Errorf("%q: not silent", text)
+		}
+	}
+	if got := say("/zzz"); !got.IsZero() {
+		t.Errorf("nothing for a word isn't left to the model: %+v", got)
+	}
+	fake.mu.Lock()
+	meta := slices.Clone(fake.meta)
+	fake.mu.Unlock()
+	if !slices.ContainsFunc(meta, func(m string) bool { return strings.Contains(m, `"io.github.robdevops.signalbot/fallback":true`) }) ||
+		!slices.ContainsFunc(meta, func(m string) bool { return !strings.Contains(m, "fallback") }) {
+		t.Errorf("_meta %v: the catch-all's calls say so, the command's don't", meta)
+	}
+	f := &fakeMCP{}
+	h, _, err = register(t, `{"mcpServers":{"fin":{"url":"`+serve(t, f)+`","chat_commands":{
+		"profile":{"tool":"echo","direct":true,"arg":"text","fallback":true,"allowed":"none"}}}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := say("/AAPL"); !got.IsZero() || len(f.meta) != 0 {
+		t.Errorf("a word for a command they may not run: %+v, calls %v", got, f.meta)
+	}
+	// Two fallbacks: a config error naming both.
+	_, _, err = register(t, `{"mcpServers":{"a":{"url":"`+url+`","chat_commands":{"x":{"tool":"echo","direct":true,"fallback":true}}},
+		"b":{"url":"`+url+`","chat_commands":{"y":{"tool":"echo","direct":true,"fallback":true}}}}}`)
+	if err == nil || !strings.Contains(err.Error(), "only one chat command may have fallback, not a /x and b /y") {
+		t.Errorf("two fallbacks: %v", err)
+	}
+	if _, _, err = register(t, `{"mcpServers":{"a":{"url":"`+url+`","chat_commands":{"x":{"tool":"echo","fallback":true}}}}}`); err == nil ||
+		!strings.Contains(err.Error(), "fallback is for a direct command of a server without an addon block") {
+		t.Errorf("a fallback that isn't direct: %v", err)
 	}
 }
 

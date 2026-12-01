@@ -276,7 +276,7 @@ func (c *Client) Prompt() string {
 
 // Caps is what Slack shows: buttons, and pictures an edit can replace.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, EditMedia: true, Caption: maxSection}
+	return feature.Caps{Buttons: true, EditMedia: true, Caption: maxSection, Pin: true}
 }
 
 // Owns reports whether chat is a Slack chat, by its prefix.
