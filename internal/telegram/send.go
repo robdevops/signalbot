@@ -53,7 +53,29 @@ type sentMsg struct {
 // buttons, or in a DM its keyboard, go on the last message, which can't be
 // an album, and with Silent every message is sent without a notification.
 // It returns the IDs of the messages sent. A failure is logged.
-func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
+func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) []int64 {
+	sent := c.send(ch, text, pics, known, replyTo, audio, mk)
+	if mk.Pin && len(sent) > 0 {
+		c.pin(ch, sent[0])
+	}
+	return sent
+}
+
+// pin pins the bot's message msg in ch, without the "pinned a message"
+// notice; a failure, such as the bot not being allowed to pin there, is
+// only logged: the message is there anyway.
+func (c *Client) pin(ch feature.Chat, msg int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	d := c.dest(ch)
+	err := c.call(ctx, "pinChatMessage", map[string]any{"chat_id": d.chat, "message_id": msg, "disable_notification": true}, nil)
+	if err != nil {
+		log.Warnf("couldn't pin a post (the bot needs the right to pin messages there): %v", err)
+	}
+}
+
+// send is Send without the pin.
+func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
 	if n := utf8.RuneCountInString(text); n > maxReply {
 		log.Warnf("reply truncated from %d chars", n)
 	}

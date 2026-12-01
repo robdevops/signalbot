@@ -354,6 +354,38 @@ func TestDeliver(t *testing.T) {
 	}
 }
 
+// A delivered message with Pin has whatever is sent for it pinned: a
+// command's answer, the text as written, or the model's answer; a typed
+// command or a delivered message without Pin, nothing.
+func TestDeliverPin(t *testing.T) {
+	h := start(t, options{features: func(b *Bot) {
+		b.Command("rain", func(context.Context, feature.Message, string) feature.Action {
+			return feature.Action{Answer: "rain"}
+		})
+	}})
+	group := feature.Chat{GroupID: groupID}
+	h.b.Deliver(feature.Message{Chat: group, Sender: aliceID, Text: "/rain", Pin: true})
+	if s := h.nextSend(); s.text != "rain" || !s.markup.Pin {
+		t.Fatalf("a command's answer: %+v", s)
+	}
+	h.receive(dm("/rain"))
+	if s := h.nextSend(); s.markup.Pin {
+		t.Fatalf("a typed command's answer pinned: %+v", s)
+	}
+	h.b.Deliver(feature.Message{Chat: group, Sender: aliceID, Text: "monthly report", Pin: true})
+	if s := h.nextSend(); s.text != "monthly report" || !s.markup.Pin {
+		t.Fatalf("posted as written: %+v", s)
+	}
+	h.b.Deliver(feature.Message{Chat: group, Sender: aliceID, Text: "@Botty what's new?", Pin: true})
+	if s := h.nextSend(); s.text != "ok" || !s.markup.Pin {
+		t.Fatalf("the model's answer: %+v", s)
+	}
+	h.b.Deliver(feature.Message{Chat: group, Sender: aliceID, Text: "not pinned"})
+	if s := h.nextSend(); s.markup.Pin {
+		t.Fatalf("pinned unasked: %+v", s)
+	}
+}
+
 // A delivered message holds a slot, and nothing is sent, until the network
 // has it ready.
 func TestDeliverHoldsASlot(t *testing.T) {

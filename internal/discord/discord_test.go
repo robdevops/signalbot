@@ -862,6 +862,33 @@ func TestServerNamesCleaned(t *testing.T) {
 // opens a DM once, and puts pictures in the first message with the text
 // when it fits; buttons go on the last message, highlighted ones primary,
 // and silent messages and replies say so.
+// A post with Markup.Pin is pinned, its first message; a refused pin is
+// only logged.
+func TestSendPin(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	ch := feature.Chat{GroupID: group}
+	sent := c.Send(ch, strings.Repeat("word ", 500), nil, nil, 0, nil, feature.Markup{Pin: true})
+	pins := f.callsTo("PUT /channels/" + chanID + "/messages/pins/" + id(sent[0]))
+	if len(sent) != 2 || len(pins) != 1 {
+		t.Fatalf("sent %v; calls %v", sent, f.routes())
+	}
+	c.Send(ch, "not pinned", nil, nil, 0, nil, feature.Markup{})
+	f.errs["PUT /channels/"+chanID+"/messages/pins/"+id(f.nextID+1)] = []int{403}
+	if sent := c.Send(ch, "refused", nil, nil, 0, nil, feature.Markup{Pin: true}); len(sent) != 1 {
+		t.Fatalf("a refused pin lost the post: %v", sent)
+	}
+	n := 0
+	for _, r := range f.routes() {
+		if strings.Contains(r, "/pins/") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d pins; calls %v", n, f.routes())
+	}
+}
+
 func TestSend(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())

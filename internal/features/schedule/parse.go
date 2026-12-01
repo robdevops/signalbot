@@ -25,13 +25,15 @@ type request struct {
 	start string  // at, as it is saved
 	every *repeat // how often it repeats; nil for a one-off
 	group string  // the group's name as typed; "" for the DM
+	pin   bool    // what it posts is pinned
 }
 
 // howOften is the answer to an "every" that can't be read.
 const howOften = "Say how often, like every day, every 3 days, every 2 months, every 20 minutes, every weekday or every tue-sat; " +
 	"or as ISO 8601, like every P3D or every PT20M."
 
-// parse reads `"<text>" <time> [every <repeat>] [group name]`, the time one
+// parse reads `"<text>" <time> [every <repeat>] [pin] [group name]` (pin
+// also after the group name), the time one
 // word or a date and a time as two. It returns what is wrong, for the user,
 // if it can't, showing example as a time.
 func parse(args string, loc *time.Location, example string) (request, string) {
@@ -99,7 +101,13 @@ func parse(args string, loc *time.Location, example string) (request, string) {
 				}
 				after = rest
 			}
+			if word, rest := cutField(after); strings.EqualFold(word, "pin") {
+				r.pin, after = true, rest
+			}
 			r.group = strings.TrimSpace(after)
+			if name, ok := cutLastWord(r.group, "pin"); ok { // "… Family pin"
+				r.pin, r.group = true, name
+			}
 			switch {
 			case r.text == "":
 				return r, "The message is empty."
@@ -150,6 +158,16 @@ func timeProblem(word, example string) string {
 func isDate(s string) bool {
 	_, err := time.Parse(time.DateOnly, s)
 	return err == nil
+}
+
+// cutLastWord is s without its last word if that is word, in any
+// capitals, after a space; ok is false if it isn't.
+func cutLastWord(s, word string) (string, bool) {
+	i := strings.LastIndexFunc(s, unicode.IsSpace)
+	if i < 0 || !strings.EqualFold(s[i+1:], word) {
+		return s, false
+	}
+	return strings.TrimSpace(s[:i]), true
 }
 
 // cutField splits s into its first word and the rest, both trimmed.

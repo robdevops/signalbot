@@ -59,6 +59,7 @@ type Message struct {
 	Addressed bool          // it mentions the bot, replies to it, starts (in a group) with one of the bot's commands, or is a DM from an allowed sender
 	Bot       bool          // for React: the bot's own message, whose Timestamp an OnSent gave; Sender is unused
 	Delivered bool          // made by Deliver, as a feature such as a schedule acts for Sender, not typed by them; the core sets it
+	Pin       bool          // for Deliver: whatever the bot sends for it, an answer or the text as written, is pinned in its chat where the network can (Caps.Pin)
 }
 
 // Quote is the message another one replies to, as the replier's app sent it.
@@ -215,6 +216,7 @@ type Caps struct {
 	EditWindow time.Duration // how long after it is sent a message may be edited; 0 for no limit
 	Caption    int           // the longest text one picture carries in its own message, in UTF-16 units; 0 for no limit
 	Text       int           // the longest text that goes out as one message, in UTF-16 units, before it is split; 0 if a reply is never split
+	Pin        bool          // a post can be pinned in its chat (Markup.Pin), where the bot is allowed to
 }
 
 // Info is what the core knows about itself. All but Name and Tools are
@@ -286,6 +288,7 @@ type Markup struct {
 	Keyboard   [][]Key    // in a DM, the chat's reply keyboard from now on
 	NoKeyboard bool       // in a DM, the reply keyboard taken away
 	LinkTexts  bool       // where links show as "text (url)" (Signal), a message with more than 3 shows their texts alone, so a list of linked items stays readable
+	Pin        bool       // pinned in its chat once sent, without a notice, where the network can (Caps.Pin) and the bot may: a post of several messages pins its first
 }
 
 // Button is a button under a post. Pressing it is a Press with its Data.

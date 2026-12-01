@@ -414,8 +414,9 @@ func (b *Bot) delivered(ctx context.Context, msg feature.Message) {
 	if !ok {
 		return
 	}
+	pin := msg.Pin
 	msg = r.Message
-	msg.Delivered = true // whatever the network made of it, Deliver made it
+	msg.Delivered, msg.Pin = true, pin // whatever the network made of it, Deliver made it
 	key := msg.Chat.Key()
 	if msg.Chat.GroupID != "" {
 		b.chats.Learn(key, msg.Name, msg.Sender)
@@ -433,5 +434,5 @@ func (b *Bot) delivered(ctx context.Context, msg feature.Message) {
 	if b.ai != nil { // with no model, nothing would read it
 		b.chats.Add(key, b.now(), msg.Expires, chats.Entry{Role: "user", Content: cmp.Or(msg.Name, "someone") + ": " + msg.Text, Context: true, Refs: []chats.Ref{p}})
 	}
-	b.sendKept(key, p, msg.Chat, msg.Text, nil, known)
+	b.sendKept(key, p, msg.Chat, msg.Text, nil, known, feature.Markup{Pin: msg.Pin})
 }

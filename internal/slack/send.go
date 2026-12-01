@@ -74,7 +74,35 @@ func (c *Client) dest(ctx context.Context, chat feature.Chat) (channel, thread s
 // replyTo is not used, nor mk.Silent: a bot's message can't be silent. audio
 // is shared as a file after the text. It returns the IDs of the messages
 // sent. A failure is logged.
-func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
+func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) []int64 {
+	sent := c.send(ch, text, pics, known, replyTo, audio, mk)
+	if mk.Pin && len(sent) > 0 {
+		c.pin(ch, sent[0])
+	}
+	return sent
+}
+
+// pin pins the bot's message msg in ch (pins.add); a failure, such as the
+// app lacking the pins:write scope, is only logged: the message is there
+// anyway.
+func (c *Client) pin(ch feature.Chat, msg int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	channel, _, err := c.dest(ctx, ch)
+	if err == nil {
+		err = c.call(ctx, "pins.add", map[string]string{"channel": channel, "timestamp": tsString(msg)}, nil)
+	}
+	switch {
+	case code(err) == "missing_scope":
+		log.Warnf("couldn't pin a post: the app needs the scope pins:write, so paste the app manifest again at api.slack.com/apps → your app → App Manifest and reinstall the app")
+	case code(err) == "already_pinned":
+	case err != nil:
+		log.Warnf("couldn't pin a post: %v", err)
+	}
+}
+
+// send is Send without the pin.
+func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
 	if n := utf8.RuneCountInString(text); n > maxReply {
 		log.Warnf("reply truncated from %d chars", n)
 	}

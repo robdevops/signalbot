@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -323,6 +324,27 @@ func TestSend(t *testing.T) {
 	}
 	if last := f.callsTo("sendMessage"); last[len(last)-1].Params["entities"] != nil || last[len(last)-1].Params["text"] != "x" {
 		t.Errorf("fallback %v", last[len(last)-1].Params)
+	}
+}
+
+// A post with Markup.Pin is pinned, its first message, without the notice;
+// a refused pin is only logged.
+func TestSendPin(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	ids := c.Send(feature.Chat{GroupID: groupS}, strings.Repeat("word ", 1000), nil, nil, 0, nil, feature.Markup{Pin: true})
+	pins := f.callsTo("pinChatMessage")
+	if len(ids) != 2 || len(pins) != 1 || pins[0].Params["chat_id"] != groupS || pins[0].Params["disable_notification"] != true ||
+		fmt.Sprint(pins[0].Params["message_id"]) != fmt.Sprint(ids[0]) {
+		t.Fatalf("ids %v, pins %v", ids, pins)
+	}
+	c.Send(feature.Chat{GroupID: groupS}, "not pinned", nil, nil, 0, nil, feature.Markup{})
+	if len(f.callsTo("pinChatMessage")) != 1 {
+		t.Error("pinned unasked")
+	}
+	f.errs["pinChatMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: not enough rights to manage pinned messages in the chat"}`
+	if ids := c.Send(feature.Chat{GroupID: groupS}, "x", nil, nil, 0, nil, feature.Markup{Pin: true}); len(ids) != 1 {
+		t.Errorf("a refused pin lost the post: %v", ids)
 	}
 }
 

@@ -84,7 +84,7 @@ func Manifest(name string, cmds []bot.Command) []byte {
 		}
 	}
 	m.OAuthConfig.Scopes.Bot = []string{"app_mentions:read", "channels:history", "channels:read", "groups:history", "groups:read", "im:history", "im:write", "chat:write",
-		"commands", "files:read", "files:write", "reactions:read", "reactions:write", "users:read"}
+		"commands", "files:read", "files:write", "pins:write", "reactions:read", "reactions:write", "users:read"}
 	m.Settings.EventSubscriptions.BotEvents = []string{"app_mention", "message.channels", "message.groups", "message.im",
 		"reaction_added", "reaction_removed", "member_joined_channel", "member_left_channel"}
 	m.Settings.Interactivity.IsEnabled = true

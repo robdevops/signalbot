@@ -896,3 +896,42 @@ func TestListGroupedByCommand(t *testing.T) {
 		"**/forecast**", `3. "/forecast Paris"`, `7. "@Botty /forecast Oslo"`, "**Reminders**", `1. "tea"`,
 		`5. "/forecast@Botty Rome"`, `6. "lunch"`, `8. "//x"`})
 }
+
+// pin, after the time and how often or after the group's name, pins what a
+// schedule posts: saved, listed, said in the confirmation (or that the
+// network can't), and set on what it delivers.
+func TestPin(t *testing.T) {
+	w := newWorld(t)
+	w.h.Bot.Caps.Pin = true
+	w.start()
+	if got := w.dm(`/schedule "/earnings" 2030-02-01 09:00 every month pin Family`); got != "Scheduled for Fri 1 Feb 2030 09:00 UTC, then every month, in 🏡 Family 🎉, pinned." {
+		t.Fatalf("got %q", got)
+	}
+	if got := w.dm(`/schedule "tea" 2030-01-16 09:00 Work PIN`); !strings.HasSuffix(got, ", in Work, pinned.") {
+		t.Fatalf("pin after the group: %q", got)
+	}
+	if got := w.dm(`/schedule "/forecast pin" 2030-01-16 09:00`); !strings.HasSuffix(got, ", here.") {
+		t.Fatalf("pin in the text: %q", got)
+	}
+	if s := w.saved(); len(s) != 3 || !s[0].Pin || !s[1].Pin || s[2].Pin {
+		t.Fatalf("saved %+v", s)
+	}
+	if got := w.dm("/schedule list"); strings.Count(got, ", pinned") != 2 {
+		t.Fatalf("list:\n%s", got)
+	}
+	w.now = date("2030-01-16T09:00")
+	w.fire()
+	w.fire()
+	if len(w.h.Delivered()) != 2 {
+		t.Fatalf("delivered %+v", w.h.Delivered())
+	}
+	for _, m := range w.h.Delivered() {
+		if m.Pin != (m.Text == "tea") {
+			t.Errorf("delivered %q with Pin %v", m.Text, m.Pin)
+		}
+	}
+	w.h.Bot.Caps.Pin = false
+	if got := w.dm(`/schedule "x" 2030-01-17 09:00 pin`); !strings.HasSuffix(got, ", here, unpinned: signal can't pin posts.") {
+		t.Fatalf("on a network that can't pin: %q", got)
+	}
+}

@@ -45,7 +45,7 @@ const (
 	whenLayout = "Mon 2 Jan 2006 15:04 MST"
 )
 
-const usage = `/schedule "<message or /command>" <time> [every <how often>] [group name]`
+const usage = `/schedule "<message or /command>" <time> [every <how often>] [pin] [group name]`
 
 // entry is one schedule, as saved.
 type entry struct {
@@ -58,6 +58,7 @@ type entry struct {
 	Every     string `json:"every,omitempty"` // an ISO 8601 duration, such as P1D or PT20M (or hour, day, week, month, quarter or year, as saved before durations)
 	On        string `json:"on,omitempty"`    // the weekdays it runs on, such as mon,tue,wed,thu,fri; "": every day
 	Off       bool   `json:"off,omitempty"`   // paused: its runs come and go without posting
+	Pin       bool   `json:"pin,omitempty"`   // what it posts is pinned in its chat, where the network can
 
 	start  stamp
 	every  *repeat   // Every and On, read; nil for a one-off
@@ -267,7 +268,7 @@ func (s *scheduler) run(ctx context.Context, e *entry, dueAt time.Time) {
 			return // deleted while its group was asked about
 		}
 	}
-	s.h.Deliver(feature.Message{Chat: e.chat(), Sender: e.User, Text: fill(e.Text, dueAt, e.start.loc)})
+	s.h.Deliver(feature.Message{Chat: e.chat(), Sender: e.User, Text: fill(e.Text, dueAt, e.start.loc), Pin: e.Pin})
 }
 
 // recheck sets one-off e to run again in a minute, if it is still saved
@@ -465,6 +466,7 @@ func (s *scheduler) help() string {
 			"every weekday, every tue-sat or every mon,wed,fri; every 20 minutes on weekdays; or an ISO 8601 duration, like every P3D or every PT20M.",
 		"- A monthly schedule from the 31st runs on the last day of shorter months.",
 		"- {years since 2022-08-18} in the text is posted as the whole years since that date, like 4th, for a birthday or an anniversary.",
+		"- pin, after the time and how often, pins what it posts, where the bot may pin (not on Signal).",
 		"/schedule list: your schedules, numbered, grouped by the command each runs",
 		"/schedule off <number>: pause one, and /schedule on <number> to resume it",
 		"/schedule del <number>: delete one",
@@ -485,7 +487,7 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 		return bad + " isn't a date I can read: write it as {years since 2022-08-18}."
 	}
 	now := s.now()
-	e := &entry{User: m.Sender, Text: r.text, Start: r.start, start: r.at, every: r.every}
+	e := &entry{User: m.Sender, Text: r.text, Start: r.start, start: r.at, every: r.every, Pin: r.pin}
 	if r.every != nil {
 		e.Every, e.On = r.every.ISO(), r.every.Days()
 	}
@@ -528,7 +530,14 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 	if e.every != nil {
 		repeat = ", then " + e.every.String()
 	}
-	return "Scheduled for " + e.when(first) + repeat + ", " + where + "."
+	pinned := ""
+	switch {
+	case e.Pin && s.h.Net(e.chat()).Caps.Pin:
+		pinned = ", pinned"
+	case e.Pin:
+		pinned = ", unpinned: " + cmp.Or(s.h.Net(e.chat()).Name, "this network") + " can't pin posts"
+	}
+	return "Scheduled for " + e.when(first) + repeat + ", " + where + pinned + "."
 }
 
 // schedulesItself reports whether text is /schedule, even after @mentions
@@ -694,6 +703,9 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 			b.WriteString(", in " + cmp.Or(g.Name, e.GroupName))
 		default:
 			b.WriteString(", in " + e.GroupName + " (you've left it, so it won't post)")
+		}
+		if e.Pin {
+			b.WriteString(", pinned")
 		}
 		if e.Off {
 			b.WriteString(" (paused)")
