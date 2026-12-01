@@ -78,6 +78,9 @@ func (b *Bot) respond(ctx context.Context, msg feature.Message, act feature.Acti
 	if act.OnSent != nil { // made once by hooked
 		defer act.OnSent(nil, true) // if nothing is sent, also if something below panics
 	}
+	if msg.Pin { // a delivered message to pin: so is its answer
+		act.Markup.Pin, act.Markup.Unpin, act.Markup.Pinned = true, msg.Unpin, msg.Pinned
+	}
 	switch {
 	case act.Done:
 		return
@@ -177,7 +180,15 @@ func (b *Bot) respond(ctx context.Context, msg feature.Message, act feature.Acti
 	p := b.pending()
 	b.chats.Add(key, start, msg.Expires, chats.Entry{Role: "user", Content: strings.TrimSpace(t.kept), Refs: refs},
 		chats.Entry{Role: "assistant", Content: kept, Refs: []chats.Ref{p}})
-	b.sendKept(key, p, msg.Chat, sent, reply.Pictures, b.chats.Names(key))
+	b.sendKept(key, p, msg.Chat, sent, reply.Pictures, b.chats.Names(key), pinMarkup(msg))
+}
+
+// pinMarkup is what a delivered message's Pin asks of what is sent for it.
+func pinMarkup(msg feature.Message) feature.Markup {
+	if !msg.Pin {
+		return feature.Markup{}
+	}
+	return feature.Markup{Pin: true, Unpin: msg.Unpin, Pinned: msg.Pinned}
 }
 
 // captioned is the caption rule, for text sent with pics: what is sent, and

@@ -306,7 +306,7 @@ func TestAddonLoad(t *testing.T) {
 		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"perHour":1}}}}}`:                            `: MCP server "geo": addon model: unknown setting "perHour" (settings are per_hour, max_tokens)`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"per_hour":-1}}}}}`:                          `: MCP server "geo": addon model: per_hour and max_tokens can't be below 0`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"max_tokens":40000}}}}}`:                     `: MCP server "geo": addon model: max_tokens can't be over 32000`,
-		`{"mcpServers":{"geo":{"command":"x","chat_commands":{"g":{"tool":"g","drect":true}},"addon":{}}}}`: `: MCP server "geo": chat command "g": unknown setting "drect" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed)`,
+		`{"mcpServers":{"geo":{"command":"x","chat_commands":{"g":{"tool":"g","drect":true}},"addon":{}}}}`: `: MCP server "geo": chat command "g": unknown setting "drect" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed, fallback)`,
 	} {
 		p := writeConfig(t, bad)
 		if _, err := load(p); err == nil || err.Error() != p+want {

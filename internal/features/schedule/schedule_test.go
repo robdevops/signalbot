@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -895,4 +897,107 @@ func TestListGroupedByCommand(t *testing.T) {
 	equal(t, "list", order, []string{"Your schedules:", "**/movers**", `2. "/movers close"`, `4. "/Movers premarket"`,
 		"**/forecast**", `3. "/forecast Paris"`, `7. "@Botty /forecast Oslo"`, "**Reminders**", `1. "tea"`,
 		`5. "/forecast@Botty Rome"`, `6. "lunch"`, `8. "//x"`})
+}
+
+// pin, after the time and how often or after the group's name, pins what a
+// schedule posts: saved, listed, said in the confirmation (or that the
+// network can't), and set on what it delivers.
+func TestPin(t *testing.T) {
+	w := newWorld(t)
+	w.h.Bot.Caps.Pin = true
+	w.start()
+	if got := w.dm(`/schedule "/earnings" 2030-02-01 09:00 every month pin Family`); got != "Scheduled for Fri 1 Feb 2030 09:00 UTC, then every month, in 🏡 Family 🎉, pinned." {
+		t.Fatalf("got %q", got)
+	}
+	if got := w.dm(`/schedule "tea" 2030-01-16 09:00 Work PIN`); !strings.HasSuffix(got, ", in Work, pinned.") {
+		t.Fatalf("pin after the group: %q", got)
+	}
+	if got := w.dm(`/schedule "/forecast pin" 2030-01-16 09:00`); !strings.HasSuffix(got, ", here.") {
+		t.Fatalf("pin in the text: %q", got)
+	}
+	if s := w.saved(); len(s) != 3 || !s[0].Pin || !s[1].Pin || s[2].Pin {
+		t.Fatalf("saved %+v", s)
+	}
+	if got := w.dm("/schedule list"); strings.Count(got, ", pinned") != 2 {
+		t.Fatalf("list:\n%s", got)
+	}
+	w.now = date("2030-01-16T09:00")
+	w.fire()
+	w.fire()
+	if len(w.h.Delivered()) != 2 {
+		t.Fatalf("delivered %+v", w.h.Delivered())
+	}
+	for _, m := range w.h.Delivered() {
+		if m.Pin != (m.Text == "tea") {
+			t.Errorf("delivered %q with Pin %v", m.Text, m.Pin)
+		}
+	}
+	w.h.Bot.Caps.Pin = false
+	if got := w.dm(`/schedule "x" 2030-01-17 09:00 pin`); !strings.HasSuffix(got, ", here, unpinned: Signal can't pin posts.") {
+		t.Fatalf("on a network that can't pin: %q", got)
+	}
+	w.h.Bot.Caps.Pin = true
+	// A group whose name is or holds the word Pin is that group, unpinned.
+	w.h.Shared = append(w.h.Shared, feature.Group{ID: "g-pin", Name: "Pin", Admin: true}, feature.Group{ID: "g-team", Name: "Team Pin", Admin: true})
+	for _, name := range []string{"Pin", "pin", "Team Pin"} {
+		if got := w.dm(`/schedule "y" 2030-01-17 09:00 ` + name); got != "Scheduled for Thu 17 Jan 2030 09:00 UTC, in "+map[string]string{"Pin": "Pin", "pin": "Pin", "Team Pin": "Team Pin"}[name]+"." {
+			t.Errorf("group %q: %q", name, got)
+		}
+	}
+	if got := w.dm(`/schedule "y" 2030-01-17 09:00 pin Team Pin`); got != "Scheduled for Thu 17 Jan 2030 09:00 UTC, in Team Pin, pinned." {
+		t.Errorf("pin, then a group with Pin in its name: %q", got)
+	}
+}
+
+// A pinning schedule keeps its last two posts pinned: from the third run
+// on, each run asks to unpin the post of two runs before, and what is kept
+// is saved.
+func TestPinKeepsTwo(t *testing.T) {
+	w := newWorld(t)
+	w.h.Bot.Caps.Pin = true
+	w.start()
+	if got := w.dm(`/schedule "/earnings" 2030-01-16 09:00 every day pin`); !strings.HasSuffix(got, ", pinned.") {
+		t.Fatalf("got %q", got)
+	}
+	var unpins []string
+	for i := range 4 {
+		w.now = date("2030-01-16T09:00").AddDate(0, 0, i)
+		w.fire()
+		d := w.h.Delivered()
+		m := d[len(d)-1]
+		unpins = append(unpins, fmt.Sprint(m.Unpin))
+		m.Pinned(int64(101+i), m.Unpin)
+	}
+	equal(t, "unpins", unpins, []string{"[]", "[]", "[101]", "[102]"})
+	if s := w.saved(); len(s) != 1 || !slices.Equal(s[0].Pinned, []int64{103, 104}) {
+		t.Fatalf("saved %+v", s)
+	}
+}
+
+// An earlier post the network couldn't unpin is remembered, and asked
+// again at the next run with the others; one it did unpin is forgotten.
+func TestPinRetriesAnUnpin(t *testing.T) {
+	w := newWorld(t)
+	w.h.Bot.Caps.Pin = true
+	w.start()
+	w.dm(`/schedule "/earnings" 2030-01-16 09:00 every day pin`)
+	run := func(i int, sent int64, unpinned ...int64) feature.Message {
+		w.now = date("2030-01-16T09:00").AddDate(0, 0, i)
+		w.fire()
+		d := w.h.Delivered()
+		m := d[len(d)-1]
+		m.Pinned(sent, unpinned)
+		return m
+	}
+	run(0, 101)
+	run(1, 102)
+	if m := run(2, 103); !slices.Equal(m.Unpin, []int64{101}) { // couldn't unpin 101
+		t.Fatalf("unpin %v", m.Unpin)
+	}
+	if m := run(3, 104, 101, 102); !slices.Equal(m.Unpin, []int64{101, 102}) {
+		t.Fatalf("asked again: unpin %v", m.Unpin)
+	}
+	if s := w.saved(); !slices.Equal(s[0].Pinned, []int64{103, 104}) {
+		t.Fatalf("saved %v", s[0].Pinned)
+	}
 }

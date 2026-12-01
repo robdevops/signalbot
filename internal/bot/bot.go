@@ -122,6 +122,7 @@ type Bot struct {
 	// The hooks and tool groups, in feature order. Features register them
 	// before Run.
 	messages   []func(context.Context, feature.Message) feature.Action
+	fallback   func(context.Context, feature.Message, string, string) feature.Action // the catch-all for /words no command takes; nil if none
 	turns      []func(context.Context, feature.Message) feature.Additions
 	groups     []feature.ToolGroup
 	commands   feature.Commands  // the command names taken
@@ -282,8 +283,8 @@ func (b *Bot) pending() chats.Ref {
 // names them by what was sent, so a delete from a linked device finds them,
 // and returns Send's timestamps. History is kept first so a message
 // arriving while the send is out lands after the turn, not before it.
-func (b *Bot) sendKept(key string, p chats.Ref, chat feature.Chat, text string, pics []feature.Picture, known map[string]string) []int64 {
-	sent := b.net.Send(chat, text, pics, known, 0, nil, feature.Markup{})
+func (b *Bot) sendKept(key string, p chats.Ref, chat feature.Chat, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
+	sent := b.net.Send(chat, text, pics, known, 0, nil, mk)
 	b.chats.Retag(key, p.ID, botRefs(sent))
 	return sent
 }
@@ -621,6 +622,9 @@ func (b *Bot) onMessage(ctx context.Context, msg feature.Message) feature.Action
 		if a := fn(ctx, msg).For(msg); !a.IsZero() {
 			return a
 		}
+	}
+	if word, args, ok := feature.ParseCommand(msg.Text); ok && msg.Addressed && b.fallback != nil && !b.commands.Has(word) {
+		return b.fallback(ctx, msg, word, args).For(msg)
 	}
 	return feature.Action{}
 }

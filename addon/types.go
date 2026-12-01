@@ -42,6 +42,11 @@ const (
 	// KeyScheduled is in a plain server's direct call's _meta, true, when
 	// a schedule made the call rather than a person typing the command.
 	KeyScheduled = Vendor + "scheduled"
+	// KeyFallback is in a plain server's direct call's _meta, true, when the
+	// call is the bot's catch-all for a /word no command takes (a chat
+	// command's "fallback"): the word is first in the text, and an empty
+	// result, or an error, leaves the message to the bot, as if unknown.
+	KeyFallback = Vendor + "fallback"
 )
 
 // Capability is the extension's entry in capabilities.experimental under

@@ -45,19 +45,21 @@ const (
 	whenLayout = "Mon 2 Jan 2006 15:04 MST"
 )
 
-const usage = `/schedule "<message or /command>" <time> [every <how often>] [group name]`
+const usage = `/schedule "<message or /command>" <time> [every <how often>] [pin] [group name]`
 
 // entry is one schedule, as saved.
 type entry struct {
-	ID        int    `json:"id"`                   // its number in its user's list, never reused
-	User      string `json:"user"`                 // who scheduled it, and posts it
-	Group     string `json:"group,omitempty"`      // the group's ID; "" for the DM
-	GroupName string `json:"group_name,omitempty"` // its name when scheduled, for when the user has left it
-	Text      string `json:"text"`
-	Start     string `json:"start"`           // ISO 8601: without an offset, in the bot's time zone; RFC 9557 with a [zone]
-	Every     string `json:"every,omitempty"` // an ISO 8601 duration, such as P1D or PT20M (or hour, day, week, month, quarter or year, as saved before durations)
-	On        string `json:"on,omitempty"`    // the weekdays it runs on, such as mon,tue,wed,thu,fri; "": every day
-	Off       bool   `json:"off,omitempty"`   // paused: its runs come and go without posting
+	ID        int     `json:"id"`                   // its number in its user's list, never reused
+	User      string  `json:"user"`                 // who scheduled it, and posts it
+	Group     string  `json:"group,omitempty"`      // the group's ID; "" for the DM
+	GroupName string  `json:"group_name,omitempty"` // its name when scheduled, for when the user has left it
+	Text      string  `json:"text"`
+	Start     string  `json:"start"`            // ISO 8601: without an offset, in the bot's time zone; RFC 9557 with a [zone]
+	Every     string  `json:"every,omitempty"`  // an ISO 8601 duration, such as P1D or PT20M (or hour, day, week, month, quarter or year, as saved before durations)
+	On        string  `json:"on,omitempty"`     // the weekdays it runs on, such as mon,tue,wed,thu,fri; "": every day
+	Off       bool    `json:"off,omitempty"`    // paused: its runs come and go without posting
+	Pin       bool    `json:"pin,omitempty"`    // what it posts is pinned in its chat, where the network can
+	Pinned    []int64 `json:"pinned,omitempty"` // with Pin: the messages it pinned and hasn't unpinned, oldest first
 
 	start  stamp
 	every  *repeat   // Every and On, read; nil for a one-off
@@ -267,7 +269,43 @@ func (s *scheduler) run(ctx context.Context, e *entry, dueAt time.Time) {
 			return // deleted while its group was asked about
 		}
 	}
-	s.h.Deliver(feature.Message{Chat: e.chat(), Sender: e.User, Text: fill(e.Text, dueAt, e.start.loc)})
+	msg := feature.Message{Chat: e.chat(), Sender: e.User, Text: fill(e.Text, dueAt, e.start.loc)}
+	if e.Pin {
+		s.mu.Lock()
+		if n := len(e.Pinned) - (keepPinned - 1); n > 0 {
+			msg.Unpin = slices.Clone(e.Pinned[:n]) // all but the newest kept, once this run's is pinned
+		}
+		s.mu.Unlock()
+		msg.Pin, msg.Pinned = true, func(sent int64, unpinned []int64) { s.notePinned(ctx, e, sent, unpinned) }
+	}
+	s.h.Deliver(msg)
+}
+
+// keepPinned is how many of a schedule's posts stay pinned: a run pins its
+// post, and unpins the one this many runs before.
+const keepPinned = 2
+
+// maxPinned caps the posts a schedule remembers pinned, for ones it keeps
+// failing to unpin: the oldest past it are forgotten.
+const maxPinned = 10
+
+// notePinned keeps sent as e's newest pinned post, and forgets those the
+// network unpinned (one it couldn't is asked again at the next run); saved,
+// unless e was deleted meanwhile.
+func (s *scheduler) notePinned(ctx context.Context, e *entry, sent int64, unpinned []int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e.Pinned = slices.DeleteFunc(slices.Clone(e.Pinned), func(m int64) bool { return slices.Contains(unpinned, m) })
+	e.Pinned = append(e.Pinned, sent)
+	if n := len(e.Pinned); n > maxPinned {
+		e.Pinned = slices.Clone(e.Pinned[n-maxPinned:])
+	}
+	if !slices.Contains(s.all, e) {
+		return
+	}
+	if err := s.save(); err != nil {
+		logx.Ctx(ctx).Errorf("schedules not saved: %v", err)
+	}
 }
 
 // recheck sets one-off e to run again in a minute, if it is still saved
@@ -465,6 +503,7 @@ func (s *scheduler) help() string {
 			"every weekday, every tue-sat or every mon,wed,fri; every 20 minutes on weekdays; or an ISO 8601 duration, like every P3D or every PT20M.",
 		"- A monthly schedule from the 31st runs on the last day of shorter months.",
 		"- {years since 2022-08-18} in the text is posted as the whole years since that date, like 4th, for a birthday or an anniversary.",
+		"- pin, after the time and how often, pins what it posts, where the bot may pin (not on Signal).",
 		"/schedule list: your schedules, numbered, grouped by the command each runs",
 		"/schedule off <number>: pause one, and /schedule on <number> to resume it",
 		"/schedule del <number>: delete one",
@@ -485,7 +524,7 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 		return bad + " isn't a date I can read: write it as {years since 2022-08-18}."
 	}
 	now := s.now()
-	e := &entry{User: m.Sender, Text: r.text, Start: r.start, start: r.at, every: r.every}
+	e := &entry{User: m.Sender, Text: r.text, Start: r.start, start: r.at, every: r.every, Pin: r.pin}
 	if r.every != nil {
 		e.Every, e.On = r.every.ISO(), r.every.Days()
 	}
@@ -493,6 +532,12 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 		return "That time has passed."
 	}
 	where := "here"
+	for _, try := range r.tries { // a group named "Pin", "Pin Club" or "Team Pin" is that group
+		if _, problem := s.findGroup(ctx, m.Sender, try.name); problem == "" {
+			r.group, e.Pin = try.name, try.pin
+			break
+		}
+	}
 	if r.group != "" {
 		g, problem := s.findGroup(ctx, m.Sender, r.group)
 		if problem != "" {
@@ -528,7 +573,14 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 	if e.every != nil {
 		repeat = ", then " + e.every.String()
 	}
-	return "Scheduled for " + e.when(first) + repeat + ", " + where + "."
+	pinned := ""
+	switch {
+	case e.Pin && s.h.Net(e.chat()).Caps.Pin:
+		pinned = ", pinned"
+	case e.Pin:
+		pinned = ", unpinned: " + networkName(s.h.Net(e.chat()).Name) + " can't pin posts"
+	}
+	return "Scheduled for " + e.when(first) + repeat + ", " + where + pinned + "."
 }
 
 // schedulesItself reports whether text is /schedule, even after @mentions
@@ -695,11 +747,24 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 		default:
 			b.WriteString(", in " + e.GroupName + " (you've left it, so it won't post)")
 		}
+		if e.Pin {
+			b.WriteString(", pinned")
+		}
 		if e.Off {
 			b.WriteString(" (paused)")
 		}
 	}
 	return b.String()
+}
+
+// networkName is a network's name as people write it: "Signal" for
+// "signal"; "this network" for none.
+func networkName(n string) string {
+	if n == "" {
+		return "this network"
+	}
+	r, size := utf8.DecodeRuneInString(n)
+	return string(unicode.ToUpper(r)) + n[size:]
 }
 
 // heading is the group /schedule list shows e under: the command its text
