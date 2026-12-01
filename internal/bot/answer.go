@@ -79,7 +79,7 @@ func (b *Bot) respond(ctx context.Context, msg feature.Message, act feature.Acti
 		defer act.OnSent(nil, true) // if nothing is sent, also if something below panics
 	}
 	if msg.Pin { // a delivered message to pin: so is its answer
-		act.Markup.Pin, act.Markup.Unpin = true, msg.Unpin
+		act.Markup.Pin, act.Markup.Unpin, act.Markup.Pinned = true, msg.Unpin, msg.Pinned
 	}
 	switch {
 	case act.Done:
@@ -87,7 +87,6 @@ func (b *Bot) respond(ctx context.Context, msg feature.Message, act feature.Acti
 	case act.Answer != "" || len(act.Pictures) > 0:
 		text, _ := captioned(act.Answer, act.Pictures)
 		sent := b.net.Send(msg.Chat, text, act.Pictures, b.chats.Names(msg.Chat.Key()), 0, nil, act.Markup)
-		b.pinned(msg, sent)
 		b.keyboard(l, feature.Post{Chat: msg.Chat, Markup: act.Markup}, sent)
 		if act.OnSent != nil {
 			act.OnSent(sent, len(sent) == 0)
@@ -181,7 +180,7 @@ func (b *Bot) respond(ctx context.Context, msg feature.Message, act feature.Acti
 	p := b.pending()
 	b.chats.Add(key, start, msg.Expires, chats.Entry{Role: "user", Content: strings.TrimSpace(t.kept), Refs: refs},
 		chats.Entry{Role: "assistant", Content: kept, Refs: []chats.Ref{p}})
-	b.pinned(msg, b.sendKept(key, p, msg.Chat, sent, reply.Pictures, b.chats.Names(key), pinMarkup(msg)))
+	b.sendKept(key, p, msg.Chat, sent, reply.Pictures, b.chats.Names(key), pinMarkup(msg))
 }
 
 // pinMarkup is what a delivered message's Pin asks of what is sent for it.
@@ -189,15 +188,7 @@ func pinMarkup(msg feature.Message) feature.Markup {
 	if !msg.Pin {
 		return feature.Markup{}
 	}
-	return feature.Markup{Pin: true, Unpin: msg.Unpin}
-}
-
-// pinned tells a delivered message's Pinned which message was pinned for
-// it: the first of sent, where its chat's network can pin.
-func (b *Bot) pinned(msg feature.Message, sent []int64) {
-	if msg.Pin && msg.Pinned != nil && len(sent) > 0 && b.on(msg.Chat).Caps().Pin {
-		msg.Pinned(sent[0])
-	}
+	return feature.Markup{Pin: true, Unpin: msg.Unpin, Pinned: msg.Pinned}
 }
 
 // captioned is the caption rule, for text sent with pics: what is sent, and

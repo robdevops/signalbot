@@ -48,20 +48,20 @@ func ChargedChat(ctx context.Context) (Chat, bool) {
 // Message is a message posted in a chat.
 type Message struct {
 	Chat      Chat
-	Sender    string        // the network's ID for the sender
-	Name      string        // the sender's display name, made safe; "" if unknown
-	Text      string        // the text, without the bot's @mention, other mentions as @Name or [unnamed user]
-	Quote     *Quote        // the message it replies to, if any
-	Media     []Media       // its images, then the quoted message's, at most MaxPictures; then its files and the quoted message's, at most MaxFiles; then its sticker
-	Expires   time.Duration // the chat's disappearing-messages timer; 0 if off
-	Timestamp int64         // when it was sent, by the sender's clock, as the network names it; 0 for one the bot made, such as a scheduled post. An edit keeps the original's
-	Edited    int64         // for an edit of the message sent at Timestamp, which it replaces, when it was edited; 0 for an original
-	Addressed bool          // it mentions the bot, replies to it, starts (in a group) with one of the bot's commands, or is a DM from an allowed sender
-	Bot       bool          // for React: the bot's own message, whose Timestamp an OnSent gave; Sender is unused
-	Delivered bool          // made by Deliver, as a feature such as a schedule acts for Sender, not typed by them; the core sets it
-	Pin       bool          // for Deliver: whatever the bot sends for it, an answer or the text as written, is pinned in its chat where the network can (Caps.Pin)
-	Unpin     int64         // for Deliver with Pin: an earlier message of the bot's in the chat, as Pinned gave it, to unpin once the new one is pinned
-	Pinned    func(int64)   // for Deliver with Pin: called, in the chat's slot, with the message pinned for it (the first it sent), where the network can pin
+	Sender    string                             // the network's ID for the sender
+	Name      string                             // the sender's display name, made safe; "" if unknown
+	Text      string                             // the text, without the bot's @mention, other mentions as @Name or [unnamed user]
+	Quote     *Quote                             // the message it replies to, if any
+	Media     []Media                            // its images, then the quoted message's, at most MaxPictures; then its files and the quoted message's, at most MaxFiles; then its sticker
+	Expires   time.Duration                      // the chat's disappearing-messages timer; 0 if off
+	Timestamp int64                              // when it was sent, by the sender's clock, as the network names it; 0 for one the bot made, such as a scheduled post. An edit keeps the original's
+	Edited    int64                              // for an edit of the message sent at Timestamp, which it replaces, when it was edited; 0 for an original
+	Addressed bool                               // it mentions the bot, replies to it, starts (in a group) with one of the bot's commands, or is a DM from an allowed sender
+	Bot       bool                               // for React: the bot's own message, whose Timestamp an OnSent gave; Sender is unused
+	Delivered bool                               // made by Deliver, as a feature such as a schedule acts for Sender, not typed by them; the core sets it
+	Pin       bool                               // for Deliver: whatever the bot sends for it, an answer or the text as written, is pinned in its chat where the network can (Caps.Pin)
+	Unpin     []int64                            // for Deliver with Pin: earlier messages of the bot's in the chat, as Pinned gave them, to unpin once the new one is pinned
+	Pinned    func(sent int64, unpinned []int64) // for Deliver with Pin: called by the network, once it pinned the first message it sent for it, with that message and those of Unpin now unpinned
 }
 
 // Quote is the message another one replies to, as the replier's app sent it.
@@ -285,13 +285,14 @@ type Post struct {
 // Markup is what a post carries besides its content, on a network that
 // shows it (Info.Caps); another sends the post without it.
 type Markup struct {
-	Silent     bool       // sent without a notification
-	Buttons    [][]Button // rows of buttons under the post's last message; a press is a Press
-	Keyboard   [][]Key    // in a DM, the chat's reply keyboard from now on
-	NoKeyboard bool       // in a DM, the reply keyboard taken away
-	LinkTexts  bool       // where links show as "text (url)" (Signal), a message with more than 3 shows their texts alone, so a list of linked items stays readable
-	Pin        bool       // pinned in its chat once sent, without a notice, where the network can (Caps.Pin) and the bot may: a post of several messages pins its first
-	Unpin      int64      // with Pin: the bot's earlier message in the chat (as Send returned it) to unpin once this one is pinned
+	Silent     bool                               // sent without a notification
+	Buttons    [][]Button                         // rows of buttons under the post's last message; a press is a Press
+	Keyboard   [][]Key                            // in a DM, the chat's reply keyboard from now on
+	NoKeyboard bool                               // in a DM, the reply keyboard taken away
+	LinkTexts  bool                               // where links show as "text (url)" (Signal), a message with more than 3 shows their texts alone, so a list of linked items stays readable
+	Pin        bool                               // pinned in its chat once sent, without a notice, where the network can (Caps.Pin) and the bot may: a post of several messages pins its first
+	Unpin      []int64                            // with Pin: the bot's earlier messages in the chat (as Send returned them) to unpin once this one is pinned
+	Pinned     func(sent int64, unpinned []int64) // with Pin: called once the network pinned the first message sent, with it and those of Unpin now unpinned (or already); not if the pin failed
 }
 
 // Button is a button under a post. Pressing it is a Press with its Data.

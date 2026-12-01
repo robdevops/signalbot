@@ -76,8 +76,16 @@ func (c *Client) dest(ctx context.Context, chat feature.Chat) (channel, thread s
 // sent. A failure is logged.
 func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) []int64 {
 	sent := c.send(ch, text, pics, known, replyTo, audio, mk)
-	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0], "pins.add") && mk.Unpin != 0 {
-		c.pin(ch, mk.Unpin, "pins.remove")
+	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0], "pins.add") {
+		var unpinned []int64
+		for _, m := range mk.Unpin {
+			if c.pin(ch, m, "pins.remove") {
+				unpinned = append(unpinned, m)
+			}
+		}
+		if mk.Pinned != nil {
+			mk.Pinned(sent[0], unpinned)
+		}
 	}
 	return sent
 }
@@ -94,12 +102,12 @@ func (c *Client) pin(ch feature.Chat, msg int64, method string) bool {
 		err = c.call(ctx, method, map[string]string{"channel": channel, "timestamp": tsString(msg)}, nil)
 	}
 	switch {
-	case err == nil, code(err) == "already_pinned":
+	case err == nil, code(err) == "already_pinned", method == "pins.remove" && (code(err) == "no_pin" || code(err) == "message_not_found"):
 		return true
 	case code(err) == "missing_scope":
 		log.Warnf("couldn't pin a post: the app needs the scope pins:write, so paste the app manifest again at api.slack.com/apps → your app → App Manifest and reinstall the app")
 	case method == "pins.remove":
-		log.Infof("couldn't unpin an earlier post: %v", err)
+		log.Warnf("couldn't unpin an earlier post, so it is tried again next time: %v", err)
 	default:
 		log.Warnf("couldn't pin a post: %v", err)
 	}

@@ -874,7 +874,7 @@ func TestSendPin(t *testing.T) {
 		t.Fatalf("sent %v; calls %v", sent, f.routes())
 	}
 	c.Send(ch, "not pinned", nil, nil, 0, nil, feature.Markup{})
-	next := c.Send(ch, "next", nil, nil, 0, nil, feature.Markup{Pin: true, Unpin: sent[0]})
+	next := c.Send(ch, "next", nil, nil, 0, nil, feature.Markup{Pin: true, Unpin: []int64{sent[0]}})
 	if len(f.callsTo("DELETE /channels/"+chanID+"/messages/pins/"+id(sent[0]))) != 1 || len(f.callsTo("PUT /channels/"+chanID+"/messages/pins/"+id(next[0]))) != 1 {
 		t.Fatalf("calls %v", f.routes())
 	}

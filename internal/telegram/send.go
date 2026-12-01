@@ -55,8 +55,16 @@ type sentMsg struct {
 // It returns the IDs of the messages sent. A failure is logged.
 func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) []int64 {
 	sent := c.send(ch, text, pics, known, replyTo, audio, mk)
-	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0]) && mk.Unpin != 0 {
-		c.unpin(ch, mk.Unpin)
+	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0]) {
+		var unpinned []int64
+		for _, m := range mk.Unpin {
+			if c.unpin(ch, m) {
+				unpinned = append(unpinned, m)
+			}
+		}
+		if mk.Pinned != nil {
+			mk.Pinned(sent[0], unpinned)
+		}
 	}
 	return sent
 }
@@ -74,14 +82,19 @@ func (c *Client) pin(ch feature.Chat, msg int64) bool {
 	return err == nil
 }
 
-// unpin unpins the bot's earlier message msg in ch; a failure, such as one
-// someone already unpinned or deleted, is only logged.
-func (c *Client) unpin(ch feature.Chat, msg int64) {
+// unpin unpins the bot's earlier message msg in ch, and reports whether it
+// is unpinned now: also where it was already, or was deleted; another
+// failure is logged.
+func (c *Client) unpin(ch feature.Chat, msg int64) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := c.call(ctx, "unpinChatMessage", map[string]any{"chat_id": c.dest(ch).chat, "message_id": msg}, nil); err != nil {
-		log.Infof("couldn't unpin an earlier post: %v", err)
+	err := c.call(ctx, "unpinChatMessage", map[string]any{"chat_id": c.dest(ch).chat, "message_id": msg}, nil)
+	switch {
+	case err == nil, strings.Contains(strings.ToLower(err.Error()), "not found"), strings.Contains(strings.ToLower(err.Error()), "not pinned"):
+		return true
 	}
+	log.Warnf("couldn't unpin an earlier post, so it is tried again next time: %v", err)
+	return false
 }
 
 // send is Send without the pin.

@@ -53,8 +53,16 @@ type part struct {
 // A failure is logged.
 func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
 	sent = c.post(ch, text, pics, known, replyTo, audio, mk, c.take(ch))
-	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0], http.MethodPut) && mk.Unpin != 0 {
-		c.pin(ch, mk.Unpin, http.MethodDelete)
+	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0], http.MethodPut) {
+		var unpinned []int64
+		for _, m := range mk.Unpin {
+			if c.pin(ch, m, http.MethodDelete) {
+				unpinned = append(unpinned, m)
+			}
+		}
+		if mk.Pinned != nil {
+			mk.Pinned(sent[0], unpinned)
+		}
 	}
 	return sent
 }
@@ -74,9 +82,12 @@ func (c *Client) pin(ch feature.Chat, msg int64, method string) bool {
 			err = c.call(ctx, method, "/channels/"+chID+"/pins/"+id(msg), nil, nil)
 		}
 	}
+	var ae *apiError
 	switch {
+	case err != nil && method == http.MethodDelete && errors.As(err, &ae) && ae.Code == 10008: // deleted: unpinned too
+		return true
 	case err != nil && method == http.MethodDelete:
-		log.Infof("couldn't unpin an earlier post: %v", err)
+		log.Warnf("couldn't unpin an earlier post, so it is tried again next time: %v", err)
 	case err != nil:
 		log.Warnf("couldn't pin a post (the bot needs Pin Messages there): %v", err)
 	}

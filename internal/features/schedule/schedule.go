@@ -59,7 +59,7 @@ type entry struct {
 	On        string  `json:"on,omitempty"`     // the weekdays it runs on, such as mon,tue,wed,thu,fri; "": every day
 	Off       bool    `json:"off,omitempty"`    // paused: its runs come and go without posting
 	Pin       bool    `json:"pin,omitempty"`    // what it posts is pinned in its chat, where the network can
-	Pinned    []int64 `json:"pinned,omitempty"` // with Pin: the last keepPinned messages it pinned, oldest first; the one before them was unpinned
+	Pinned    []int64 `json:"pinned,omitempty"` // with Pin: the messages it pinned and hasn't unpinned, oldest first
 
 	start  stamp
 	every  *repeat   // Every and On, read; nil for a one-off
@@ -271,12 +271,12 @@ func (s *scheduler) run(ctx context.Context, e *entry, dueAt time.Time) {
 	}
 	msg := feature.Message{Chat: e.chat(), Sender: e.User, Text: fill(e.Text, dueAt, e.start.loc)}
 	if e.Pin {
-		msg.Pin, msg.Pinned = true, func(sent int64) { s.notePinned(ctx, e, sent) }
 		s.mu.Lock()
-		if len(e.Pinned) >= keepPinned {
-			msg.Unpin = e.Pinned[0] // the oldest, once this run's is pinned
+		if n := len(e.Pinned) - (keepPinned - 1); n > 0 {
+			msg.Unpin = slices.Clone(e.Pinned[:n]) // all but the newest kept, once this run's is pinned
 		}
 		s.mu.Unlock()
+		msg.Pin, msg.Pinned = true, func(sent int64, unpinned []int64) { s.notePinned(ctx, e, sent, unpinned) }
 	}
 	s.h.Deliver(msg)
 }
@@ -285,15 +285,20 @@ func (s *scheduler) run(ctx context.Context, e *entry, dueAt time.Time) {
 // post, and unpins the one this many runs before.
 const keepPinned = 2
 
-// notePinned keeps sent as e's newest pinned post, and forgets the oldest
-// past keepPinned, which the network unpinned with it; saved, unless e was
-// deleted meanwhile.
-func (s *scheduler) notePinned(ctx context.Context, e *entry, sent int64) {
+// maxPinned caps the posts a schedule remembers pinned, for ones it keeps
+// failing to unpin: the oldest past it are forgotten.
+const maxPinned = 10
+
+// notePinned keeps sent as e's newest pinned post, and forgets those the
+// network unpinned (one it couldn't is asked again at the next run); saved,
+// unless e was deleted meanwhile.
+func (s *scheduler) notePinned(ctx context.Context, e *entry, sent int64, unpinned []int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	e.Pinned = slices.DeleteFunc(slices.Clone(e.Pinned), func(m int64) bool { return slices.Contains(unpinned, m) })
 	e.Pinned = append(e.Pinned, sent)
-	if n := len(e.Pinned); n > keepPinned {
-		e.Pinned = slices.Clone(e.Pinned[n-keepPinned:])
+	if n := len(e.Pinned); n > maxPinned {
+		e.Pinned = slices.Clone(e.Pinned[n-maxPinned:])
 	}
 	if !slices.Contains(s.all, e) {
 		return

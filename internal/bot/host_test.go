@@ -386,30 +386,20 @@ func TestDeliverPin(t *testing.T) {
 	}
 }
 
-// A delivered message's Unpin goes with its Pin to the network, and its
-// Pinned learns the message pinned, where the network can pin; where it
-// can't, Pinned isn't called.
+// A delivered message's Unpin and Pinned go with its Pin to the network,
+// which calls Pinned once it has pinned.
 func TestDeliverPinned(t *testing.T) {
-	for _, can := range []bool{true, false} {
-		h := start(t, options{buttons: can})
-		got := make(chan int64, 1)
-		h.b.Deliver(feature.Message{Chat: feature.Chat{GroupID: groupID}, Sender: aliceID, Text: "report", Pin: true, Unpin: 4321,
-			Pinned: func(sent int64) { got <- sent }})
-		s := h.nextSend()
-		if !s.markup.Pin || s.markup.Unpin != 4321 {
-			t.Fatalf("can %v: sent %+v", can, s)
-		}
-		h.settle()
-		select {
-		case ts := <-got:
-			if !can || ts < 5000 {
-				t.Errorf("can %v: Pinned(%d)", can, ts)
-			}
-		default:
-			if can {
-				t.Error("Pinned not called")
-			}
-		}
+	h := start(t, options{buttons: true})
+	got := make(chan int64, 1)
+	h.b.Deliver(feature.Message{Chat: feature.Chat{GroupID: groupID}, Sender: aliceID, Text: "report", Pin: true, Unpin: []int64{4321},
+		Pinned: func(sent int64, _ []int64) { got <- sent }})
+	s := h.nextSend()
+	if !s.markup.Pin || !slices.Equal(s.markup.Unpin, []int64{4321}) || s.markup.Pinned == nil {
+		t.Fatalf("sent %+v", s)
+	}
+	s.markup.Pinned(5001, []int64{4321})
+	if ts := <-got; ts != 5001 {
+		t.Errorf("Pinned(%d)", ts)
 	}
 }
 

@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -965,11 +965,39 @@ func TestPinKeepsTwo(t *testing.T) {
 		w.fire()
 		d := w.h.Delivered()
 		m := d[len(d)-1]
-		unpins = append(unpins, strconv.FormatInt(m.Unpin, 10))
-		m.Pinned(int64(101 + i))
+		unpins = append(unpins, fmt.Sprint(m.Unpin))
+		m.Pinned(int64(101+i), m.Unpin)
 	}
-	equal(t, "unpins", unpins, []string{"0", "0", "101", "102"})
+	equal(t, "unpins", unpins, []string{"[]", "[]", "[101]", "[102]"})
 	if s := w.saved(); len(s) != 1 || !slices.Equal(s[0].Pinned, []int64{103, 104}) {
 		t.Fatalf("saved %+v", s)
+	}
+}
+
+// An earlier post the network couldn't unpin is remembered, and asked
+// again at the next run with the others; one it did unpin is forgotten.
+func TestPinRetriesAnUnpin(t *testing.T) {
+	w := newWorld(t)
+	w.h.Bot.Caps.Pin = true
+	w.start()
+	w.dm(`/schedule "/earnings" 2030-01-16 09:00 every day pin`)
+	run := func(i int, sent int64, unpinned ...int64) feature.Message {
+		w.now = date("2030-01-16T09:00").AddDate(0, 0, i)
+		w.fire()
+		d := w.h.Delivered()
+		m := d[len(d)-1]
+		m.Pinned(sent, unpinned)
+		return m
+	}
+	run(0, 101)
+	run(1, 102)
+	if m := run(2, 103); !slices.Equal(m.Unpin, []int64{101}) { // couldn't unpin 101
+		t.Fatalf("unpin %v", m.Unpin)
+	}
+	if m := run(3, 104, 101, 102); !slices.Equal(m.Unpin, []int64{101, 102}) {
+		t.Fatalf("asked again: unpin %v", m.Unpin)
+	}
+	if s := w.saved(); !slices.Equal(s[0].Pinned, []int64{103, 104}) {
+		t.Fatalf("saved %v", s[0].Pinned)
 	}
 }
