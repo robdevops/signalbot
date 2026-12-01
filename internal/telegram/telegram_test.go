@@ -339,12 +339,19 @@ func TestSendPin(t *testing.T) {
 		t.Fatalf("ids %v, pins %v", ids, pins)
 	}
 	c.Send(feature.Chat{GroupID: groupS}, "not pinned", nil, nil, 0, nil, feature.Markup{})
-	if len(f.callsTo("pinChatMessage")) != 1 {
-		t.Error("pinned unasked")
+	if len(f.callsTo("pinChatMessage")) != 1 || len(f.callsTo("unpinChatMessage")) != 0 {
+		t.Error("pinned or unpinned unasked")
+	}
+	c.Send(feature.Chat{GroupID: groupS}, "next", nil, nil, 0, nil, feature.Markup{Pin: true, Unpin: ids[0]})
+	if u := f.callsTo("unpinChatMessage"); len(u) != 1 || fmt.Sprint(u[0].Params["message_id"]) != fmt.Sprint(ids[0]) {
+		t.Errorf("unpins %v", u)
 	}
 	f.errs["pinChatMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: not enough rights to manage pinned messages in the chat"}`
-	if ids := c.Send(feature.Chat{GroupID: groupS}, "x", nil, nil, 0, nil, feature.Markup{Pin: true}); len(ids) != 1 {
+	if ids := c.Send(feature.Chat{GroupID: groupS}, "x", nil, nil, 0, nil, feature.Markup{Pin: true, Unpin: 7}); len(ids) != 1 {
 		t.Errorf("a refused pin lost the post: %v", ids)
+	}
+	if len(f.callsTo("unpinChatMessage")) != 1 {
+		t.Error("unpinned though the new post wasn't pinned")
 	}
 }
 

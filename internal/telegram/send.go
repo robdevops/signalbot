@@ -55,22 +55,32 @@ type sentMsg struct {
 // It returns the IDs of the messages sent. A failure is logged.
 func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) []int64 {
 	sent := c.send(ch, text, pics, known, replyTo, audio, mk)
-	if mk.Pin && len(sent) > 0 {
-		c.pin(ch, sent[0])
+	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0]) && mk.Unpin != 0 {
+		c.unpin(ch, mk.Unpin)
 	}
 	return sent
 }
 
 // pin pins the bot's message msg in ch, without the "pinned a message"
-// notice; a failure, such as the bot not being allowed to pin there, is
-// only logged: the message is there anyway.
-func (c *Client) pin(ch feature.Chat, msg int64) {
+// notice, and reports whether it did; a failure, such as the bot not being
+// allowed to pin there, is only logged: the message is there anyway.
+func (c *Client) pin(ch feature.Chat, msg int64) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	d := c.dest(ch)
-	err := c.call(ctx, "pinChatMessage", map[string]any{"chat_id": d.chat, "message_id": msg, "disable_notification": true}, nil)
+	err := c.call(ctx, "pinChatMessage", map[string]any{"chat_id": c.dest(ch).chat, "message_id": msg, "disable_notification": true}, nil)
 	if err != nil {
 		log.Warnf("couldn't pin a post (the bot needs the right to pin messages there): %v", err)
+	}
+	return err == nil
+}
+
+// unpin unpins the bot's earlier message msg in ch; a failure, such as one
+// someone already unpinned or deleted, is only logged.
+func (c *Client) unpin(ch feature.Chat, msg int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := c.call(ctx, "unpinChatMessage", map[string]any{"chat_id": c.dest(ch).chat, "message_id": msg}, nil); err != nil {
+		log.Infof("couldn't unpin an earlier post: %v", err)
 	}
 }
 

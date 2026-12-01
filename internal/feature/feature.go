@@ -60,6 +60,8 @@ type Message struct {
 	Bot       bool          // for React: the bot's own message, whose Timestamp an OnSent gave; Sender is unused
 	Delivered bool          // made by Deliver, as a feature such as a schedule acts for Sender, not typed by them; the core sets it
 	Pin       bool          // for Deliver: whatever the bot sends for it, an answer or the text as written, is pinned in its chat where the network can (Caps.Pin)
+	Unpin     int64         // for Deliver with Pin: an earlier message of the bot's in the chat, as Pinned gave it, to unpin once the new one is pinned
+	Pinned    func(int64)   // for Deliver with Pin: called, in the chat's slot, with the message pinned for it (the first it sent), where the network can pin
 }
 
 // Quote is the message another one replies to, as the replier's app sent it.
@@ -289,6 +291,7 @@ type Markup struct {
 	NoKeyboard bool       // in a DM, the reply keyboard taken away
 	LinkTexts  bool       // where links show as "text (url)" (Signal), a message with more than 3 shows their texts alone, so a list of linked items stays readable
 	Pin        bool       // pinned in its chat once sent, without a notice, where the network can (Caps.Pin) and the bot may: a post of several messages pins its first
+	Unpin      int64      // with Pin: the bot's earlier message in the chat (as Send returned it) to unpin once this one is pinned
 }
 
 // Button is a button under a post. Pressing it is a Press with its Data.

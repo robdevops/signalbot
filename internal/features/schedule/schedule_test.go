@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -944,5 +946,30 @@ func TestPin(t *testing.T) {
 	}
 	if got := w.dm(`/schedule "y" 2030-01-17 09:00 pin Team Pin`); got != "Scheduled for Thu 17 Jan 2030 09:00 UTC, in Team Pin, pinned." {
 		t.Errorf("pin, then a group with Pin in its name: %q", got)
+	}
+}
+
+// A pinning schedule keeps its last two posts pinned: from the third run
+// on, each run asks to unpin the post of two runs before, and what is kept
+// is saved.
+func TestPinKeepsTwo(t *testing.T) {
+	w := newWorld(t)
+	w.h.Bot.Caps.Pin = true
+	w.start()
+	if got := w.dm(`/schedule "/earnings" 2030-01-16 09:00 every day pin`); !strings.HasSuffix(got, ", pinned.") {
+		t.Fatalf("got %q", got)
+	}
+	var unpins []string
+	for i := range 4 {
+		w.now = date("2030-01-16T09:00").AddDate(0, 0, i)
+		w.fire()
+		d := w.h.Delivered()
+		m := d[len(d)-1]
+		unpins = append(unpins, strconv.FormatInt(m.Unpin, 10))
+		m.Pinned(int64(101 + i))
+	}
+	equal(t, "unpins", unpins, []string{"0", "0", "101", "102"})
+	if s := w.saved(); len(s) != 1 || !slices.Equal(s[0].Pinned, []int64{103, 104}) {
+		t.Fatalf("saved %+v", s)
 	}
 }

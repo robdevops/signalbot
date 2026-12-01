@@ -526,9 +526,13 @@ func TestSendPin(t *testing.T) {
 		t.Fatalf("sent %v, pins %v", sent, pins)
 	}
 	c.Send(ch, "not pinned", nil, nil, 0, nil, feature.Markup{})
+	c.Send(ch, "next", nil, nil, 0, nil, feature.Markup{Pin: true, Unpin: sent[0]})
+	if u := f.callsTo("pins.remove"); len(u) != 1 || u[0].Params["timestamp"] != tsString(sent[0]) {
+		t.Fatalf("unpins %v", u)
+	}
 	f.fail("pins.add", "missing_scope")
-	if sent := c.Send(ch, "refused", nil, nil, 0, nil, feature.Markup{Pin: true}); len(sent) != 1 || len(f.callsTo("pins.add")) != 2 {
-		t.Fatalf("sent %v, pins %d", sent, len(f.callsTo("pins.add")))
+	if sent := c.Send(ch, "refused", nil, nil, 0, nil, feature.Markup{Pin: true, Unpin: 7}); len(sent) != 1 || len(f.callsTo("pins.add")) != 3 || len(f.callsTo("pins.remove")) != 1 {
+		t.Fatalf("sent %v, pins %d, unpins %d", sent, len(f.callsTo("pins.add")), len(f.callsTo("pins.remove")))
 	}
 }
 

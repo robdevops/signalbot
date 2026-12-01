@@ -386,6 +386,33 @@ func TestDeliverPin(t *testing.T) {
 	}
 }
 
+// A delivered message's Unpin goes with its Pin to the network, and its
+// Pinned learns the message pinned, where the network can pin; where it
+// can't, Pinned isn't called.
+func TestDeliverPinned(t *testing.T) {
+	for _, can := range []bool{true, false} {
+		h := start(t, options{buttons: can})
+		got := make(chan int64, 1)
+		h.b.Deliver(feature.Message{Chat: feature.Chat{GroupID: groupID}, Sender: aliceID, Text: "report", Pin: true, Unpin: 4321,
+			Pinned: func(sent int64) { got <- sent }})
+		s := h.nextSend()
+		if !s.markup.Pin || s.markup.Unpin != 4321 {
+			t.Fatalf("can %v: sent %+v", can, s)
+		}
+		h.settle()
+		select {
+		case ts := <-got:
+			if !can || ts < 5000 {
+				t.Errorf("can %v: Pinned(%d)", can, ts)
+			}
+		default:
+			if can {
+				t.Error("Pinned not called")
+			}
+		}
+	}
+}
+
 // A delivered message holds a slot, and nothing is sent, until the network
 // has it ready.
 func TestDeliverHoldsASlot(t *testing.T) {

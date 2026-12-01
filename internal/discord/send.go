@@ -53,29 +53,34 @@ type part struct {
 // A failure is logged.
 func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
 	sent = c.post(ch, text, pics, known, replyTo, audio, mk, c.take(ch))
-	if mk.Pin && len(sent) > 0 {
-		c.pin(ch, sent[0])
+	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0], http.MethodPut) && mk.Unpin != 0 {
+		c.pin(ch, mk.Unpin, http.MethodDelete)
 	}
 	return sent
 }
 
-// pin pins the bot's message msg in ch, by Discord's pins endpoint, or its
-// older one where that is unknown; a failure, such as the bot lacking Pin
-// Messages there, is only logged: the message is there anyway.
-func (c *Client) pin(ch feature.Chat, msg int64) {
+// pin pins the bot's message msg in ch (method PUT), or unpins it
+// (DELETE), by Discord's pins endpoint, or its older one where that is
+// unknown, and reports whether it did; a failure, such as the bot lacking
+// Pin Messages there, is only logged: the message is there anyway.
+func (c *Client) pin(ch feature.Chat, msg int64, method string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	chID, err := c.channel(ctx, ch)
 	if err == nil {
-		err = c.call(ctx, http.MethodPut, "/channels/"+chID+"/messages/pins/"+id(msg), nil, nil)
+		err = c.call(ctx, method, "/channels/"+chID+"/messages/pins/"+id(msg), nil, nil)
 		var ae *apiError
 		if errors.As(err, &ae) && ae.Status == http.StatusNotFound && ae.Code == 0 { // the route, not the message
-			err = c.call(ctx, http.MethodPut, "/channels/"+chID+"/pins/"+id(msg), nil, nil)
+			err = c.call(ctx, method, "/channels/"+chID+"/pins/"+id(msg), nil, nil)
 		}
 	}
-	if err != nil {
+	switch {
+	case err != nil && method == http.MethodDelete:
+		log.Infof("couldn't unpin an earlier post: %v", err)
+	case err != nil:
 		log.Warnf("couldn't pin a post (the bot needs Pin Messages there): %v", err)
 	}
+	return err == nil
 }
 
 // post is Send with the first message replacing ix's "thinking…" if ix

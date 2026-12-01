@@ -874,6 +874,10 @@ func TestSendPin(t *testing.T) {
 		t.Fatalf("sent %v; calls %v", sent, f.routes())
 	}
 	c.Send(ch, "not pinned", nil, nil, 0, nil, feature.Markup{})
+	next := c.Send(ch, "next", nil, nil, 0, nil, feature.Markup{Pin: true, Unpin: sent[0]})
+	if len(f.callsTo("DELETE /channels/"+chanID+"/messages/pins/"+id(sent[0]))) != 1 || len(f.callsTo("PUT /channels/"+chanID+"/messages/pins/"+id(next[0]))) != 1 {
+		t.Fatalf("calls %v", f.routes())
+	}
 	f.errs["PUT /channels/"+chanID+"/messages/pins/"+id(f.nextID+1)] = []int{403}
 	if sent := c.Send(ch, "refused", nil, nil, 0, nil, feature.Markup{Pin: true}); len(sent) != 1 {
 		t.Fatalf("a refused pin lost the post: %v", sent)
@@ -884,8 +888,8 @@ func TestSendPin(t *testing.T) {
 			n++
 		}
 	}
-	if n != 2 {
-		t.Errorf("%d pins; calls %v", n, f.routes())
+	if n != 4 {
+		t.Errorf("%d pin calls; calls %v", n, f.routes())
 	}
 }
 

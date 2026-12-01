@@ -76,29 +76,34 @@ func (c *Client) dest(ctx context.Context, chat feature.Chat) (channel, thread s
 // sent. A failure is logged.
 func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) []int64 {
 	sent := c.send(ch, text, pics, known, replyTo, audio, mk)
-	if mk.Pin && len(sent) > 0 {
-		c.pin(ch, sent[0])
+	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0], "pins.add") && mk.Unpin != 0 {
+		c.pin(ch, mk.Unpin, "pins.remove")
 	}
 	return sent
 }
 
-// pin pins the bot's message msg in ch (pins.add); a failure, such as the
-// app lacking the pins:write scope, is only logged: the message is there
+// pin pins the bot's message msg in ch (method pins.add), or unpins it
+// (pins.remove), and reports whether it did; a failure, such as the app
+// lacking the pins:write scope, is only logged: the message is there
 // anyway.
-func (c *Client) pin(ch feature.Chat, msg int64) {
+func (c *Client) pin(ch feature.Chat, msg int64, method string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	channel, _, err := c.dest(ctx, ch)
 	if err == nil {
-		err = c.call(ctx, "pins.add", map[string]string{"channel": channel, "timestamp": tsString(msg)}, nil)
+		err = c.call(ctx, method, map[string]string{"channel": channel, "timestamp": tsString(msg)}, nil)
 	}
 	switch {
+	case err == nil, code(err) == "already_pinned":
+		return true
 	case code(err) == "missing_scope":
 		log.Warnf("couldn't pin a post: the app needs the scope pins:write, so paste the app manifest again at api.slack.com/apps → your app → App Manifest and reinstall the app")
-	case code(err) == "already_pinned":
-	case err != nil:
+	case method == "pins.remove":
+		log.Infof("couldn't unpin an earlier post: %v", err)
+	default:
 		log.Warnf("couldn't pin a post: %v", err)
 	}
+	return false
 }
 
 // send is Send without the pin.
