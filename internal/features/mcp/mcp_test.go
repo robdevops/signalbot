@@ -1140,8 +1140,10 @@ func TestPlainDirectSettings(t *testing.T) {
 }
 
 // Where the network has buttons, a plain direct command's post has one per
-// value, the current one marked, and refresh; a press makes the call
-// again and edits the post, also after a restart. Without buttons, none.
+// value, the current one marked, and no 🔄 (pressing the current value is
+// the refresh); a press makes the call again and edits the post, also
+// after a restart, and 🔄 under a post sent before still works. Without
+// buttons, none.
 func TestRerun(t *testing.T) {
 	url := serve(t, &fakeMCP{})
 	config := `{"mcpServers":{"fake":{"url":"` + url + `","allowed_tools":["echo"],"chat_commands":{
@@ -1163,7 +1165,7 @@ func TestRerun(t *testing.T) {
 		}
 		return s
 	}
-	if l := labels(got.Markup.Buttons); !slices.Equal(l, []string{"*1d=rerun=1d", "7d=rerun=7d", "🔄=rerun"}) || got.OnSent == nil {
+	if l := labels(got.Markup.Buttons); !slices.Equal(l, []string{"*1d=rerun=1d", "7d=rerun=7d"}) || got.OnSent == nil {
 		t.Fatalf("buttons %q", l)
 	}
 	got.OnSent([]int64{11}, false)
@@ -1174,10 +1176,16 @@ func TestRerun(t *testing.T) {
 		t.Fatalf("press: %q %v", a, ok)
 	}
 	p := h.Posts()
-	if len(p) != 1 || p[0].Edit != 11 || p[0].Text != `echo {"period":"7d"}` || !slices.Equal(labels(p[0].Markup.Buttons), []string{"1d=rerun=1d", "*7d=rerun=7d", "🔄=rerun"}) {
+	if len(p) != 1 || p[0].Edit != 11 || p[0].Text != `echo {"period":"7d"}` || !slices.Equal(labels(p[0].Markup.Buttons), []string{"1d=rerun=1d", "*7d=rerun=7d"}) {
 		t.Fatalf("posts %+v", p)
 	}
 	p[0].OnSent([]int64{12}, false) // as a network that sends an edit anew
+	if a, ok := h.Press(ctx, feature.Press{Chat: alice, Sent: 12, Data: "rerun=7d"}); !ok || a != "" {
+		t.Fatalf("pressing the current value: %q %v", a, ok)
+	}
+	if p := h.Posts(); len(p) != 2 || p[1].Edit != 12 || p[1].Text != `echo {"period":"7d"}` || !slices.Equal(labels(p[1].Markup.Buttons), []string{"1d=rerun=1d", "*7d=rerun=7d"}) {
+		t.Fatalf("the current value drawn again: %+v", p)
+	}
 	if a, ok := h.Press(ctx, feature.Press{Chat: alice, Sent: 12, Data: "rerun=2w"}); !ok || a != "That choice no longer works." {
 		t.Errorf("unknown value: %q %v", a, ok)
 	}
@@ -1724,7 +1732,7 @@ func TestPlainDirectAudience(t *testing.T) {
 }
 
 // On a network with buttons, an alert's chart that names its arg and
-// values has a button per value and 🔄; a press draws it again with the
+// values has a button per value and no 🔄; a press draws it again with the
 // value and edits the post, the alert's words kept.
 func TestFeedChartButtons(t *testing.T) {
 	old := feedEvery
@@ -1760,7 +1768,7 @@ func TestFeedChartButtons(t *testing.T) {
 			labels = append(labels, starred(b))
 		}
 	}
-	if alert.Text != "Heavy rain" || len(alert.Pictures) != 1 || !slices.Equal(labels, []string{"*1d", "7d", "🔄"}) || alert.OnSent == nil {
+	if alert.Text != "Heavy rain" || len(alert.Pictures) != 1 || !slices.Equal(labels, []string{"*1d", "7d"}) || alert.OnSent == nil {
 		t.Fatalf("alert %q, %d pictures, buttons %q", alert.Text, len(alert.Pictures), labels)
 	}
 	alert.OnSent([]int64{77}, false)
@@ -1774,7 +1782,7 @@ func TestFeedChartButtons(t *testing.T) {
 			labels = append(labels, starred(b))
 		}
 	}
-	if edit.Edit != 77 || edit.Text != "Heavy rain" || len(edit.Pictures) != 1 || !slices.Equal(labels, []string{"1d", "*7d", "🔄"}) {
+	if edit.Edit != 77 || edit.Text != "Heavy rain" || len(edit.Pictures) != 1 || !slices.Equal(labels, []string{"1d", "*7d"}) {
 		t.Fatalf("edit %+v, buttons %q", edit, labels)
 	}
 }
