@@ -2222,6 +2222,9 @@ func TestToolChartButton(t *testing.T) {
 		}
 		return s
 	}
+	if _, big, err := tools(h)["eco__chart"].Run(ctx, `{"period":"`+strings.Repeat("x", maxChartArgs)+`"}`); err != nil || len(big) != 1 || big[0].Post != nil {
+		t.Fatalf("arguments too long to keep: %d pictures, %v", len(big), err)
+	}
 	two := feature.Post{Chat: alice, Text: "two", Pictures: []feature.Picture{pics[0], pics[0]}}
 	pics[0].Post(&two)
 	long := feature.Post{Chat: alice, Text: strings.Repeat("x", 1025), Pictures: pics}
@@ -2266,6 +2269,16 @@ func TestToolChartButton(t *testing.T) {
 	}
 	if p := h.Posts(); len(p) != 1 || p[0].Edit != 42 || p[0].Text != `chart {"period":"3h"}` {
 		t.Fatalf("after a restart %+v", p)
+	}
+	h.Stop()
+
+	blocked := `{"mcpServers":{"eco":{"url":"` + serve(t, fake) + `","blocked_tools":["chart"]}}}`
+	h, _, err = register(t, blocked, withButtons) // the tool since blocked
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := h.Press(ctx, feature.Press{Chat: alice, Sent: 42, Data: "rerun"}); !ok || a != "That button no longer works." || len(h.Posts()) != 0 {
+		t.Errorf("blocked tool: %q %v, %d posts", a, ok, len(h.Posts()))
 	}
 	h.Stop()
 

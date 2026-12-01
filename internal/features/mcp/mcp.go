@@ -571,6 +571,9 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 					path, name, t.Name, model, o.server, o.tool)
 			}
 			taken[model], models[t.Name] = owner{name, t.Name}, model
+			if again != nil && cfg.Addon == nil {
+				again.tools[name+"/"+t.Name] = true
+			}
 			g.Names = append(g.Names, t.Name)
 			g.Tools = append(g.Tools, feature.Tool{Name: model, Description: t.Description, Schema: t.Schema,
 				Run: func(ctx context.Context, args string) (string, []feature.Picture, error) {

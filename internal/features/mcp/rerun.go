@@ -17,6 +17,10 @@ import (
 // the oldest forgotten first: a button under one forgotten does nothing.
 const maxReruns = 300
 
+// maxChartArgs caps, in bytes, the arguments the model gave a tool whose
+// chart in its answer gets 🔄, as kept with the post: past it, no button.
+const maxChartArgs = 1024
+
 // Button data under a re-runnable post: refresh, or "=" and a value.
 const (
 	pressRefresh = "rerun"
@@ -34,6 +38,7 @@ type reruns struct {
 	h      feature.Host
 	cmds   map[string]rerunCmd // by server and command, "server/name"
 	charts map[string]drawer   // by server: plain servers, and those with a feed
+	tools  map[string]bool     // "server/tool": a plain server's tools offered to the model, whose charts in its answers 🔄 draws again
 
 	mu    sync.Mutex
 	posts []rerunPost // oldest first
@@ -71,7 +76,7 @@ type rerunPost struct {
 
 // newReruns are the posts saved in store, if it can be read.
 func newReruns(h feature.Host, store feature.Store) *reruns {
-	r := &reruns{store: store, h: h, cmds: map[string]rerunCmd{}, charts: map[string]drawer{}}
+	r := &reruns{store: store, h: h, cmds: map[string]rerunCmd{}, charts: map[string]drawer{}, tools: map[string]bool{}}
 	if _, err := store.Load(&r.posts); err != nil {
 		logx.Warnf("MCP: the direct commands' posts can't be read, so buttons under them do nothing: %v", err)
 		r.posts = nil
@@ -151,10 +156,10 @@ func (r *reruns) chart(p *feature.Post, server, tool string, args map[string]any
 // is that one picture in one message, 🔄 alone (the arguments name no
 // choices), and the post remembered, so a press calls the tool again and
 // puts its own text under the new chart. nil if the arguments can't be
-// read.
+// read or are too long to keep.
 func (r *reruns) toolChart(server, tool, arguments string) func(*feature.Post) {
 	args := map[string]any{}
-	if strings.TrimSpace(arguments) != "" && json.Unmarshal([]byte(arguments), &args) != nil {
+	if len(arguments) > maxChartArgs || strings.TrimSpace(arguments) != "" && json.Unmarshal([]byte(arguments), &args) != nil {
 		return nil
 	}
 	return func(p *feature.Post) {
@@ -397,7 +402,7 @@ func (r *reruns) redrawn(p feature.Press, post rerunPost, cmd rerunCmd, act feat
 func (r *reruns) redraw(ctx context.Context, p feature.Press, post rerunPost, value string, chose bool) (string, bool) {
 	draw, known := r.charts[post.Server]
 	switch {
-	case !known:
+	case !known, post.Caption && !r.tools[post.Server+"/"+post.Tool]: // a tool since blocked, or no longer the model's
 		return "That button no longer works.", true
 	case chose && !slices.Contains(post.Values, value):
 		return "That choice no longer works.", true
