@@ -495,6 +495,12 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 		return "That time has passed."
 	}
 	where := "here"
+	for _, try := range r.tries { // a group named "Pin", "Pin Club" or "Team Pin" is that group
+		if _, problem := s.findGroup(ctx, m.Sender, try.name); problem == "" {
+			r.group, e.Pin = try.name, try.pin
+			break
+		}
+	}
 	if r.group != "" {
 		g, problem := s.findGroup(ctx, m.Sender, r.group)
 		if problem != "" {
@@ -535,7 +541,7 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 	case e.Pin && s.h.Net(e.chat()).Caps.Pin:
 		pinned = ", pinned"
 	case e.Pin:
-		pinned = ", unpinned: " + cmp.Or(s.h.Net(e.chat()).Name, "this network") + " can't pin posts"
+		pinned = ", unpinned: " + networkName(s.h.Net(e.chat()).Name) + " can't pin posts"
 	}
 	return "Scheduled for " + e.when(first) + repeat + ", " + where + pinned + "."
 }
@@ -712,6 +718,16 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 		}
 	}
 	return b.String()
+}
+
+// networkName is a network's name as people write it: "Signal" for
+// "signal"; "this network" for none.
+func networkName(n string) string {
+	if n == "" {
+		return "this network"
+	}
+	r, size := utf8.DecodeRuneInString(n)
+	return string(unicode.ToUpper(r)) + n[size:]
 }
 
 // heading is the group /schedule list shows e under: the command its text

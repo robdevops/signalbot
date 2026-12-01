@@ -931,7 +931,18 @@ func TestPin(t *testing.T) {
 		}
 	}
 	w.h.Bot.Caps.Pin = false
-	if got := w.dm(`/schedule "x" 2030-01-17 09:00 pin`); !strings.HasSuffix(got, ", here, unpinned: signal can't pin posts.") {
+	if got := w.dm(`/schedule "x" 2030-01-17 09:00 pin`); !strings.HasSuffix(got, ", here, unpinned: Signal can't pin posts.") {
 		t.Fatalf("on a network that can't pin: %q", got)
+	}
+	w.h.Bot.Caps.Pin = true
+	// A group whose name is or holds the word Pin is that group, unpinned.
+	w.h.Shared = append(w.h.Shared, feature.Group{ID: "g-pin", Name: "Pin", Admin: true}, feature.Group{ID: "g-team", Name: "Team Pin", Admin: true})
+	for _, name := range []string{"Pin", "pin", "Team Pin"} {
+		if got := w.dm(`/schedule "y" 2030-01-17 09:00 ` + name); got != "Scheduled for Thu 17 Jan 2030 09:00 UTC, in "+map[string]string{"Pin": "Pin", "pin": "Pin", "Team Pin": "Team Pin"}[name]+"." {
+			t.Errorf("group %q: %q", name, got)
+		}
+	}
+	if got := w.dm(`/schedule "y" 2030-01-17 09:00 pin Team Pin`); got != "Scheduled for Thu 17 Jan 2030 09:00 UTC, in Team Pin, pinned." {
+		t.Errorf("pin, then a group with Pin in its name: %q", got)
 	}
 }

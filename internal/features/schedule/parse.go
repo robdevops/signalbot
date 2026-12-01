@@ -26,6 +26,17 @@ type request struct {
 	every *repeat // how often it repeats; nil for a one-off
 	group string  // the group's name as typed; "" for the DM
 	pin   bool    // what it posts is pinned
+	// tries are, where the word pin was taken from the group's name, the
+	// readings to try first, in order, each a group's name and whether it
+	// pins: so a group named "Pin", "Pin Club" or "Team Pin" is found.
+	tries []groupTry
+}
+
+// groupTry is one reading of the words after the time: a group's name, and
+// whether the schedule pins.
+type groupTry struct {
+	name string
+	pin  bool
 }
 
 // howOften is the answer to an "every" that can't be read.
@@ -101,12 +112,28 @@ func parse(args string, loc *time.Location, example string) (request, string) {
 				}
 				after = rest
 			}
+			whole := strings.TrimSpace(after)
+			lead := ""
 			if word, rest := cutField(after); strings.EqualFold(word, "pin") {
 				r.pin, after = true, rest
+				lead = strings.TrimSpace(rest)
 			}
 			r.group = strings.TrimSpace(after)
-			if name, ok := cutLastWord(r.group, "pin"); ok { // "… Family pin"
+			trail := ""
+			if name, ok := cutLastWord(whole, "pin"); ok { // "… Family pin"
+				trail = name
+			}
+			if name, ok := cutLastWord(r.group, "pin"); ok {
 				r.pin, r.group = true, name
+			}
+			if r.pin { // the words as a whole group's name first, then with one pin taken off
+				r.tries = []groupTry{{whole, false}}
+				if lead != "" && lead != r.group {
+					r.tries = append(r.tries, groupTry{lead, true})
+				}
+				if trail != "" && trail != r.group {
+					r.tries = append(r.tries, groupTry{trail, true})
+				}
 			}
 			switch {
 			case r.text == "":
