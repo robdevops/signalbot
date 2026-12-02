@@ -35,52 +35,60 @@ const (
 	// A reply longer than one message's text goes on in embeds below it
 	// (pack): an embed's description holds maxEmbed, and a message's
 	// embeds embedBudget together (Discord's 6,000, less room to spare),
-	// at most maxEmbeds of them.
+	// at most maxEmbeds of them; less room than minEmbed starts the next
+	// message instead.
 	maxEmbed    = 4096
 	embedBudget = 5800
 	maxEmbeds   = 10
+	minEmbed    = 400
 )
 
 // packed is one Discord message of a reply: its text (which alone may
-// notify those it mentions) and the parts after it, in embeds below it.
+// notify those it mentions) and the text after it, in embeds below it.
 type packed struct {
 	part
 	embeds []string
 }
 
-// pack puts a reply's parts into as few messages as hold them: each
-// message's first part its text, the parts after it in its embeds, merged
-// while an embed stays within maxEmbed, and the message's within
-// embedBudget and maxEmbeds; a part that doesn't fit starts the next
-// message. An embed's mentions show, but notify no one: Discord's rule.
-func pack(parts []part) []packed {
+// pack cuts a reply into as few messages as hold it: each message's text
+// the first maxPart of what is left, and the rest in its embeds, each cut
+// to fit what the message has room for. An embed's @Names stay as written:
+// a mention there would show but notify no one (Discord's rule).
+func pack(t mdstyle.Text, known map[string]string) []packed {
 	var out []packed
-	for i := 0; i < len(parts); {
-		m := packed{part: parts[i]}
-		i++
+	for len(t.Runes) > 0 {
+		var m packed
+		m.part, t = take(t, known, maxPart)
 		used := 0
-		for i < len(parts) {
-			p := parts[i].text
-			size := len(utf16.Encode([]rune(p)))
-			if n := len(m.embeds); n > 0 {
-				last := len(utf16.Encode([]rune(m.embeds[n-1])))
-				if last+1+size <= maxEmbed && used+1+size <= embedBudget {
-					m.embeds[n-1] += "\n" + p
-					used += 1 + size
-					i++
-					continue
-				}
-			}
-			if len(m.embeds) == maxEmbeds || used+size > embedBudget {
+		for len(t.Runes) > 0 && len(m.embeds) < maxEmbeds {
+			room := min(maxEmbed, embedBudget-used)
+			if room < minEmbed {
 				break
 			}
-			m.embeds = append(m.embeds, p)
-			used += size
-			i++
+			var p part
+			p, t = take(t, nil, room)
+			m.embeds = append(m.embeds, p.text)
+			used += len(utf16.Encode([]rune(p.text)))
 		}
 		out = append(out, m)
 	}
 	return out
+}
+
+// take cuts from t the most whose Discord Markdown fits room UTF-16 units
+// (at a line break or space where it can: mdstyle.Cut): that part, and what
+// is left. Escaping lengthens the text, so the cut is made shorter until
+// its Markdown fits.
+func take(t mdstyle.Text, known map[string]string, room int) (part, mdstyle.Text) {
+	for limit := room; ; {
+		head, rest := mdstyle.Cut(t, limit)
+		p := markdown(head, known)
+		size := len(utf16.Encode([]rune(p.text)))
+		if size <= room || limit <= room/8 {
+			return p, rest
+		}
+		limit -= max(size-room, limit/10)
+	}
 }
 
 // embedsOf is a message's embeds as Discord takes them.
@@ -163,12 +171,12 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 	if n := utf8.RuneCountInString(text); n > maxReply {
 		log.Warnf("reply truncated from %d chars", n)
 	}
-	parts := c.parts(text, known, true)
+	msgsOf := c.reply(text, known, true)
 	files := pictures(pics)
 	if len(audio) > 0 && len(files) < maxFiles {
 		files = append(files, upload{name: "clip.mp3", mime: "audio/mpeg", data: audio})
 	}
-	if len(parts) == 0 && len(files) == 0 {
+	if len(msgsOf) == 0 && len(files) == 0 {
 		log.Warnf("empty reply, nothing sent")
 		return nil
 	}
@@ -184,7 +192,6 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 		files []upload
 	}
 	var msgs []msg
-	msgsOf := pack(parts)
 	if len(files) > 0 {
 		m := msg{files: files}
 		if len(msgsOf) == 1 {
@@ -241,9 +248,9 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 	return sent
 }
 
-// parts is text as messages in Discord's Markdown: without a leading echo
-// of how the bot was addressed if lead, and cut at maxReply.
-func (c *Client) parts(text string, known map[string]string, lead bool) []part {
+// reply is text as messages in Discord's Markdown (pack): without a
+// leading echo of how the bot was addressed if lead, and cut at maxReply.
+func (c *Client) reply(text string, known map[string]string, lead bool) []packed {
 	t := mdstyle.Parse(text, true)
 	if sp := mdstyle.FindAt(t.Runes, map[string]string{c.usernameOf(): "", c.BotName(): ""}); lead && len(sp) > 0 && strings.TrimSpace(string(t.Runes[:sp[0].Start])) == "" {
 		t = t.Slice(sp[0].End, len(t.Runes))
@@ -253,24 +260,12 @@ func (c *Client) parts(text string, known map[string]string, lead bool) []part {
 		t = t.Slice(0, maxReply-utf8.RuneCountInString(truncated))
 		t.Add([]rune(truncated), 0)
 	}
-	return split(t, known, maxPart)
+	return pack(t, known)
 }
 
 // split cuts t into messages of at most maxChars once written as Discord's
 // Markdown, cutting a part again, smaller, where its markup made it too
 // long.
-func split(t mdstyle.Text, known map[string]string, limit int) []part {
-	var out []part
-	for _, p := range mdstyle.Split(t, limit) {
-		m := markdown(p, known)
-		if len(utf16.Encode([]rune(m.text))) > maxChars && limit > 200 {
-			out = append(out, split(p, known, limit/2)...)
-			continue
-		}
-		out = append(out, m)
-	}
-	return out
-}
 
 // markers are Discord's Markdown for each style but code, in Styles' order.
 var markers = map[mdstyle.Style]string{mdstyle.Bold: "**", mdstyle.Italic: "*", mdstyle.Strike: "~~", mdstyle.Spoiler: "||"}
@@ -493,10 +488,13 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 		return nil
 	}
 	payload := map[string]any{"components": components(mk.Buttons)}
-	if parts := c.parts(text, known, false); len(parts) > 0 || len(pics) > 0 {
+	if packs := c.reply(text, known, false); len(packs) > 0 || len(pics) > 0 {
 		m := packed{}
-		if len(parts) > 0 {
-			m = pack(parts)[0] // as much as one message holds; the rest is dropped
+		if len(packs) > 0 {
+			m = packs[0] // as much as one message holds (Caps.Fits); the rest is dropped
+		}
+		if len(packs) > 1 {
+			log.Warnf("edit: the text is more than one message holds, its end left out")
 		}
 		payload["content"], payload["allowed_mentions"] = m.text, allowed(m.users)
 		payload["embeds"] = embedsOf(m.embeds) // none takes away those it had

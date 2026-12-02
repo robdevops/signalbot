@@ -204,7 +204,7 @@ The bot answers everyone in every channel it can see: the server's roles and cha
 
 To run on Discord with Signal or Telegram, set each network's setting: one bot then answers on all of them, each chat on its own network, as above.
 
-Discord differs from Signal as Telegram does: bot chats are not end-to-end encrypted, and a long reply goes on in embeds below a message's first 2,000 characters, where @mentions show but don't notify. See [PRIVACY.md](PRIVACY.md#discord).
+Discord differs from Signal as Telegram does: bot chats are not end-to-end encrypted, and a long reply goes on in embeds below a message's first 2,000 characters, where @names don't notify. See [PRIVACY.md](PRIVACY.md#discord).
 
 ### Slack
 

@@ -201,12 +201,12 @@ func (c *Client) Prompt() string {
 }
 
 // Caps is what Discord shows: buttons, silent messages, and an edit that
-// replaces a picture in place. Text is half what one message holds, its
-// text and its embeds (pack): written as Discord's Markdown, each literal
-// * _ ~ ` | or \ gains a backslash, so text of up to half goes as one
-// message however much of it is escaped.
+// replaces a picture in place. One message holds about Text, its text and
+// its embeds (pack); Fits says exactly, cutting the text as a reply is cut,
+// as its Markdown escapes and where it breaks change how much fits.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars, Text: (maxPart + embedBudget) / 2, Pin: true}
+	fits := func(text string) bool { return len(c.reply(text, nil, false)) <= 1 }
+	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars, Text: maxPart + embedBudget, Fits: fits, Pin: true}
 }
 
 // Watch says whether the core has an event hook, so reactions are handed

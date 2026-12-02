@@ -555,6 +555,11 @@ func TestAddressing(t *testing.T) {
 	if m.Quote == nil || m.Quote.Text != "first\nsecond" {
 		t.Fatalf("quote with embeds %+v", m.Quote)
 	}
+	// Anyone else's embeds, such as a link's preview, are never read in.
+	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000005",`+inGuild+`,`+fromA+`,"type":19,"content":"<@`+botID+`> see https://x.com/a","message_reference":{"message_id":"1100000000000000007"},"referenced_message":{"id":"1100000000000000007","author":{"id":"`+bob+`","username":"bob"},"content":"mine","embeds":[{"type":"rich","description":"a preview"}]},"embeds":[{"type":"rich","description":"a tweet"}]}`))))
+	if m.Text != "see https://x.com/a" || m.Quote == nil || m.Quote.Text != "mine" {
+		t.Fatalf("someone's embeds: text %q, quote %+v", m.Text, m.Quote)
+	}
 	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000003",`+inDM+`,`+fromA+`,"content":"hi"}`))))
 	if m.Chat != (feature.Chat{User: prefix + alice}) || m.Name != "Alice" {
 		t.Fatalf("DM %+v", m)
@@ -895,6 +900,55 @@ func TestSendPin(t *testing.T) {
 	}
 	if n != 4 {
 		t.Errorf("%d pin calls; calls %v", n, f.routes())
+	}
+}
+
+// Caps.Fits says exactly whether a text goes out as one message, as Send
+// cuts it, however its Markdown escapes lengthen it and wherever it breaks.
+func TestFits(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	fits := c.Caps().Fits
+	ch := feature.Chat{GroupID: group}
+	texts := []string{
+		"short",
+		strings.Repeat("*", 3850), // every one escaped: twice as long
+		strings.Repeat(strings.Repeat("*", 480)+"\n\n", 8),
+		strings.Repeat(strings.Repeat("x", 1000)+"\n", 7),
+		strings.Repeat("a line of a report of short lines\n", 200), // 6,800 in short lines, as a report has
+		strings.Repeat("word ", 1600),
+	}
+	for i, text := range texts {
+		before := len(f.callsTo("POST /channels/" + chanID + "/messages"))
+		sent := c.Send(ch, text, nil, nil, 0, nil, feature.Markup{})
+		if one := len(sent) == 1; fits(text) != one {
+			t.Errorf("text %d: Fits %v, but sent as %d messages", i, fits(text), len(sent))
+		}
+		for _, cl := range f.callsTo("POST /channels/" + chanID + "/messages")[before:] {
+			s, _ := cl.Body["content"].(string)
+			size := 0
+			embeds, _ := cl.Body["embeds"].([]any)
+			for _, e := range embeds {
+				n := len(utf16.Encode([]rune(e.(map[string]any)["description"].(string))))
+				if n > maxEmbed {
+					t.Errorf("text %d: an embed of %d", i, n)
+				}
+				size += n
+			}
+			if n := len(utf16.Encode([]rune(s))); n > maxChars || size > embedBudget || len(embeds) > maxEmbeds {
+				t.Errorf("text %d: text %d, embeds %d of %d", i, n, len(embeds), size)
+			}
+		}
+	}
+	if !fits(texts[4]) || fits(strings.Repeat("word ", 1600)) {
+		t.Errorf("a 6,800-character report should fit one message, and 8,000 of words not")
+	}
+	// A name in an embed stays as written: a mention there would notify no one.
+	c.Send(ch, strings.Repeat("word ", 500)+"@Bob", nil, map[string]string{"bob": prefix + bob}, 0, nil, feature.Markup{})
+	calls := f.callsTo("POST /channels/" + chanID + "/messages")
+	embeds, _ := calls[len(calls)-1].Body["embeds"].([]any)
+	if d := embeds[len(embeds)-1].(map[string]any)["description"].(string); !strings.HasSuffix(d, "@Bob") {
+		t.Errorf("an embed's name: %q", d[len(d)-20:])
 	}
 }
 
@@ -1364,8 +1418,8 @@ func TestMarkdown(t *testing.T) {
 		"use `a`b` here":           "use `a`b\\` here",
 		"[**x**](https://e.com/)":  "[**x**](https://e.com/)",
 	} {
-		ps := c.parts(in, nil, true)
-		if len(ps) != 1 || ps[0].text != want {
+		ps := c.reply(in, nil, true)
+		if len(ps) != 1 || ps[0].text != want || len(ps[0].embeds) != 0 {
 			t.Errorf("%q: got %+v, want %q", in, ps, want)
 		}
 	}

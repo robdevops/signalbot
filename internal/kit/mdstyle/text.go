@@ -76,22 +76,30 @@ func (t Text) Trim() Text {
 func Split(t Text, max int) []Text {
 	var out []Text
 	for t = t.Trim(); len(t.Runes) > 0; {
-		u := UTF16At(t.Runes)
-		end := len(t.Runes)
-		for u[end] > max {
-			end--
-		}
-		if end < len(t.Runes) {
-			if i := lastBreak(t.Runes[:end], '\n', end/2); i > 0 {
-				end = i
-			} else if i := lastBreak(t.Runes[:end], ' ', end/2); i > 0 {
-				end = i
-			}
-		}
-		out = append(out, t.Slice(0, end).Trim())
-		t = t.Slice(end, len(t.Runes)).Trim()
+		var head Text
+		head, t = Cut(t, max)
+		out = append(out, head)
 	}
 	return out
+}
+
+// Cut is the first piece of t that Split would make, and what is left
+// after it, both trimmed.
+func Cut(t Text, max int) (head, rest Text) {
+	t = t.Trim()
+	u := UTF16At(t.Runes)
+	end := len(t.Runes)
+	for u[end] > max {
+		end--
+	}
+	if end < len(t.Runes) {
+		if i := lastBreak(t.Runes[:end], '\n', end/2); i > 0 {
+			end = i
+		} else if i := lastBreak(t.Runes[:end], ' ', end/2); i > 0 {
+			end = i
+		}
+	}
+	return t.Slice(0, end).Trim(), t.Slice(end, len(t.Runes)).Trim()
 }
 
 // lastBreak is the index of the last r in rs past from, or -1.

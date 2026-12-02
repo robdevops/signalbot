@@ -268,6 +268,13 @@ func (c *Client) message(m *message, edited int64) feature.Message {
 	if r := m.Referenced; m.Reference != nil && r != nil && r.Author != nil {
 		replyToBot = r.Author.ID == self || c.authorOf(snowflake(r.ID)) == prefix+self
 		text, _ := c.text(r, m.GuildID)
+		if replyToBot { // a long reply of the bot's goes on in its embeds (pack)
+			for _, e := range r.Embeds {
+				if e.Type == "rich" && e.Description != "" {
+					text = strings.TrimSpace(text + "\n" + e.Description)
+				}
+			}
+		}
 		msg.Quote = &feature.Quote{Text: text, Author: nameOf(r.Author, r.Member), Bot: replyToBot, Sender: prefix + r.Author.ID, Sent: snowflake(r.ID)}
 		if add(r, true, text) {
 			msg.Quote.Text = ""
@@ -308,11 +315,6 @@ func (c *Client) text(m *message, guild string) (string, bool) {
 	role := c.botRoles[guild]
 	c.mu.Unlock()
 	s := m.Content
-	for _, e := range m.Embeds { // a long reply of the bot's: its text goes on in its embeds
-		if e.Type == "rich" && e.Description != "" {
-			s += "\n" + e.Description
-		}
-	}
 	if role != "" {
 		mentioned = slices.Contains(m.Roles, role)
 		s = roleMention.ReplaceAllStringFunc(s, func(s string) string {

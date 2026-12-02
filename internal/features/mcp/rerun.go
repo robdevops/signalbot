@@ -106,6 +106,9 @@ func (r *reruns) oneMessage(act feature.Action, chat feature.Chat) bool {
 	fits := func(limit int) bool { return limit == 0 || len(utf16.Encode([]rune(act.Answer))) <= limit }
 	switch len(act.Pictures) {
 	case 0:
+		if caps.Fits != nil {
+			return caps.Fits(act.Answer)
+		}
 		return fits(caps.Text)
 	case 1:
 		return fits(caps.Caption)
