@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,18 +78,43 @@ func pack(t mdstyle.Text, known map[string]string) []packed {
 
 // take cuts from t the most whose Discord Markdown fits room UTF-16 units
 // (at a line break or space where it can: mdstyle.Cut): that part, and what
-// is left. Escaping lengthens the text, so the cut is made shorter until
-// its Markdown fits.
+// is left. Escapes, mentions and links lengthen the text, so the cut is
+// made shorter, in proportion to how much too long its Markdown is, until
+// it fits; it never goes under minCut, so each take has something in it
+// (a part of two characters can't outgrow room).
 func take(t mdstyle.Text, known map[string]string, room int) (part, mdstyle.Text) {
 	for limit := room; ; {
 		head, rest := mdstyle.Cut(t, limit)
 		p := markdown(head, known)
 		size := len(utf16.Encode([]rune(p.text)))
-		if size <= room || limit <= room/8 {
+		if size <= room || limit <= minCut {
 			return p, rest
 		}
-		limit -= max(size-room, limit/10)
+		limit = max(minCut, min(limit-1, limit*room/size))
 	}
+}
+
+// minCut is the shortest cut take makes, in UTF-16 units: one character
+// of any kind, a surrogate pair too.
+const minCut = 2
+
+// anyone is the ID Fits counts each @word as: a mention as long as any
+// Discord user's.
+const anyone = prefix + "9000000000000000000"
+
+// atWord is an @word in a text, which Fits counts as a mention.
+var atWord = regexp.MustCompile(`@([\p{L}\p{N}_.-]+)`)
+
+// fits reports whether text goes out as one message, cut as Send cuts it
+// (Caps.Fits). Every @word counts as a mention of the longest kind, as the
+// chat's names, which Send turns into mentions, aren't known here; so it
+// errs towards two messages, never one too few.
+func (c *Client) fits(text string) bool {
+	known := map[string]string{}
+	for _, m := range atWord.FindAllStringSubmatch(text, -1) {
+		known[strings.ToLower(m[1])] = anyone
+	}
+	return len(c.reply(text, known, false)) <= 1
 }
 
 // embedsOf is a message's embeds as Discord takes them.

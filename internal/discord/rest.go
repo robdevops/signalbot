@@ -205,8 +205,7 @@ func (c *Client) Prompt() string {
 // its embeds (pack); Fits says exactly, cutting the text as a reply is cut,
 // as its Markdown escapes and where it breaks change how much fits.
 func (c *Client) Caps() feature.Caps {
-	fits := func(text string) bool { return len(c.reply(text, nil, false)) <= 1 }
-	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars, Text: maxPart + embedBudget, Fits: fits, Pin: true}
+	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars, Text: maxPart + embedBudget, Fits: c.fits, Pin: true}
 }
 
 // Watch says whether the core has an event hook, so reactions are handed

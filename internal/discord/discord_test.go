@@ -903,6 +903,52 @@ func TestSendPin(t *testing.T) {
 	}
 }
 
+// Text whose Markdown is twice as long as it, or more (escapes, links,
+// known names' mentions), is packed in a moment, all of it, every message
+// within Discord's limits and with text of its own: never a loop without
+// end, a panic, or an empty message.
+func TestPackLengthened(t *testing.T) {
+	c := connected(newFake(t).client())
+	link := "- [Reuters](https://www.reuters.com/markets/companies/some-fairly-long-article-slug-about-earnings-2026-12-02/)\n"
+	names := map[string]string{"al": prefix + "123456789012345678", "bo": prefix + "123456789012345679"}
+	for name, tc := range map[string]struct {
+		text  string
+		known map[string]string
+	}{
+		"links":    {"Here are the sources:\n" + strings.Repeat(link, 30), nil},
+		"pipes":    {strings.Repeat("|", 7000), nil},
+		"stars":    {strings.Repeat("*", 5000), nil},
+		"slashes":  {strings.Repeat("\\", 7900), nil},
+		"mentions": {strings.Repeat("@Al ", 300), names},
+		"list":     {strings.Repeat("@Al, @Bo\n", 250), names},
+	} {
+		done := make(chan []packed, 1)
+		go func() { done <- c.reply(tc.text, tc.known, false) }()
+		var msgs []packed
+		select {
+		case msgs = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: still packing after 5s", name)
+		}
+		for i, m := range msgs {
+			size := 0
+			for _, e := range m.embeds {
+				n := len(utf16.Encode([]rune(e)))
+				if n == 0 || n > maxEmbed {
+					t.Errorf("%s: message %d has an embed of %d", name, i, n)
+				}
+				size += n
+			}
+			if n := len(utf16.Encode([]rune(m.text))); n == 0 || n > maxChars || size > embedBudget || len(m.embeds) > maxEmbeds {
+				t.Errorf("%s: message %d: text %d, %d embeds of %d", name, i, n, len(m.embeds), size)
+			}
+		}
+		if len(msgs) == 0 || len(msgs) > 6 {
+			t.Errorf("%s: %d messages", name, len(msgs))
+		}
+	}
+}
+
 // Caps.Fits says exactly whether a text goes out as one message, as Send
 // cuts it, however its Markdown escapes lengthen it and wherever it breaks.
 func TestFits(t *testing.T) {
@@ -942,6 +988,17 @@ func TestFits(t *testing.T) {
 	}
 	if !fits(texts[4]) || fits(strings.Repeat("word ", 1600)) {
 		t.Errorf("a 6,800-character report should fit one message, and 8,000 of words not")
+	}
+	// A known name is a mention, longer than it is written: Fits counts every
+	// @word so, never saying one message where Send makes two.
+	known := map[string]string{"al": prefix + alice}
+	for n := 7400; n <= 7800; n += 50 {
+		text := strings.Repeat("@Al ", 20) + strings.Repeat(strings.Repeat("x", 99)+"\n", (n-80)/100)
+		before := len(f.callsTo("POST /channels/" + chanID + "/messages"))
+		c.Send(ch, text, nil, known, 0, nil, feature.Markup{})
+		if sent := len(f.callsTo("POST /channels/"+chanID+"/messages")) - before; fits(text) && sent != 1 {
+			t.Errorf("%d: Fits, but sent as %d messages", n, sent)
+		}
 	}
 	// A name in an embed stays as written: a mention there would notify no one.
 	c.Send(ch, strings.Repeat("word ", 500)+"@Bob", nil, map[string]string{"bob": prefix + bob}, 0, nil, feature.Markup{})
