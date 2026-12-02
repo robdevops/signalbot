@@ -376,7 +376,7 @@ func TestDiscordMention(t *testing.T) {
 	h.mu.Unlock()
 	h.send("MESSAGE_CREATE", `{"id":"$ID","type":0,`+dcInChannel+`,`+dcFromAlice+`,"content":"<@`+dcBot+`> is it?","mentions":[{"id":"`+dcBot+`","username":"botty"}]}`)
 	s := h.waitCalls("POST /channels/"+dcChannel+"/messages", 1)[0].Body
-	if s["content"] != "**Yes**, see [the docs](https://example.com/d)" {
+	if s["content"] != "**Yes**, see [the docs](<https://example.com/d>)" { // no preview
 		t.Fatalf("sent %v", s)
 	}
 	r := h.requests()

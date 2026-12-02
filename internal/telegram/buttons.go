@@ -114,7 +114,7 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 			return c.Send(ch, text, pics[:1], known, 0, nil, feature.Markup{Buttons: mk.Buttons})
 		}
 	case len(t.Runes) > 0:
-		params := map[string]any{"chat_id": d.chat, "message_id": sent, "text": string(cut(maxChars).Runes), "entities": entities(cut(maxChars), known)}
+		params := map[string]any{"chat_id": d.chat, "message_id": sent, "text": string(cut(maxChars).Runes), "entities": entities(cut(maxChars), known), "link_preview_options": noPreview}
 		if rm != nil {
 			params["reply_markup"] = rm
 		}

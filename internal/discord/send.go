@@ -52,49 +52,82 @@ type packed struct {
 
 // pack cuts a reply into as few messages as hold it: each message's text
 // the first maxPart of what is left, and the rest in its embeds, each cut
-// to fit what the message has room for. An embed's @Names stay as written:
-// a mention there would show but notify no one (Discord's rule).
+// to fit what the message has room for, a link never cut through. An
+// embed's @Names stay as written: a mention there would show but notify no
+// one (Discord's rule).
 func pack(t mdstyle.Text, known map[string]string) []packed {
+	t = unlinkLong(t.Trim(), known)
 	var out []packed
 	for len(t.Runes) > 0 {
 		var m packed
-		m.part, t = take(t, known, maxPart)
+		var ok bool
+		if m.part, t, ok = take(t, known, maxPart); !ok { // unlinkLong leaves none so long: never, but its text then
+			t.Links = slices.DeleteFunc(slices.Clone(t.Links), func(l mdstyle.Link) bool { return l.Start == 0 })
+			m.part, t, _ = take(t, known, maxPart)
+		}
 		used := 0
 		for len(t.Runes) > 0 && len(m.embeds) < maxEmbeds {
 			room := min(maxEmbed, embedBudget-used)
 			if room < minEmbed {
 				break
 			}
-			var p part
-			p, t = take(t, nil, room)
+			p, rest, ok := take(t, nil, room)
+			if !ok { // a link the room left can't hold: the next message's
+				break
+			}
+			t = rest
 			m.embeds = append(m.embeds, p.text)
-			used += len(utf16.Encode([]rune(p.text)))
+			used += size(p.text)
 		}
 		out = append(out, m)
 	}
 	return out
 }
 
+// size is text's length as Discord counts its limits, in UTF-16 units at
+// most.
+func size(text string) int { return len(utf16.Encode([]rune(text))) }
+
+// unlinkLong is t without the links whose Markdown alone is longer than a
+// message's text holds (maxPart, a URL of thousands of characters), their
+// text kept: every link left fits any message's text whole.
+func unlinkLong(t mdstyle.Text, known map[string]string) mdstyle.Text {
+	t.Links = slices.DeleteFunc(slices.Clone(t.Links), func(l mdstyle.Link) bool {
+		return size(markdown(t.Slice(l.Start, l.End), known).text) > maxPart
+	})
+	return t
+}
+
 // take cuts from t the most whose Discord Markdown fits room UTF-16 units
 // (at a line break or space where it can: mdstyle.Cut): that part, and what
 // is left. Escapes, mentions and links lengthen the text, so the cut is
 // made shorter, in proportion to how much too long its Markdown is, until
-// it fits; it never goes under minCut, so each take has something in it,
-// and a piece still too long there (a link whose URL outgrows room) loses
-// its link, keeping its text, so a part never outgrows room.
-func take(t mdstyle.Text, known map[string]string, room int) (part, mdstyle.Text) {
+// it fits, never under minCut, so each take has something in it. A cut
+// never goes through a link: it ends before the link, or after it where
+// the link starts the piece. ok is false, and nothing taken, where t starts
+// with a link room can't hold whole.
+func take(t mdstyle.Text, known map[string]string, room int) (p part, rest mdstyle.Text, ok bool) {
+	t = t.Trim()
+	n := len(t.Runes)
+	if i := slices.IndexFunc(t.Links, func(l mdstyle.Link) bool { return l.Start == 0 }); i >= 0 &&
+		size(markdown(t.Slice(0, t.Links[i].End), known).text) > room {
+		return part{}, t, false
+	}
 	for limit := room; ; {
 		head, rest := mdstyle.Cut(t, limit)
+		end := len(head.Runes)
+		for _, l := range t.Links {
+			if l.Start < end && end < l.End { // through a link: before it, or after it if it starts the piece
+				cut := cmp.Or(l.Start, l.End)
+				head, rest = t.Slice(0, cut).Trim(), t.Slice(cut, n).Trim()
+				break
+			}
+		}
 		p := markdown(head, known)
-		size := len(utf16.Encode([]rune(p.text)))
-		if size <= room {
-			return p, rest
+		if size(p.text) <= room || limit <= minCut {
+			return p, rest, true
 		}
-		if limit <= minCut { // a link whose URL alone is longer than room: its text, without the link
-			head.Links = nil
-			return markdown(head, known), rest
-		}
-		limit = max(minCut, min(limit-1, limit*room/size))
+		limit = max(minCut, min(limit-1, limit*room/size(p.text)))
 	}
 }
 
@@ -103,9 +136,10 @@ func take(t mdstyle.Text, known map[string]string, room int) (part, mdstyle.Text
 const minCut = 2
 
 // fits reports whether text, sent with known, goes out as one message,
-// cut as Send and Edit cut it (Caps.Fits).
+// cut as Send cuts it (without a leading echo of the bot's name) and as
+// Edit does (with it): Caps.Fits.
 func (c *Client) fits(text string, known map[string]string) bool {
-	return len(c.reply(text, known, false)) <= 1
+	return len(c.reply(text, known, false)) <= 1 && len(c.reply(text, known, true)) <= 1 // an edit's, and a post's
 }
 
 // embedsOf is a message's embeds as Discord takes them.
@@ -289,7 +323,8 @@ var markers = map[mdstyle.Style]string{mdstyle.Bold: "**", mdstyle.Italic: "*", 
 
 // markdown is t in Discord's Markdown: its styles, code and links, each
 // @Name in known a mention, and the rest escaped, but bare links, which
-// Discord shows as they are.
+// Discord shows as they are. Every link's URL is in <>, so Discord shows
+// no preview of it (its flag for that would hide a long reply's embeds).
 func markdown(t mdstyle.Text, known map[string]string) part {
 	var p part
 	rs := t.Runes
@@ -322,12 +357,20 @@ func markdown(t mdstyle.Text, known map[string]string) part {
 		}
 	}
 	inURL := false
+	endURL := func() { // a bare link's end
+		if inURL {
+			b.WriteString(">")
+			inURL = false
+		}
+	}
 	for i := 0; i < len(rs); {
 		if u, ok := ends[i]; ok {
+			endURL()
 			set(0)
-			b.WriteString("](" + u + ")")
+			b.WriteString("](<" + u + ">)")
 		}
 		if _, ok := starts[i]; ok {
+			endURL()
 			set(0)
 			b.WriteString("[")
 		}
@@ -337,6 +380,7 @@ func markdown(t mdstyle.Text, known map[string]string) part {
 			for j < len(rs) && t.Styles[j]&mdstyle.Mono != 0 && starts[j] == "" && ends[j] == "" {
 				j++
 			}
+			endURL()
 			code := string(rs[i:j])
 			if strings.Contains(code, "\n") {
 				set(0)
@@ -354,6 +398,7 @@ func markdown(t mdstyle.Text, known map[string]string) part {
 		}
 		set(st)
 		if s, ok := at[i]; ok {
+			endURL()
 			uid := strings.TrimPrefix(s.ID, prefix)
 			b.WriteString("<@" + uid + ">")
 			p.users = append(p.users, uid)
@@ -362,9 +407,10 @@ func markdown(t mdstyle.Text, known map[string]string) part {
 		}
 		r := rs[i]
 		if unicode.IsSpace(r) {
-			inURL = false
+			endURL()
 		} else if !inURL && (i == 0 || !mdstyle.WordRune(rs[i-1])) && (hasPrefix(rs[i:], "https://") || hasPrefix(rs[i:], "http://")) {
 			inURL = true
+			b.WriteString("<")
 		}
 		if !inURL && strings.ContainsRune(`\*_~`+"`"+`|`, r) {
 			b.WriteRune('\\')
@@ -372,9 +418,10 @@ func markdown(t mdstyle.Text, known map[string]string) part {
 		b.WriteRune(r)
 		i++
 	}
+	endURL()
 	if u, ok := ends[len(rs)]; ok {
 		set(0)
-		b.WriteString("](" + u + ")")
+		b.WriteString("](<" + u + ">)")
 	}
 	set(0)
 	p.text = b.String()

@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -551,8 +552,8 @@ func TestAddressing(t *testing.T) {
 		t.Fatalf("quote %+v", m.Quote)
 	}
 	// A long reply of the bot's goes on in its embeds: the quote reads them.
-	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000004",`+inGuild+`,`+fromA+`,"type":19,"content":"and?","message_reference":{"message_id":"1100000000000000008"},"referenced_message":{"id":"1100000000000000008","author":{"id":"`+botID+`","username":"botty","bot":true},"content":"first","embeds":[{"type":"rich","description":"second"}]}}`))))
-	if m.Quote == nil || m.Quote.Text != "first\nsecond" {
+	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000004",`+inGuild+`,`+fromA+`,"type":19,"content":"and?","message_reference":{"message_id":"1100000000000000008"},"referenced_message":{"id":"1100000000000000008","author":{"id":"`+botID+`","username":"botty","bot":true},"content":"first <https://x.io/a>","embeds":[{"type":"rich","description":"second [it](<https://x.io/b>)"}]}}`))))
+	if m.Quote == nil || m.Quote.Text != "first https://x.io/a\nsecond [it](https://x.io/b)" {
 		t.Fatalf("quote with embeds %+v", m.Quote)
 	}
 	// Anyone else's embeds, such as a link's preview, are never read in.
@@ -949,6 +950,61 @@ func TestPackLengthened(t *testing.T) {
 	}
 }
 
+// Random replies near one message's size, of words, escapes, links long
+// and short, mentions and a leading echo of the bot's name: Fits agrees
+// with what Send posts and an Edit holds, no part outgrows its limit, every
+// word arrives, and no link's text is cut through or shredded.
+func TestPackFuzz(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	ch := feature.Chat{GroupID: group}
+	known := map[string]string{"bob": prefix + bob}
+	rng := rand.New(rand.NewPCG(1, 2))
+	bits := []string{"word", "c_d", "a|b", "**bold**", "@Bob", "https://x.io/a_b", "[the docs](https://e.com/" + strings.Repeat("p", 300) + ")",
+		"[a long way](https://e.com/" + strings.Repeat("q", 2500) + ")", "\n", "\n\n", "🔥"}
+	for i := range 300 {
+		var b strings.Builder
+		if i%3 == 0 {
+			b.WriteString("@botty ")
+		}
+		for n := 6500 + rng.IntN(2000); b.Len() < n; {
+			b.WriteString(bits[rng.IntN(len(bits))] + " ")
+		}
+		text := b.String()
+		before := len(f.callsTo("POST /channels/" + chanID + "/messages"))
+		sent := c.Send(ch, text, nil, known, 0, nil, feature.Markup{})
+		fits := c.Caps().Fits(text, known)
+		if fits != (len(sent) == 1) || (fits && len(c.reply(text, known, false)) != 1) {
+			t.Fatalf("text %d: Fits %v, sent as %d, an edit %d", i, fits, len(sent), len(c.reply(text, known, false)))
+		}
+		words := 0
+		for _, cl := range f.callsTo("POST /channels/" + chanID + "/messages")[before:] {
+			texts := []string{cl.Body["content"].(string)}
+			embeds, _ := cl.Body["embeds"].([]any)
+			used := 0
+			for _, e := range embeds {
+				d := e.(map[string]any)["description"].(string)
+				texts, used = append(texts, d), used+size(d)
+				if size(d) > maxEmbed || size(d) == 0 {
+					t.Fatalf("text %d: an embed of %d", i, size(d))
+				}
+			}
+			if size(texts[0]) > maxChars || size(texts[0]) == 0 || used > embedBudget || len(embeds) > maxEmbeds {
+				t.Fatalf("text %d: text %d, %d embeds of %d", i, size(texts[0]), len(embeds), used)
+			}
+			for _, s := range texts {
+				words += strings.Count(s, "word")
+				if strings.Contains(s, "[the docs") && !strings.Contains(s, "[the docs](<") || strings.HasPrefix(s, "docs](") {
+					t.Fatalf("text %d: a link cut through: %q", i, s[:min(len(s), 80)])
+				}
+			}
+		}
+		if want := strings.Count(text, "word"); words != want {
+			t.Fatalf("text %d: %d of %d words arrived", i, words, want)
+		}
+	}
+}
+
 // Caps.Fits says exactly whether a text goes out as one message, as Send
 // cuts it, however its Markdown escapes lengthen it and wherever it breaks.
 func TestFits(t *testing.T) {
@@ -1029,7 +1085,7 @@ func TestSend(t *testing.T) {
 		t.Fatalf("sent %v; calls %v", sent, f.routes())
 	}
 	b := f.callsTo("POST /channels/" + dmChan + "/messages")[0].Body
-	if b["content"] != "**Hi** <@"+bob+">, see [the docs](https://example.com/a_b) and `x*y` 2\\*3" {
+	if b["content"] != "**Hi** <@"+bob+">, see [the docs](<https://example.com/a_b>) and `x*y` 2\\*3" {
 		t.Fatalf("content %q", b["content"])
 	}
 	if am, _ := json.Marshal(b["allowed_mentions"]); string(am) != `{"parse":[],"users":["`+bob+`"]}` {
@@ -1478,12 +1534,13 @@ func TestMarkdown(t *testing.T) {
 		"**bold *both* bold**":     "**bold *both* bold**",
 		"~~gone~~ ||secret||":      "~~gone~~ ||secret||",
 		"```\nfn main() {\n}\n```": "```\nfn main() {\n}\n```",
-		"see https://x.io/a_b_c":   "see https://x.io/a_b_c",
+		"see https://x.io/a_b_c":   "see <https://x.io/a_b_c>",
+		"https://x.io and **b**":   "<https://x.io> and **b**",
 		"snake_case and a|b":       "snake\\_case and a\\|b",
 		"# Title":                  "**Title**",
 		"@Botty hi":                "hi",
 		"use `a`b` here":           "use `a`b\\` here",
-		"[**x**](https://e.com/)":  "[**x**](https://e.com/)",
+		"[**x**](https://e.com/)":  "[**x**](<https://e.com/>)",
 	} {
 		ps := c.reply(in, nil, true)
 		if len(ps) != 1 || ps[0].text != want || len(ps[0].embeds) != 0 {
