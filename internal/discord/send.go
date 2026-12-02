@@ -536,12 +536,13 @@ func markdown(t mdstyle.Text, known map[string]string, angle bool) part {
 		} else if _, after := ends[i]; !inURL && !inLink && urlAt(rs, i) && (after || i > 0 && t.Styles[i-1]&mdstyle.Mono != 0 || urlBoundary(rs, i)) {
 			// a URL as Discord's autolinker finds one: not in a link's text, which it never links
 			inURL = true
+			closed := i // a URL written <url> already ends at its > (none past white space: not one)
+			for closed < len(rs) && rs[closed] != '>' && !unicode.IsSpace(rs[closed]) {
+				closed++
+			}
 			switch {
-			case i > 0 && rs[i-1] == '<': // written <url> already: as it is, to its >
-				urlEnd, wrapped = i, false
-				for urlEnd < len(rs) && rs[urlEnd] != '>' && !unicode.IsSpace(rs[urlEnd]) {
-					urlEnd++
-				}
+			case i > 0 && rs[i-1] == '<' && closed < len(rs) && rs[closed] == '>': // as it is, to its >
+				urlEnd, wrapped = closed, false
 			case lt != "":
 				urlEnd, wrapped = bareEnd(t, i, func(j int) bool { _, l := starts[j]; _, e := ends[j]; _, m := at[j]; return l || e || m }), true
 				b.WriteString(lt)

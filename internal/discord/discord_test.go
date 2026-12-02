@@ -552,7 +552,7 @@ func TestAddressing(t *testing.T) {
 		t.Fatalf("quote %+v", m.Quote)
 	}
 	// A long reply of the bot's goes on in its embeds: the quote reads them.
-	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000004",`+inGuild+`,`+fromA+`,"type":19,"content":"and?","message_reference":{"message_id":"1100000000000000008"},"referenced_message":{"id":"1100000000000000008","author":{"id":"`+botID+`","username":"botty","bot":true},"content":"first <https://x.io/a>","embeds":[{"type":"rich","description":"second [it](<https://x.io/b>)"}]}}`))))
+	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000004",`+inGuild+`,`+fromA+`,"type":19,"content":"and?","message_reference":{"message_id":"1100000000000000008"},"referenced_message":{"id":"1100000000000000008","author":{"id":"`+botID+`","username":"botty","bot":true},"content":"first <https://x.io/a>","embeds":[{"type":"rich","description":"second [it](<https://x.io/b>)"},{"type":"rich","url":"https://x.com/a/status/1","description":"a tweet"}]}}`))))
 	if m.Quote == nil || m.Quote.Text != "first https://x.io/a\nsecond [it](https://x.io/b)" {
 		t.Fatalf("quote with embeds %+v", m.Quote)
 	}
@@ -1614,6 +1614,8 @@ func TestMarkdown(t *testing.T) {
 		"[a](https://e.com)https://c.com/x_y z":          "[a](<https://e.com>)<https://c.com/x_y> z",
 		"`a`https://c.com/x_y z":                         "`a`<https://c.com/x_y> z",
 		"abchttps://c.com/x_y z":                         "abchttps://c.com/x\\_y z",
+		"see <https://a.com/x and more":                  "see <<https://a.com/x> and more",
+		"<https://a.com/x y>":                            "<<https://a.com/x> y>",
 		"snake_case and a|b":                             "snake\\_case and a\\|b",
 		"# Title":                                        "**Title**",
 		"@Botty hi":                                      "hi",

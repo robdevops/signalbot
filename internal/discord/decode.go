@@ -270,7 +270,7 @@ func (c *Client) message(m *message, edited int64) feature.Message {
 		text, _ := c.text(r, m.GuildID)
 		if replyToBot { // a long reply of the bot's goes on in its embeds (pack)
 			for _, e := range r.Embeds {
-				if e.Type == "rich" && e.Description != "" {
+				if e.Type == "rich" && e.URL == "" && e.Description != "" { // the bot's own (pack), not a link's preview
 					text = strings.TrimSpace(text + "\n" + angled.ReplaceAllString(e.Description, "$1"))
 				}
 			}
