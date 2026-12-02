@@ -656,7 +656,7 @@ func TestOutboxMergeKeepsTexts(t *testing.T) {
 	a.host = h
 	a.lease(inA)
 	id := a.chatID(inA)
-	long := strings.Repeat("é", 3000)
+	long := strings.Repeat("é", maxAnswer/2+1000)
 	for i, text := range []string{"first", long, long} {
 		if why := a.apply(ext.Op{ID: strconv.Itoa(i), Op: "post", Chat: id, Text: text}); why != "" {
 			t.Fatal(why)

@@ -1555,7 +1555,7 @@ func TestPlainButtons(t *testing.T) {
 	dir := t.TempDir()
 	start := func() (*featuretest.Host, *logx.Buffer) {
 		h, log, err := register(t, config, func(h *featuretest.Host) {
-			h.Bot.Caps = feature.Caps{Buttons: true, EditMedia: true, Caption: 1024, Text: 1000} // a long answer is cut to 4000
+			h.Bot.Caps = feature.Caps{Buttons: true, EditMedia: true, Caption: 1024, Text: 1000} // a long answer is cut to maxAnswer
 			h.Settings["STATE_DIRECTORY"] = dir
 		})
 		if err != nil {
