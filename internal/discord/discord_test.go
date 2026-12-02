@@ -987,6 +987,26 @@ func TestBareURLs(t *testing.T) {
 	if m := c.reply(strings.Repeat("a", 1890)+" @John Smith hello", john, false)[0]; len(m.users) != 1 && !strings.Contains(strings.Join(m.embeds, ""), "@John Smith") {
 		t.Errorf("a name cut at its space: %q, %v", m.text[len(m.text)-20:], m.embeds)
 	}
+	// A name with a space at a URL's end is the URL's: the URL is not cut for it.
+	john = map[string]string{"john smith": prefix + bob}
+	text := strings.Repeat("ab ", 623) + "https://www.youtube.com/@John Smith " + strings.Repeat("z", 300) + " end"
+	if got := strings.Join(func() (all []string) {
+		for _, m := range c.reply(text, john, true) {
+			all = append(append(all, m.text), m.embeds...)
+		}
+		return
+	}(), "|"); !strings.Contains(got, "<https://www.youtube.com/@John>") {
+		t.Errorf("a URL cut for a name: %q", got[len(got)-400:])
+	}
+	// A long link after the cut moves the cut before it, at a line break: no word cut in two.
+	report := strings.Repeat("A line of the report, with a few words in it to read.\n", 133) + "Sources:\n[Reuters](https://www.reuters.com/markets/" + strings.Repeat("a", 1400) + ")"
+	for _, m := range c.reply(report, nil, false) {
+		for _, piece := range append([]string{m.text}, m.embeds...) {
+			if !strings.HasPrefix(piece, "A line") && !strings.HasPrefix(piece, "Sources") && !strings.HasPrefix(piece, "[Reuters]") {
+				t.Errorf("a piece starting mid-line: %q", piece[:min(40, len(piece))])
+			}
+		}
+	}
 	for _, m := range c.reply("https://u.io/"+strings.Repeat("y", 3000), nil, false) {
 		if size(m.text) > maxChars || size(m.text) == 0 {
 			t.Errorf("a URL longer than a message's text: %d", size(m.text))

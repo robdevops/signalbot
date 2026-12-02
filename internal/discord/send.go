@@ -138,6 +138,14 @@ func take(t mdstyle.Text, known map[string]string, room int, angle bool) (p part
 		if size(p.text) <= room {
 			return p, rest, true
 		}
+		if i := slices.IndexFunc(t.Links, func(l mdstyle.Link) bool { // a link too long for what is before it: the cut before it
+			return l.Start > 0 && l.Start < len(head.Runes) && size(markdown(t.Slice(0, l.End), known, angle).text) > room
+		}); i >= 0 && limit > minCut {
+			if at := mdstyle.UTF16At(t.Runes)[t.Links[i].Start]; at < limit {
+				limit = max(minCut, at)
+				continue
+			}
+		}
 		if limit <= minCut { // still too long, links side by side ([1](u)[2](u)): the first alone, or a character
 			cut := 1
 			for _, l := range slices.Concat(spans(t.Links), whole, mentionSpans(t.Runes, known)) {
@@ -400,8 +408,11 @@ func urlBoundary(rs []rune, i int) bool {
 // would notify no one.
 func mentionSpans(rs []rune, known map[string]string) [][2]int {
 	var out [][2]int
+	urls := urlRuns(rs)
 	for _, s := range mdstyle.FindAt(rs, known) {
-		out = append(out, [2]int{s.Start, s.End})
+		if !slices.ContainsFunc(urls, func(u [2]int) bool { return u[0] <= s.Start && s.Start < u[1] }) { // in a URL: the URL's
+			out = append(out, [2]int{s.Start, s.End})
+		}
 	}
 	return out
 }
