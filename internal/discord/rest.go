@@ -197,15 +197,15 @@ func (c *Client) BotName() string {
 
 // Prompt is Discord's line in the system prompt.
 func (c *Client) Prompt() string {
-	return "This is a Discord chat. A message holds at most 2000 characters, so keep replies short and put the answer first; Discord shows Markdown."
+	return "This is a Discord chat. Keep replies short and put the answer first; Discord shows Markdown."
 }
 
 // Caps is what Discord shows: buttons, silent messages, and an edit that
-// replaces a picture in place. Text is half a message: written as Discord's
-// Markdown, each literal * _ ~ ` | or \ gains a backslash, so text of up to
-// half goes as one message however much of it is escaped.
+// replaces a picture in place. One message holds about Text, its text and
+// its embeds (pack); Fits says exactly, cutting the text as a reply is cut,
+// as its Markdown escapes and where it breaks change how much fits.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars, Text: maxChars / 2, Pin: true}
+	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars, Text: maxPart + embedBudget, Fits: c.fits, Pin: true}
 }
 
 // Watch says whether the core has an event hook, so reactions are handed

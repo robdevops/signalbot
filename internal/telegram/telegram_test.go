@@ -292,6 +292,22 @@ func TestEdits(t *testing.T) {
 
 // Send writes the Markdown as entities in UTF-16 units, a link under its
 // text, a known name as a text mention; a long reply is split at 4096.
+// Link previews are off unless LINK_PREVIEWS turns them on.
+func TestSendPreviews(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	c.Send(feature.Chat{GroupID: groupS}, "see https://x.example", nil, nil, 0, nil, feature.Markup{})
+	c.preview = true
+	c.Send(feature.Chat{GroupID: groupS}, "see https://x.example", nil, nil, 0, nil, feature.Markup{})
+	got := []any{}
+	for _, m := range f.callsTo("sendMessage") {
+		got = append(got, m.Params["link_preview_options"])
+	}
+	if want := []any{map[string]any{"is_disabled": true}, map[string]any{"is_disabled": false}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("link_preview_options %v", got)
+	}
+}
+
 func TestSend(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())

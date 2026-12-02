@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -550,6 +551,16 @@ func TestAddressing(t *testing.T) {
 	if m.Quote == nil || m.Quote.Text != "earlier" || !m.Quote.Bot || m.Quote.Sent != 1100000000000000009 {
 		t.Fatalf("quote %+v", m.Quote)
 	}
+	// A long reply of the bot's goes on in its embeds: the quote reads them.
+	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000004",`+inGuild+`,`+fromA+`,"type":19,"content":"and?","message_reference":{"message_id":"1100000000000000008"},"referenced_message":{"id":"1100000000000000008","author":{"id":"`+botID+`","username":"botty","bot":true},"content":"first <https://x.io/a>","embeds":[{"type":"rich","description":"second [it](<https://x.io/b>)"},{"type":"rich","url":"https://x.com/a/status/1","description":"a tweet"}]}}`))))
+	if m.Quote == nil || m.Quote.Text != "first https://x.io/a\nsecond [it](https://x.io/b)" {
+		t.Fatalf("quote with embeds %+v", m.Quote)
+	}
+	// Anyone else's embeds, such as a link's preview, are never read in.
+	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000005",`+inGuild+`,`+fromA+`,"type":19,"content":"<@`+botID+`> see https://x.com/a","message_reference":{"message_id":"1100000000000000007"},"referenced_message":{"id":"1100000000000000007","author":{"id":"`+bob+`","username":"bob"},"content":"mine","embeds":[{"type":"rich","description":"a preview"}]},"embeds":[{"type":"rich","description":"a tweet"}]}`))))
+	if m.Text != "see https://x.com/a" || m.Quote == nil || m.Quote.Text != "mine" {
+		t.Fatalf("someone's embeds: text %q, quote %+v", m.Text, m.Quote)
+	}
 	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000003",`+inDM+`,`+fromA+`,"content":"hi"}`))))
 	if m.Chat != (feature.Chat{User: prefix + alice}) || m.Name != "Alice" {
 		t.Fatalf("DM %+v", m)
@@ -858,8 +869,8 @@ func TestServerNamesCleaned(t *testing.T) {
 	}
 }
 
-// Send writes Discord's Markdown, mentions a known name, splits at 2000,
-// opens a DM once, and puts pictures in the first message with the text
+// Send writes Discord's Markdown, mentions a known name, goes on past 2000
+// in embeds below the message's text (pack), opens a DM once, and puts pictures in the first message with the text
 // when it fits; buttons go on the last message, highlighted ones primary,
 // and silent messages and replies say so.
 // A post with Markup.Pin is pinned, its first message; a refused pin is
@@ -870,7 +881,7 @@ func TestSendPin(t *testing.T) {
 	ch := feature.Chat{GroupID: group}
 	sent := c.Send(ch, strings.Repeat("word ", 500), nil, nil, 0, nil, feature.Markup{Pin: true})
 	pins := f.callsTo("PUT /channels/" + chanID + "/messages/pins/" + id(sent[0]))
-	if len(sent) != 2 || len(pins) != 1 {
+	if len(sent) != 1 || len(pins) != 1 {
 		t.Fatalf("sent %v; calls %v", sent, f.routes())
 	}
 	c.Send(ch, "not pinned", nil, nil, 0, nil, feature.Markup{})
@@ -893,6 +904,274 @@ func TestSendPin(t *testing.T) {
 	}
 }
 
+// Text whose Markdown is twice as long as it, or more (escapes, links,
+// known names' mentions), is packed in a moment, all of it, every message
+// within Discord's limits and with text of its own: never a loop without
+// end, a panic, or an empty message.
+func TestPackLengthened(t *testing.T) {
+	c := connected(newFake(t).client())
+	link := "- [Reuters](https://www.reuters.com/markets/companies/some-fairly-long-article-slug-about-earnings-2026-12-02/)\n"
+	names := map[string]string{"al": prefix + "123456789012345678", "bo": prefix + "123456789012345679"}
+	for name, tc := range map[string]struct {
+		text  string
+		known map[string]string
+	}{
+		"links":    {"Here are the sources:\n" + strings.Repeat(link, 30), nil},
+		"pipes":    {strings.Repeat("|", 7000), nil},
+		"stars":    {strings.Repeat("*", 5000), nil},
+		"slashes":  {strings.Repeat("\\", 7900), nil},
+		"mentions": {strings.Repeat("@Al ", 300), names},
+		"list":     {strings.Repeat("@Al, @Bo\n", 250), names},
+	} {
+		done := make(chan []packed, 1)
+		go func() { done <- c.reply(tc.text, tc.known, false) }()
+		var msgs []packed
+		select {
+		case msgs = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: still packing after 5s", name)
+		}
+		for i, m := range msgs {
+			size := 0
+			for _, e := range m.embeds {
+				n := len(utf16.Encode([]rune(e)))
+				if n == 0 || n > maxEmbed {
+					t.Errorf("%s: message %d has an embed of %d", name, i, n)
+				}
+				size += n
+			}
+			if n := len(utf16.Encode([]rune(m.text))); n == 0 || n > maxChars || size > embedBudget || len(m.embeds) > maxEmbeds {
+				t.Errorf("%s: message %d: text %d, %d embeds of %d", name, i, n, len(m.embeds), size)
+			}
+		}
+		if len(msgs) == 0 || len(msgs) > 6 {
+			t.Errorf("%s: %d messages", name, len(msgs))
+		}
+	}
+}
+
+// A bare URL is never cut between messages where it fits whole, nor is a
+// known @name in one a mention; one longer than any room is still cut.
+func TestBareURLs(t *testing.T) {
+	c := connected(newFake(t).client())
+	url := "https://u.io/" + strings.Repeat("z", 1200)
+	msgs := c.reply(strings.Repeat("ab ", 270)+url+" tail", nil, false)
+	if len(msgs) != 1 || strings.Contains(msgs[0].text, "zzz") || len(msgs[0].embeds) != 1 || !strings.HasPrefix(msgs[0].embeds[0], "<"+url+">") {
+		t.Errorf("a URL cut: %+v", msgs)
+	}
+	known := map[string]string{"bob": prefix + bob}
+	if m := c.reply("His channel: https://www.youtube.com/@Bob/videos, says @Bob", known, false)[0]; m.text != "His channel: <https://www.youtube.com/@Bob/videos>, says <@"+bob+">" || len(m.users) != 1 {
+		t.Errorf("an @name in a URL: %+v", m)
+	}
+	// Wherever it lands, a URL a message's text holds whole is whole: never
+	// cut at the end of the room an embed has left.
+	long := "https://u.io/" + strings.Repeat("z", 1700)
+	for pad := 5800; pad <= 6200; pad += 3 {
+		whole := false
+		for _, m := range c.reply(strings.Repeat("ab ", pad/3)+long+" tail", nil, false) {
+			for _, s := range append([]string{m.text}, m.embeds...) {
+				whole = whole || strings.Contains(s, "<"+long+">")
+			}
+		}
+		if !whole {
+			t.Fatalf("pad %d: the URL cut", pad)
+		}
+	}
+	// A URL in a link's text is the link's: never wrapped, nor cut from it.
+	msgs = c.reply("hi [→https://a.com](https://b.com)"+strings.Repeat("x", 3000)+" end", nil, false)
+	if !strings.HasPrefix(msgs[0].text, "hi [→https://a.com](<https://b.com>)") {
+		t.Errorf("a URL in a link's text: %q", msgs[0].text[:min(60, len(msgs[0].text))])
+	}
+	// A name with a space in it is never cut at the space: its mention whole.
+	john := map[string]string{"john smith": prefix + bob}
+	if m := c.reply(strings.Repeat("a", 1890)+" @John Smith hello", john, false)[0]; len(m.users) != 1 && !strings.Contains(strings.Join(m.embeds, ""), "@John Smith") {
+		t.Errorf("a name cut at its space: %q, %v", m.text[len(m.text)-20:], m.embeds)
+	}
+	// A name with a space at a URL's end is the URL's: the URL is not cut for it.
+	john = map[string]string{"john smith": prefix + bob}
+	text := strings.Repeat("ab ", 623) + "https://www.youtube.com/@John Smith " + strings.Repeat("z", 300) + " end"
+	if got := strings.Join(func() (all []string) {
+		for _, m := range c.reply(text, john, true) {
+			all = append(append(all, m.text), m.embeds...)
+		}
+		return
+	}(), "|"); !strings.Contains(got, "<https://www.youtube.com/@John>") {
+		t.Errorf("a URL cut for a name: %q", got[len(got)-400:])
+	}
+	// A long link after the cut moves the cut before it, at a line break: no word cut in two.
+	report := strings.Repeat("A line of the report, with a few words in it to read.\n", 133) + "Sources:\n[Reuters](https://www.reuters.com/markets/" + strings.Repeat("a", 1400) + ")"
+	for _, m := range c.reply(report, nil, false) {
+		for _, piece := range append([]string{m.text}, m.embeds...) {
+			if !strings.HasPrefix(piece, "A line") && !strings.HasPrefix(piece, "Sources") && !strings.HasPrefix(piece, "[Reuters]") {
+				t.Errorf("a piece starting mid-line: %q", piece[:min(40, len(piece))])
+			}
+		}
+	}
+	for _, m := range c.reply("https://u.io/"+strings.Repeat("y", 3000), nil, false) {
+		if size(m.text) > maxChars || size(m.text) == 0 {
+			t.Errorf("a URL longer than a message's text: %d", size(m.text))
+		}
+	}
+}
+
+// Links side by side, whose shortest cut holds them both, are taken one at
+// a time, so no piece outgrows its room, and a <url> is cut on neither side
+// of its brackets: every piece within Discord's limits, Fits agreeing.
+func TestLinksSideBySide(t *testing.T) {
+	c := connected(newFake(t).client())
+	u := func(n int) string { return "https://e.com/" + strings.Repeat("p", n) }
+	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 62)
+	report := strings.Repeat("A line of the report, with a few words in it to read.\n", 133)
+	for i, text := range []string{
+		lines + "[1](" + u(900) + ")[2](" + u(900) + ")",
+		report + "Sources: [1](" + u(376) + ")[2](" + u(376) + ")[3](" + u(376) + ")",
+		"[1](" + u(1000) + ")[2](" + u(1000) + ")",
+		strings.Repeat("y", 1890) + "<https://ex.com/q> tail",
+	} {
+		msgs := c.reply(text, nil, false)
+		for j, m := range msgs {
+			used := 0
+			for _, e := range m.embeds {
+				used += size(e)
+				if size(e) > maxEmbed {
+					t.Errorf("text %d, message %d: an embed of %d", i, j, size(e))
+				}
+			}
+			if size(m.text) > maxChars || used > embedBudget || strings.HasSuffix(m.text, "<") {
+				t.Errorf("text %d, message %d: text %d, embeds %d, ends %q", i, j, size(m.text), used, m.text[max(0, len(m.text)-5):])
+			}
+		}
+		if c.fits(text, nil) != (len(msgs) == 1) {
+			t.Errorf("text %d: Fits %v, %d messages", i, c.fits(text, nil), len(msgs))
+		}
+	}
+}
+
+// Random replies near one message's size, of words, escapes, links long
+// and short, mentions and a leading echo of the bot's name: Fits agrees
+// with what Send posts and an Edit holds, no part outgrows its limit, every
+// word arrives, and no link's text is cut through or shredded.
+func TestPackFuzz(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	ch := feature.Chat{GroupID: group}
+	known := map[string]string{"bob": prefix + bob}
+	rng := rand.New(rand.NewPCG(1, 2))
+	bits := []string{"word", "c_d", "a|b", "**bold**", "@Bob", "https://x.io/a_b", "[the docs](https://e.com/" + strings.Repeat("p", 300) + ")",
+		"[a long way](https://e.com/" + strings.Repeat("q", 2500) + ")", "\n", "\n\n", "🔥"}
+	for i := range 300 {
+		var b strings.Builder
+		if i%3 == 0 {
+			b.WriteString("@botty ")
+		}
+		for n := 6500 + rng.IntN(2000); b.Len() < n; {
+			b.WriteString(bits[rng.IntN(len(bits))] + " ")
+		}
+		text := b.String()
+		before := len(f.callsTo("POST /channels/" + chanID + "/messages"))
+		sent := c.Send(ch, text, nil, known, 0, nil, feature.Markup{})
+		fits := c.Caps().Fits(text, known)
+		if fits != (len(sent) == 1) || (fits && len(c.reply(text, known, false)) != 1) {
+			t.Fatalf("text %d: Fits %v, sent as %d, an edit %d", i, fits, len(sent), len(c.reply(text, known, false)))
+		}
+		words := 0
+		for _, cl := range f.callsTo("POST /channels/" + chanID + "/messages")[before:] {
+			texts := []string{cl.Body["content"].(string)}
+			embeds, _ := cl.Body["embeds"].([]any)
+			used := 0
+			for _, e := range embeds {
+				d := e.(map[string]any)["description"].(string)
+				texts, used = append(texts, d), used+size(d)
+				if size(d) > maxEmbed || size(d) == 0 {
+					t.Fatalf("text %d: an embed of %d", i, size(d))
+				}
+			}
+			if size(texts[0]) > maxChars || size(texts[0]) == 0 || used > embedBudget || len(embeds) > maxEmbeds {
+				t.Fatalf("text %d: text %d, %d embeds of %d", i, size(texts[0]), len(embeds), used)
+			}
+			for _, s := range texts {
+				words += strings.Count(s, "word")
+				if strings.Contains(s, "[the docs") && !strings.Contains(s, "[the docs](<") || strings.HasPrefix(s, "docs](") {
+					t.Fatalf("text %d: a link cut through: %q", i, s[:min(len(s), 80)])
+				}
+			}
+		}
+		if want := strings.Count(text, "word"); words != want {
+			t.Fatalf("text %d: %d of %d words arrived", i, words, want)
+		}
+	}
+}
+
+// Caps.Fits says exactly whether a text goes out as one message, as Send
+// cuts it, however its Markdown escapes lengthen it and wherever it breaks.
+func TestFits(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	fits := c.Caps().Fits
+	ch := feature.Chat{GroupID: group}
+	al := map[string]string{"al": prefix + "1234567890123456789"}
+	emoji := map[string]string{"🔥blaze": prefix + alice}
+	pad := func(text string, n int) string { // text, then lines of x to about n characters
+		for len([]rune(text)) < n {
+			text += strings.Repeat("x", 99) + "\n"
+		}
+		return text
+	}
+	type tc struct {
+		text  string
+		known map[string]string
+	}
+	cases := []tc{
+		{"short", nil},
+		{strings.Repeat("*", 3850), nil}, // every one escaped: twice as long
+		{strings.Repeat(strings.Repeat("*", 480)+"\n\n", 8), nil},
+		{strings.Repeat(strings.Repeat("x", 1000)+"\n", 7), nil},
+		{strings.Repeat("a line of a report of short lines\n", 200), nil}, // 6,800 in short lines, as a report has
+		{strings.Repeat("word ", 1600), nil},
+		{pad(strings.Repeat("@"+strings.Repeat("a_", 40)+" ", 10), 7225), nil}, // a long @word, escaped: no mention
+		{"see [it](https://example.com/" + strings.Repeat("a", 700) + ") " + pad("", 7300), nil},
+	}
+	for n := 7400; n <= 7800; n += 50 { // around the edge, with mentions longer than they are written
+		cases = append(cases, tc{pad(strings.Repeat("@Al ", 20), n), al}, tc{pad("Thanks @Al. ", n), al},
+			tc{pad(strings.Repeat("@🔥Blaze ", 100), n), emoji})
+	}
+	for i, tc := range cases {
+		before := len(f.callsTo("POST /channels/" + chanID + "/messages"))
+		sent := c.Send(ch, tc.text, nil, tc.known, 0, nil, feature.Markup{})
+		if one := len(sent) == 1; fits(tc.text, tc.known) != one {
+			t.Errorf("case %d: Fits %v, but sent as %d messages", i, fits(tc.text, tc.known), len(sent))
+		}
+		if packs := c.reply(tc.text, tc.known, false); fits(tc.text, tc.known) != (len(packs) == 1) {
+			t.Errorf("case %d: Fits, but an edit would be %d messages", i, len(packs))
+		}
+		for _, cl := range f.callsTo("POST /channels/" + chanID + "/messages")[before:] {
+			s, _ := cl.Body["content"].(string)
+			size := 0
+			embeds, _ := cl.Body["embeds"].([]any)
+			for _, e := range embeds {
+				n := len(utf16.Encode([]rune(e.(map[string]any)["description"].(string))))
+				if n > maxEmbed {
+					t.Errorf("case %d: an embed of %d", i, n)
+				}
+				size += n
+			}
+			if n := len(utf16.Encode([]rune(s))); n > maxChars || size > embedBudget || len(embeds) > maxEmbeds {
+				t.Errorf("case %d: text %d, embeds %d of %d", i, n, len(embeds), size)
+			}
+		}
+	}
+	if !fits(cases[4].text, nil) || fits(cases[5].text, nil) {
+		t.Errorf("a 6,800-character report should fit one message, and 8,000 of words not")
+	}
+	// A name in an embed stays as written: a mention there would notify no one.
+	c.Send(ch, strings.Repeat("word ", 500)+"@Bob", nil, map[string]string{"bob": prefix + bob}, 0, nil, feature.Markup{})
+	calls := f.callsTo("POST /channels/" + chanID + "/messages")
+	embeds, _ := calls[len(calls)-1].Body["embeds"].([]any)
+	if d := embeds[len(embeds)-1].(map[string]any)["description"].(string); !strings.HasSuffix(d, "@Bob") {
+		t.Errorf("an embed's name: %q", d[len(d)-20:])
+	}
+}
+
 func TestSend(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
@@ -903,7 +1182,7 @@ func TestSend(t *testing.T) {
 		t.Fatalf("sent %v; calls %v", sent, f.routes())
 	}
 	b := f.callsTo("POST /channels/" + dmChan + "/messages")[0].Body
-	if b["content"] != "**Hi** <@"+bob+">, see [the docs](https://example.com/a_b) and `x*y` 2\\*3" {
+	if b["content"] != "**Hi** <@"+bob+">, see [the docs](<https://example.com/a_b>) and `x*y` 2\\*3" {
 		t.Fatalf("content %q", b["content"])
 	}
 	if am, _ := json.Marshal(b["allowed_mentions"]); string(am) != `{"parse":[],"users":["`+bob+`"]}` {
@@ -915,24 +1194,55 @@ func TestSend(t *testing.T) {
 	buttons := [][]feature.Button{{{Label: "7d", Data: "rain 7d", Highlight: true}, {Label: "30d", Data: "rain 30d"}}}
 	sent = c.Send(ch, long, nil, nil, 1200000000000000005, nil, feature.Markup{Silent: true, Buttons: buttons})
 	calls := f.callsTo("POST /channels/" + chanID + "/messages")
-	if len(sent) != 3 || len(calls) != 3 || len(f.callsTo("POST /users/@me/channels")) != 1 {
+	if len(sent) != 1 || len(calls) != 1 || len(f.callsTo("POST /users/@me/channels")) != 1 {
 		t.Fatalf("sent %v, calls %d", sent, len(calls))
 	}
-	for i, cl := range calls {
-		s, _ := cl.Body["content"].(string)
-		if n := len(utf16.Encode([]rune(s))); n > maxChars || n == 0 || cl.Body["flags"] != float64(4096) {
-			t.Fatalf("part %d: %d chars, flags %v", i, n, cl.Body["flags"])
-		}
-		_, ref := cl.Body["message_reference"]
-		_, comp := cl.Body["components"]
-		if ref != (i == 0) || comp != (i == 2) {
-			t.Fatalf("part %d: reference %v, components %v", i, ref, comp)
-		}
+	body := calls[0].Body
+	s, _ := body["content"].(string)
+	embeds, _ := body["embeds"].([]any)
+	_, ref := body["message_reference"]
+	if n := len(utf16.Encode([]rune(s))); n > maxChars || n == 0 || body["flags"] != float64(4096) || !ref || len(embeds) != 1 {
+		t.Fatalf("%d chars, flags %v, reference %v, embeds %d", n, body["flags"], ref, len(embeds))
 	}
-	if comp, _ := json.Marshal(calls[2].Body["components"]); string(comp) != `[{"components":[{"custom_id":"rain 7d","label":"7d","style":1,"type":2},{"custom_id":"rain 30d","label":"30d","style":2,"type":2}],"type":1}]` {
+	d, _ := embeds[0].(map[string]any)["description"].(string)
+	if got := strings.Fields(s + " " + d); len(got) != 900 {
+		t.Fatalf("%d words of 900 in the message", len(got))
+	}
+	if comp, _ := json.Marshal(body["components"]); string(comp) != `[{"components":[{"custom_id":"rain 7d","label":"7d","style":1,"type":2},{"custom_id":"rain 30d","label":"30d","style":2,"type":2}],"type":1}]` {
 		t.Fatalf("components %s", comp)
 	}
 
+	// More than one message holds: a second, the buttons under it alone.
+	sent = c.Send(ch, strings.Repeat("word ", 1600), nil, nil, 0, nil, feature.Markup{Buttons: buttons})
+	calls = f.callsTo("POST /channels/" + chanID + "/messages")[1:]
+	if len(sent) != 2 || len(calls) != 2 {
+		t.Fatalf("8000: sent %v, calls %d", sent, len(calls))
+	}
+	words, size := 0, 0
+	for i, cl := range calls {
+		s, _ := cl.Body["content"].(string)
+		words += len(strings.Fields(s))
+		_, comp := cl.Body["components"]
+		embeds, _ := cl.Body["embeds"].([]any)
+		if comp != (i == 1) || len(embeds) > maxEmbeds {
+			t.Fatalf("message %d: components %v, %d embeds", i, comp, len(embeds))
+		}
+		size = 0
+		for _, e := range embeds {
+			d := e.(map[string]any)["description"].(string)
+			if n := len(utf16.Encode([]rune(d))); n > maxEmbed {
+				t.Fatalf("an embed of %d", n)
+			}
+			size += len(d)
+			words += len(strings.Fields(d))
+		}
+		if size > embedBudget {
+			t.Fatalf("message %d: embeds of %d", i, size)
+		}
+	}
+	if words != 1600 {
+		t.Fatalf("%d words of 1600", words)
+	}
 	sent = c.Send(ch, "a picture", []feature.Picture{{Data: []byte("p1"), Name: "Rain, 7 days"}}, nil, 0, []byte("mp3"), feature.Markup{})
 	calls = f.callsTo("POST /channels/" + chanID + "/messages")
 	last := calls[len(calls)-1]
@@ -993,6 +1303,17 @@ func TestEdit(t *testing.T) {
 	if _, has := e.Body["content"]; has || fmt.Sprint(e.Body["components"]) != "[]" {
 		t.Fatalf("buttons only %+v", e.Body)
 	}
+	long := strings.Repeat("word ", 900)
+	c.Edit(ch, 1200000000000000007, long, nil, nil, feature.Markup{})
+	e = f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[2]
+	if embeds, _ := e.Body["embeds"].([]any); len(embeds) != 1 {
+		t.Fatalf("a long edit: %+v", e.Body)
+	}
+	c.Edit(ch, 1200000000000000007, "short", nil, nil, feature.Markup{})
+	e = f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[3]
+	if e.Body["content"] != "short" || fmt.Sprint(e.Body["embeds"]) != "[]" {
+		t.Fatalf("a short edit after a long: %+v", e.Body)
+	}
 	f.errs["PATCH /channels/"+chanID+"/messages/1"] = []int{404}
 	if got := c.Edit(ch, 1, "x", nil, nil, feature.Markup{}); got != nil {
 		t.Fatalf("failed edit %v", got)
@@ -1044,7 +1365,7 @@ func TestPress(t *testing.T) {
 		t.Fatalf("ack %+v", a)
 	}
 	p.Answer("7 days")
-	if a := f.waitCalls("POST /webhooks/app1/itok", 1)[0]; a.Body["content"] != "7 days" || a.Body["flags"] != float64(64) {
+	if a := f.waitCalls("POST /webhooks/app1/itok", 1)[0]; a.Body["content"] != "7 days" || a.Body["flags"] != float64(64|4) { // only the presser, no link preview
 		t.Fatalf("answer %+v", a)
 	}
 
@@ -1096,6 +1417,15 @@ func TestSlashCommand(t *testing.T) {
 
 	cmd("1250000000000000003")
 	f.waitCalls("DELETE /webhooks/app1/tok1250000000000000003/messages/@original", 1)
+	// A long answer is one message, its embeds in the @original PATCH.
+	long := load(t, cmd("1250000000000000006"))
+	c.Answering(long.Chat, long.Timestamp)
+	c.Send(long.Chat, strings.Repeat("word ", 900), nil, nil, 0, nil, feature.Markup{})
+	c.Answered(long.Chat)
+	o = f.callsTo("PATCH /webhooks/app1/tok1250000000000000006/messages/@original")
+	if embeds, _ := o[0].Body["embeds"].([]any); len(o) != 1 || len(embeds) != 1 {
+		t.Fatalf("a long answer: calls %v", f.routes())
+	}
 	c.Send(m.Chat, "late", nil, nil, 0, nil, feature.Markup{})
 	f.waitCalls("POST /channels/"+dmChan+"/messages", 1)
 
@@ -1293,23 +1623,60 @@ func TestOwns(t *testing.T) {
 	}
 }
 
+// With LINK_PREVIEWS on, links are written as they are, so Discord
+// previews them; off, each is in <>.
+func TestLinkPreviews(t *testing.T) {
+	c := connected(newFake(t).client())
+	text := "see https://x.io/a and [the docs](https://e.com/)"
+	if got := c.reply(text, nil, false)[0].text; got != "see <https://x.io/a> and [the docs](<https://e.com/>)" {
+		t.Errorf("off: %q", got)
+	}
+	c.previews = true
+	if got := c.reply(text, nil, false)[0].text; got != text {
+		t.Errorf("on: %q", got)
+	}
+}
+
 // Markdown becomes Discord's: nested styles, code blocks, escapes outside
 // bare links.
 func TestMarkdown(t *testing.T) {
 	c := connected(newFake(t).client())
 	for in, want := range map[string]string{
-		"**bold *both* bold**":     "**bold *both* bold**",
-		"~~gone~~ ||secret||":      "~~gone~~ ||secret||",
-		"```\nfn main() {\n}\n```": "```\nfn main() {\n}\n```",
-		"see https://x.io/a_b_c":   "see https://x.io/a_b_c",
-		"snake_case and a|b":       "snake\\_case and a\\|b",
-		"# Title":                  "**Title**",
-		"@Botty hi":                "hi",
-		"use `a`b` here":           "use `a`b\\` here",
-		"[**x**](https://e.com/)":  "[**x**](https://e.com/)",
+		"**bold *both* bold**":                           "**bold *both* bold**",
+		"~~gone~~ ||secret||":                            "~~gone~~ ||secret||",
+		"```\nfn main() {\n}\n```":                       "```\nfn main() {\n}\n```",
+		"see https://x.io/a_b_c":                         "see <https://x.io/a_b_c>",
+		"https://x.io and **b**":                         "<https://x.io> and **b**",
+		"see https://x.io/a.":                            "see <https://x.io/a>.",
+		"(https://x.io/a) and https://x.io/b, c":         "(<https://x.io/a>) and <https://x.io/b>, c",
+		"https://x.io/w_(f) too":                         "<https://x.io/w_(f)> too",
+		"\"https://x.io/a\" q":                           "\"<https://x.io/a>\" q",
+		"**https://x.io/a**, next":                       "**<https://x.io/a>**, next",
+		"_https://x.io/a_ more":                          "*<https://x.io/a>* more",
+		"<https://x.io/a> as written":                    "<https://x.io/a> as written",
+		"https://x.io/a_b_ end":                          "<https://x.io/a_b>\\_ end",
+		"[docs](<https://e.com/a>) end":                  "[docs](<https://e.com/a>) end",
+		"[x](https://w.org/wiki/Foo_(bar)) y":            "[x](<https://w.org/wiki/Foo_(bar)>) y",
+		"https://x.io/a<br>https://x.io/b c":             "<https://x.io/a><br><https://x.io/b> c",
+		"https://[::1] x":                                "<https://[::1]> x",
+		"[https://a.com](https://b.com)a~~b~~c":          "[https://a.com](<https://b.com>)a\\~\\~b\\~\\~c",
+		"[https://a.com](https://b.com)/https://c.com/x": "[https://a.com](<https://b.com>)/<https://c.com/x>",
+		"<https://x.io/a>/x~~y~~z next":                  "<https://x.io/a>/x\\~\\~y\\~\\~z next",
+		"[https://a.com/x~~y~~z](https://b.com) e":       "[https://a.com/x\\~\\~y\\~\\~z](<https://b.com>) e",
+		"詳細はhttps://example.com/a_b を参照":                 "詳細は<https://example.com/a_b> を参照",
+		"[a](https://e.com)https://c.com/x_y z":          "[a](<https://e.com>)<https://c.com/x_y> z",
+		"`a`https://c.com/x_y z":                         "`a`<https://c.com/x_y> z",
+		"abchttps://c.com/x_y z":                         "abchttps://c.com/x\\_y z",
+		"see <https://a.com/x and more":                  "see <<https://a.com/x> and more",
+		"<https://a.com/x y>":                            "<<https://a.com/x> y>",
+		"snake_case and a|b":                             "snake\\_case and a\\|b",
+		"# Title":                                        "**Title**",
+		"@Botty hi":                                      "hi",
+		"use `a`b` here":                                 "use `a`b\\` here",
+		"[**x**](https://e.com/)":                        "[**x**](<https://e.com/>)",
 	} {
-		ps := c.parts(in, nil, true)
-		if len(ps) != 1 || ps[0].text != want {
+		ps := c.reply(in, nil, true)
+		if len(ps) != 1 || ps[0].text != want || len(ps[0].embeds) != 0 {
 			t.Errorf("%q: got %+v, want %q", in, ps, want)
 		}
 	}

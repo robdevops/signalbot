@@ -81,6 +81,9 @@ func TestSendMarkup(t *testing.T) {
 		if m.Params["disable_notification"] != true {
 			t.Fatalf("not silent: %v", m.Params)
 		}
+		if asJSON(m.Params["link_preview_options"]) != `{"is_disabled":true}` {
+			t.Fatalf("a link preview: %v", m.Params)
+		}
 	}
 
 	// A photo with its caption: the buttons on the photo.
@@ -137,7 +140,7 @@ func TestEdit(t *testing.T) {
 	}
 	e := f.callsTo("editMessageText")
 	if len(e) != 1 || e[0].Params["text"] != "Rain, 7 days" || e[0].Params["message_id"] != float64(500) || e[0].Params["chat_id"] != "1111111" ||
-		!reflect.DeepEqual(e[0].Params["reply_markup"], inline) || e[0].Params["entities"] == nil {
+		!reflect.DeepEqual(e[0].Params["reply_markup"], inline) || e[0].Params["entities"] == nil || !reflect.DeepEqual(e[0].Params["link_preview_options"], map[string]any{"is_disabled": true}) {
 		t.Fatalf("editMessageText %+v", e)
 	}
 

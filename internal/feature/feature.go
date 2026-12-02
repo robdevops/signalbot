@@ -218,7 +218,13 @@ type Caps struct {
 	EditWindow time.Duration // how long after it is sent a message may be edited; 0 for no limit
 	Caption    int           // the longest text one picture carries in its own message, in UTF-16 units; 0 for no limit
 	Text       int           // the longest text that goes out as one message, in UTF-16 units, before it is split; 0 if a reply is never split
-	Pin        bool          // a post can be pinned in its chat (Markup.Pin), where the bot is allowed to
+	// Fits, if set, says exactly whether text, sent with known (a chat's
+	// names, which may become mentions), goes out as one message, where
+	// Text can only say about how much does (Discord's, whose text and
+	// embeds hold it however it is cut); nil: by Text. A feature asks
+	// Net.Fits, which knows the chat's names.
+	Fits func(text string, known map[string]string) bool
+	Pin  bool // a post can be pinned in its chat (Markup.Pin), where the bot is allowed to
 }
 
 // Info is what the core knows about itself. All but Name and Tools are
@@ -249,6 +255,10 @@ type Net struct {
 	Bot   string // the bot's name there
 	Caps  Caps
 	Intro string
+	// Fits says exactly whether text goes out as one message in the chat,
+	// with its names, where the network can say (Caps.Fits); nil: judge
+	// by Caps.Text.
+	Fits func(text string) bool
 }
 
 // Store is a feature's saved state: one JSON document, written whole and

@@ -45,9 +45,10 @@ type attachment struct {
 // a still) or a picture (image) is shown to the model by the still Discord
 // keeps on its media proxy.
 type embed struct {
-	Type      string `json:"type"`
-	URL       string `json:"url"`
-	Thumbnail *struct {
+	Type        string `json:"type"`
+	URL         string `json:"url"`
+	Description string `json:"description"` // a rich embed's text: the bot's own long replies go on in them
+	Thumbnail   *struct {
 		ProxyURL string `json:"proxy_url"`
 	} `json:"thumbnail"`
 }
@@ -267,6 +268,13 @@ func (c *Client) message(m *message, edited int64) feature.Message {
 	if r := m.Referenced; m.Reference != nil && r != nil && r.Author != nil {
 		replyToBot = r.Author.ID == self || c.authorOf(snowflake(r.ID)) == prefix+self
 		text, _ := c.text(r, m.GuildID)
+		if replyToBot { // a long reply of the bot's goes on in its embeds (pack)
+			for _, e := range r.Embeds {
+				if e.Type == "rich" && e.URL == "" && e.Description != "" { // the bot's own (pack), not a link's preview
+					text = strings.TrimSpace(text + "\n" + angled.ReplaceAllString(e.Description, "$1"))
+				}
+			}
+		}
 		msg.Quote = &feature.Quote{Text: text, Author: nameOf(r.Author, r.Member), Bot: replyToBot, Sender: prefix + r.Author.ID, Sent: snowflake(r.ID)}
 		if add(r, true, text) {
 			msg.Quote.Text = ""
@@ -294,6 +302,9 @@ func (c *Client) isCommand(text string) bool {
 // mention is a user's mention in a message's text, <@id> or <@!id>.
 var mention = regexp.MustCompile(`<@!?([0-9]+)>`)
 
+// angled is a link written <url>, as the bot writes every one (no preview).
+var angled = regexp.MustCompile(`<(https?://[^\s<>]+)>`)
+
 // roleMention is a role's mention in a message's text, <@&id>.
 var roleMention = regexp.MustCompile(`<@&([0-9]+)>`)
 
@@ -306,7 +317,7 @@ func (c *Client) text(m *message, guild string) (string, bool) {
 	c.mu.Lock()
 	role := c.botRoles[guild]
 	c.mu.Unlock()
-	s := m.Content
+	s := angled.ReplaceAllString(m.Content, "$1")
 	if role != "" {
 		mentioned = slices.Contains(m.Roles, role)
 		s = roleMention.ReplaceAllStringFunc(s, func(s string) string {

@@ -524,9 +524,15 @@ func TestOutbox(t *testing.T) {
 		t.Fatalf("post %+v", p)
 	}
 
-	// Held while the first waits, and merged.
+	// Held while the first waits, and merged. A page with both is read (one
+	// of 2 or more ops in the addon's log) before the first is said sent, so
+	// that neither goes out alone, however slow the machine.
+	before := len(gameLog(t, "read "))
 	queue(t, h, 1, post("2", "two"), post("3", "three"))
-	time.Sleep(100 * time.Millisecond)
+	eventually(t, "the page of two", func() bool {
+		return slices.ContainsFunc(gameLog(t, "read ")[before:], func(n string) bool { k, _ := strconv.Atoi(n); return k >= 2 })
+	})
+	time.Sleep(100 * time.Millisecond) // and applied, which follows its reading at once
 	if n := len(h.Posts()); n != 1 {
 		t.Fatalf("%d posts while one waits", n)
 	}
@@ -656,7 +662,7 @@ func TestOutboxMergeKeepsTexts(t *testing.T) {
 	a.host = h
 	a.lease(inA)
 	id := a.chatID(inA)
-	long := strings.Repeat("é", 3000)
+	long := strings.Repeat("é", maxAnswer/2+1000)
 	for i, text := range []string{"first", long, long} {
 		if why := a.apply(ext.Op{ID: strconv.Itoa(i), Op: "post", Chat: id, Text: text}); why != "" {
 			t.Fatal(why)

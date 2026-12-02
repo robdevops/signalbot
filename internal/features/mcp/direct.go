@@ -22,8 +22,9 @@ const (
 	// command past them is told the addon is busy, so a slow addon can't
 	// take every slot.
 	maxDirect = 2
-	// maxAnswer caps a direct command's answer, in runes.
-	maxAnswer = 4000
+	// maxAnswer caps a direct command's answer, in runes: the most any
+	// network sends as one reply (its maxReply), split into messages there.
+	maxAnswer = 8000
 	// An addon's answer or post has at most maxAddonPictures pictures, of
 	// at most maxPictureBytes in all.
 	maxAddonPictures = 2
