@@ -153,6 +153,13 @@ func (d *plainDirect) call(ctx context.Context, name string, c chatCommand, text
 // within c's timeout, and reads the result as an answer and the buttons it
 // declares, if they may be offered.
 func (d *plainDirect) invoke(ctx context.Context, who, what string, c chatCommand, method string, params map[string]any, wait bool) (feature.Action, string, bool) {
+	act, onPress, _, done := d.invokeToast(ctx, who, what, c, method, params, wait)
+	return act, onPress, done
+}
+
+// invokeToast is invoke, with the toast its result's _meta asks for: the
+// text a press shows its presser where the result posts nothing.
+func (d *plainDirect) invokeToast(ctx context.Context, who, what string, c chatCommand, method string, params map[string]any, wait bool) (act feature.Action, onPress, toast string, done bool) {
 	limit := cmp.Or(c.timeout, directTimeout)
 	// A scheduled call waits for a place, but briefly: it holds its chat's
 	// mailbox meanwhile, where later runs queue. Its own time starts after.
@@ -161,7 +168,7 @@ func (d *plainDirect) invoke(ctx context.Context, who, what string, c chatComman
 	stop()
 	if !took {
 		logx.Ctx(ctx).Warnf("MCP server %s: %s refused: %d calls already in flight", d.server, who, maxDirect)
-		return feature.Action{Answer: d.title + " is busy, try again in a moment."}, "", false
+		return feature.Action{Answer: d.title + " is busy, try again in a moment."}, "", "", false
 	}
 	defer func() { <-d.busy }()
 	ctx, cancel := context.WithTimeout(ctx, limit)
@@ -180,12 +187,12 @@ func (d *plainDirect) invoke(ctx context.Context, who, what string, c chatComman
 	}
 	logx.Ctx(ctx).Infof("MCP server %s: %s: %s in %dms, %d bytes", d.server, what, outcome, time.Since(start).Milliseconds(), len(res))
 	if outcome != "ok" {
-		return feature.Action{Answer: d.title + " couldn't do that just now."}, "", false
+		return feature.Action{Answer: d.title + " couldn't do that just now."}, "", "", false
 	}
-	act := r.action(logx.Ctx(ctx), d.server)
+	act = r.action(logx.Ctx(ctx), d.server)
 	mk, onPress := d.declared(logx.Ctx(ctx), r)
 	act.Markup.Buttons = mk.Buttons
-	return act, onPress, true
+	return act, onPress, txt.Clamp(strings.TrimSpace(r.Meta.Toast), maxToast-1), true
 }
 
 // reserved are the starts of button data the bot's own buttons use, which
@@ -263,6 +270,7 @@ type directResult struct {
 	Meta    struct {
 		Buttons [][]ext.Button `json:"io.github.robdevops.signalbot/buttons"` // buttons under the answer, as an addon's
 		OnPress string         `json:"io.github.robdevops.signalbot/onPress"` // the tool a press calls
+		Toast   string         `json:"io.github.robdevops.signalbot/toast"`   // a press's: shown to the presser where it posts nothing
 	} `json:"_meta"`
 }
 

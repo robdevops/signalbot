@@ -152,6 +152,10 @@ type ResultMeta struct {
 	// the bot alone, called with each press, with Press as its arguments
 	// and the presser's context in _meta.
 	OnPress string `json:"io.github.robdevops.signalbot/onPress,omitempty"`
+	// Toast, an OnPress call's: with no content, shown to the presser for
+	// a moment (at most 200 characters), the post left as it was; such as
+	// why the press can't be done. An addon's press says so in its text.
+	Toast string `json:"io.github.robdevops.signalbot/toast,omitempty"`
 }
 
 // Button is a button under a direct command's answer.

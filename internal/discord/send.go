@@ -32,7 +32,65 @@ const (
 	// messages.
 	maxReply  = 8000
 	truncated = " […truncated]"
+	// A reply longer than one message's text goes on in embeds below it
+	// (pack): an embed's description holds maxEmbed, and a message's
+	// embeds embedBudget together (Discord's 6,000, less room to spare),
+	// at most maxEmbeds of them.
+	maxEmbed    = 4096
+	embedBudget = 5800
+	maxEmbeds   = 10
 )
+
+// packed is one Discord message of a reply: its text (which alone may
+// notify those it mentions) and the parts after it, in embeds below it.
+type packed struct {
+	part
+	embeds []string
+}
+
+// pack puts a reply's parts into as few messages as hold them: each
+// message's first part its text, the parts after it in its embeds, merged
+// while an embed stays within maxEmbed, and the message's within
+// embedBudget and maxEmbeds; a part that doesn't fit starts the next
+// message. An embed's mentions show, but notify no one: Discord's rule.
+func pack(parts []part) []packed {
+	var out []packed
+	for i := 0; i < len(parts); {
+		m := packed{part: parts[i]}
+		i++
+		used := 0
+		for i < len(parts) {
+			p := parts[i].text
+			size := len(utf16.Encode([]rune(p)))
+			if n := len(m.embeds); n > 0 {
+				last := len(utf16.Encode([]rune(m.embeds[n-1])))
+				if last+1+size <= maxEmbed && used+1+size <= embedBudget {
+					m.embeds[n-1] += "\n" + p
+					used += 1 + size
+					i++
+					continue
+				}
+			}
+			if len(m.embeds) == maxEmbeds || used+size > embedBudget {
+				break
+			}
+			m.embeds = append(m.embeds, p)
+			used += size
+			i++
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// embedsOf is a message's embeds as Discord takes them.
+func embedsOf(texts []string) []map[string]any {
+	out := []map[string]any{}
+	for _, t := range texts {
+		out = append(out, map[string]any{"description": t})
+	}
+	return out
+}
 
 // part is one message's text in Discord's Markdown, and the users it
 // mentions, whom it may notify.
@@ -122,22 +180,26 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 		return nil
 	}
 	type msg struct {
-		part
+		packed
 		files []upload
 	}
 	var msgs []msg
+	msgsOf := pack(parts)
 	if len(files) > 0 {
 		m := msg{files: files}
-		if len(parts) == 1 {
-			m.part, parts = parts[0], nil
+		if len(msgsOf) == 1 {
+			m.packed, msgsOf = msgsOf[0], nil
 		}
 		msgs = append(msgs, m)
 	}
-	for _, p := range parts {
-		msgs = append(msgs, msg{part: p})
+	for _, p := range msgsOf {
+		msgs = append(msgs, msg{packed: p})
 	}
 	for i, m := range msgs {
 		payload := map[string]any{"content": m.text, "allowed_mentions": allowed(m.users)}
+		if len(m.embeds) > 0 {
+			payload["embeds"] = embedsOf(m.embeds)
+		}
 		if i == len(msgs)-1 && len(mk.Buttons) > 0 {
 			payload["components"] = components(mk.Buttons)
 		}
@@ -432,11 +494,12 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 	}
 	payload := map[string]any{"components": components(mk.Buttons)}
 	if parts := c.parts(text, known, false); len(parts) > 0 || len(pics) > 0 {
-		p := part{}
+		m := packed{}
 		if len(parts) > 0 {
-			p = parts[0]
+			m = pack(parts)[0] // as much as one message holds; the rest is dropped
 		}
-		payload["content"], payload["allowed_mentions"] = p.text, allowed(p.users)
+		payload["content"], payload["allowed_mentions"] = m.text, allowed(m.users)
+		payload["embeds"] = embedsOf(m.embeds) // none takes away those it had
 	}
 	files := pictures(pics)
 	if len(files) > 0 {

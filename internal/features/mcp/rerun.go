@@ -298,7 +298,8 @@ func (r *reruns) offerPress(act *feature.Action, chat feature.Chat, d *plainDire
 // declared, with the button's data, if the presser may run its command (its
 // allowed), and edits the post with what comes back, as press does a
 // rerun's: the result's own buttons, or none, under it. An empty result
-// changes nothing; a failure is told on the button.
+// changes nothing, but shows its toast (_meta's), if any, to the presser,
+// such as why the press can't be done; a failure is told on the button.
 func (r *reruns) pressed(ctx context.Context, p feature.Press, post rerunPost) (string, bool) {
 	cmd, known := r.cmds[post.Server+"/"+post.Command]
 	if !known {
@@ -307,13 +308,13 @@ func (r *reruns) pressed(ctx context.Context, p feature.Press, post rerunPost) (
 	if why := r.refused(ctx, p, post.Command, cmd.c); why != "" {
 		return why, true
 	}
-	act, onPress, done := cmd.d.invoke(ctx, "a press", "a press called "+post.OnPress, cmd.c, "tools/call",
+	act, onPress, toast, done := cmd.d.invokeToast(ctx, "a press", "a press called "+post.OnPress, cmd.c, "tools/call",
 		map[string]any{"name": post.OnPress, "arguments": map[string]any{"press": p.Data}}, false)
 	switch {
 	case !done:
 		return act.Answer, true // told on the button, leaving the post as it was
 	case act.Answer == "" && len(act.Pictures) == 0:
-		return "", true
+		return toast, true
 	}
 	return r.redrawn(p, post, cmd, act, onPress), true
 }

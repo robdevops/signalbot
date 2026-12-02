@@ -550,6 +550,11 @@ func TestAddressing(t *testing.T) {
 	if m.Quote == nil || m.Quote.Text != "earlier" || !m.Quote.Bot || m.Quote.Sent != 1100000000000000009 {
 		t.Fatalf("quote %+v", m.Quote)
 	}
+	// A long reply of the bot's goes on in its embeds: the quote reads them.
+	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000004",`+inGuild+`,`+fromA+`,"type":19,"content":"and?","message_reference":{"message_id":"1100000000000000008"},"referenced_message":{"id":"1100000000000000008","author":{"id":"`+botID+`","username":"botty","bot":true},"content":"first","embeds":[{"type":"rich","description":"second"}]}}`))))
+	if m.Quote == nil || m.Quote.Text != "first\nsecond" {
+		t.Fatalf("quote with embeds %+v", m.Quote)
+	}
 	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000003",`+inDM+`,`+fromA+`,"content":"hi"}`))))
 	if m.Chat != (feature.Chat{User: prefix + alice}) || m.Name != "Alice" {
 		t.Fatalf("DM %+v", m)
@@ -858,8 +863,8 @@ func TestServerNamesCleaned(t *testing.T) {
 	}
 }
 
-// Send writes Discord's Markdown, mentions a known name, splits at 2000,
-// opens a DM once, and puts pictures in the first message with the text
+// Send writes Discord's Markdown, mentions a known name, goes on past 2000
+// in embeds below the message's text (pack), opens a DM once, and puts pictures in the first message with the text
 // when it fits; buttons go on the last message, highlighted ones primary,
 // and silent messages and replies say so.
 // A post with Markup.Pin is pinned, its first message; a refused pin is
@@ -870,7 +875,7 @@ func TestSendPin(t *testing.T) {
 	ch := feature.Chat{GroupID: group}
 	sent := c.Send(ch, strings.Repeat("word ", 500), nil, nil, 0, nil, feature.Markup{Pin: true})
 	pins := f.callsTo("PUT /channels/" + chanID + "/messages/pins/" + id(sent[0]))
-	if len(sent) != 2 || len(pins) != 1 {
+	if len(sent) != 1 || len(pins) != 1 {
 		t.Fatalf("sent %v; calls %v", sent, f.routes())
 	}
 	c.Send(ch, "not pinned", nil, nil, 0, nil, feature.Markup{})
@@ -915,24 +920,55 @@ func TestSend(t *testing.T) {
 	buttons := [][]feature.Button{{{Label: "7d", Data: "rain 7d", Highlight: true}, {Label: "30d", Data: "rain 30d"}}}
 	sent = c.Send(ch, long, nil, nil, 1200000000000000005, nil, feature.Markup{Silent: true, Buttons: buttons})
 	calls := f.callsTo("POST /channels/" + chanID + "/messages")
-	if len(sent) != 3 || len(calls) != 3 || len(f.callsTo("POST /users/@me/channels")) != 1 {
+	if len(sent) != 1 || len(calls) != 1 || len(f.callsTo("POST /users/@me/channels")) != 1 {
 		t.Fatalf("sent %v, calls %d", sent, len(calls))
 	}
-	for i, cl := range calls {
-		s, _ := cl.Body["content"].(string)
-		if n := len(utf16.Encode([]rune(s))); n > maxChars || n == 0 || cl.Body["flags"] != float64(4096) {
-			t.Fatalf("part %d: %d chars, flags %v", i, n, cl.Body["flags"])
-		}
-		_, ref := cl.Body["message_reference"]
-		_, comp := cl.Body["components"]
-		if ref != (i == 0) || comp != (i == 2) {
-			t.Fatalf("part %d: reference %v, components %v", i, ref, comp)
-		}
+	body := calls[0].Body
+	s, _ := body["content"].(string)
+	embeds, _ := body["embeds"].([]any)
+	_, ref := body["message_reference"]
+	if n := len(utf16.Encode([]rune(s))); n > maxChars || n == 0 || body["flags"] != float64(4096) || !ref || len(embeds) != 1 {
+		t.Fatalf("%d chars, flags %v, reference %v, embeds %d", n, body["flags"], ref, len(embeds))
 	}
-	if comp, _ := json.Marshal(calls[2].Body["components"]); string(comp) != `[{"components":[{"custom_id":"rain 7d","label":"7d","style":1,"type":2},{"custom_id":"rain 30d","label":"30d","style":2,"type":2}],"type":1}]` {
+	d, _ := embeds[0].(map[string]any)["description"].(string)
+	if got := strings.Fields(s + " " + d); len(got) != 900 {
+		t.Fatalf("%d words of 900 in the message", len(got))
+	}
+	if comp, _ := json.Marshal(body["components"]); string(comp) != `[{"components":[{"custom_id":"rain 7d","label":"7d","style":1,"type":2},{"custom_id":"rain 30d","label":"30d","style":2,"type":2}],"type":1}]` {
 		t.Fatalf("components %s", comp)
 	}
 
+	// More than one message holds: a second, the buttons under it alone.
+	sent = c.Send(ch, strings.Repeat("word ", 1600), nil, nil, 0, nil, feature.Markup{Buttons: buttons})
+	calls = f.callsTo("POST /channels/" + chanID + "/messages")[1:]
+	if len(sent) != 2 || len(calls) != 2 {
+		t.Fatalf("8000: sent %v, calls %d", sent, len(calls))
+	}
+	words, size := 0, 0
+	for i, cl := range calls {
+		s, _ := cl.Body["content"].(string)
+		words += len(strings.Fields(s))
+		_, comp := cl.Body["components"]
+		embeds, _ := cl.Body["embeds"].([]any)
+		if comp != (i == 1) || len(embeds) > maxEmbeds {
+			t.Fatalf("message %d: components %v, %d embeds", i, comp, len(embeds))
+		}
+		size = 0
+		for _, e := range embeds {
+			d := e.(map[string]any)["description"].(string)
+			if n := len(utf16.Encode([]rune(d))); n > maxEmbed {
+				t.Fatalf("an embed of %d", n)
+			}
+			size += len(d)
+			words += len(strings.Fields(d))
+		}
+		if size > embedBudget {
+			t.Fatalf("message %d: embeds of %d", i, size)
+		}
+	}
+	if words != 1600 {
+		t.Fatalf("%d words of 1600", words)
+	}
 	sent = c.Send(ch, "a picture", []feature.Picture{{Data: []byte("p1"), Name: "Rain, 7 days"}}, nil, 0, []byte("mp3"), feature.Markup{})
 	calls = f.callsTo("POST /channels/" + chanID + "/messages")
 	last := calls[len(calls)-1]
@@ -992,6 +1028,17 @@ func TestEdit(t *testing.T) {
 	e = f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[1]
 	if _, has := e.Body["content"]; has || fmt.Sprint(e.Body["components"]) != "[]" {
 		t.Fatalf("buttons only %+v", e.Body)
+	}
+	long := strings.Repeat("word ", 900)
+	c.Edit(ch, 1200000000000000007, long, nil, nil, feature.Markup{})
+	e = f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[2]
+	if embeds, _ := e.Body["embeds"].([]any); len(embeds) != 1 {
+		t.Fatalf("a long edit: %+v", e.Body)
+	}
+	c.Edit(ch, 1200000000000000007, "short", nil, nil, feature.Markup{})
+	e = f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[3]
+	if e.Body["content"] != "short" || fmt.Sprint(e.Body["embeds"]) != "[]" {
+		t.Fatalf("a short edit after a long: %+v", e.Body)
 	}
 	f.errs["PATCH /channels/"+chanID+"/messages/1"] = []int{404}
 	if got := c.Edit(ch, 1, "x", nil, nil, feature.Markup{}); got != nil {
@@ -1096,6 +1143,15 @@ func TestSlashCommand(t *testing.T) {
 
 	cmd("1250000000000000003")
 	f.waitCalls("DELETE /webhooks/app1/tok1250000000000000003/messages/@original", 1)
+	// A long answer is one message, its embeds in the @original PATCH.
+	long := load(t, cmd("1250000000000000006"))
+	c.Answering(long.Chat, long.Timestamp)
+	c.Send(long.Chat, strings.Repeat("word ", 900), nil, nil, 0, nil, feature.Markup{})
+	c.Answered(long.Chat)
+	o = f.callsTo("PATCH /webhooks/app1/tok1250000000000000006/messages/@original")
+	if embeds, _ := o[0].Body["embeds"].([]any); len(o) != 1 || len(embeds) != 1 {
+		t.Fatalf("a long answer: calls %v", f.routes())
+	}
 	c.Send(m.Chat, "late", nil, nil, 0, nil, feature.Markup{})
 	f.waitCalls("POST /channels/"+dmChan+"/messages", 1)
 

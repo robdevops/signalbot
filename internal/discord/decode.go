@@ -45,9 +45,10 @@ type attachment struct {
 // a still) or a picture (image) is shown to the model by the still Discord
 // keeps on its media proxy.
 type embed struct {
-	Type      string `json:"type"`
-	URL       string `json:"url"`
-	Thumbnail *struct {
+	Type        string `json:"type"`
+	URL         string `json:"url"`
+	Description string `json:"description"` // a rich embed's text: the bot's own long replies go on in them
+	Thumbnail   *struct {
 		ProxyURL string `json:"proxy_url"`
 	} `json:"thumbnail"`
 }
@@ -307,6 +308,11 @@ func (c *Client) text(m *message, guild string) (string, bool) {
 	role := c.botRoles[guild]
 	c.mu.Unlock()
 	s := m.Content
+	for _, e := range m.Embeds { // a long reply of the bot's: its text goes on in its embeds
+		if e.Type == "rich" && e.Description != "" {
+			s += "\n" + e.Description
+		}
+	}
 	if role != "" {
 		mentioned = slices.Contains(m.Roles, role)
 		s = roleMention.ReplaceAllStringFunc(s, func(s string) string {
