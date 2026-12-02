@@ -994,6 +994,39 @@ func TestBareURLs(t *testing.T) {
 	}
 }
 
+// Links side by side, whose shortest cut holds them both, are taken one at
+// a time, so no piece outgrows its room, and a <url> is cut on neither side
+// of its brackets: every piece within Discord's limits, Fits agreeing.
+func TestLinksSideBySide(t *testing.T) {
+	c := connected(newFake(t).client())
+	u := func(n int) string { return "https://e.com/" + strings.Repeat("p", n) }
+	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 62)
+	report := strings.Repeat("A line of the report, with a few words in it to read.\n", 133)
+	for i, text := range []string{
+		lines + "[1](" + u(900) + ")[2](" + u(900) + ")",
+		report + "Sources: [1](" + u(376) + ")[2](" + u(376) + ")[3](" + u(376) + ")",
+		"[1](" + u(1000) + ")[2](" + u(1000) + ")",
+		strings.Repeat("y", 1890) + "<https://ex.com/q> tail",
+	} {
+		msgs := c.reply(text, nil, false)
+		for j, m := range msgs {
+			used := 0
+			for _, e := range m.embeds {
+				used += size(e)
+				if size(e) > maxEmbed {
+					t.Errorf("text %d, message %d: an embed of %d", i, j, size(e))
+				}
+			}
+			if size(m.text) > maxChars || used > embedBudget || strings.HasSuffix(m.text, "<") {
+				t.Errorf("text %d, message %d: text %d, embeds %d, ends %q", i, j, size(m.text), used, m.text[max(0, len(m.text)-5):])
+			}
+		}
+		if c.fits(text, nil) != (len(msgs) == 1) {
+			t.Errorf("text %d: Fits %v, %d messages", i, c.fits(text, nil), len(msgs))
+		}
+	}
+}
+
 // Random replies near one message's size, of words, escapes, links long
 // and short, mentions and a leading echo of the bot's name: Fits agrees
 // with what Send posts and an Edit holds, no part outgrows its limit, every

@@ -135,8 +135,18 @@ func take(t mdstyle.Text, known map[string]string, room int, angle bool) (p part
 			}
 		}
 		p := markdown(head, known, angle)
-		if size(p.text) <= room || limit <= minCut {
+		if size(p.text) <= room {
 			return p, rest, true
+		}
+		if limit <= minCut { // still too long, links side by side ([1](u)[2](u)): the first alone, or a character
+			cut := 1
+			for _, l := range slices.Concat(spans(t.Links), whole, mentionSpans(t.Runes, known)) {
+				if l[0] == 0 && size(markdown(t.Slice(0, l[1]), known, angle).text) <= room {
+					cut = max(cut, l[1])
+				}
+			}
+			head, rest = t.Slice(0, cut), t.Slice(cut, n).Trim()
+			return markdown(head, known, angle), rest, true
 		}
 		limit = max(minCut, min(limit-1, limit*room/size(p.text)))
 	}
@@ -341,6 +351,10 @@ func urlRuns(rs []rune) [][2]int {
 		j := i
 		for j < len(rs) && !unicode.IsSpace(rs[j]) && rs[j] != '<' && rs[j] != '>' {
 			j++
+		}
+		if start := i; i > 0 && rs[i-1] == '<' && j < len(rs) && rs[j] == '>' { // written <url>: its brackets with it
+			out, i = append(out, [2]int{start - 1, j + 1}), j
+			continue
 		}
 		out, i = append(out, [2]int{i, j}), j
 	}
