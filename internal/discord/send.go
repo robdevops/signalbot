@@ -462,13 +462,13 @@ func markdown(t mdstyle.Text, known map[string]string, angle bool) part {
 			endURL()
 			set(0)
 			b.WriteString("](" + lt + u + gt + ")")
-			inLink = false
+			inLink, inURL = false, false // a URL in its text ends with it
 		}
 		if _, ok := starts[i]; ok {
 			endURL()
 			set(0)
 			b.WriteString("[")
-			inLink = true
+			inLink, inURL = true, false
 		}
 		st := t.Styles[i]
 		if st&mdstyle.Mono != 0 {
