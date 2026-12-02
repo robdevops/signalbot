@@ -113,10 +113,16 @@ func take(t mdstyle.Text, known map[string]string, room int, angle bool) (p part
 		size(markdown(t.Slice(0, t.Links[i].End), known, angle).text) > room {
 		return part{}, t, false
 	}
+	whole := bareRuns(t)
+	if len(whole) > 0 && whole[0][0] == 0 && room < maxPart { // a bare URL that a message's text holds whole: there
+		if s := size(markdown(t.Slice(0, whole[0][1]), known, angle).text); s > room && s <= maxPart {
+			return part{}, t, false
+		}
+	}
 	for limit := room; ; {
 		head, rest := mdstyle.Cut(t, limit)
 		end := len(head.Runes)
-		for _, l := range append(spans(t.Links), urlRuns(t.Runes)...) {
+		for _, l := range append(spans(t.Links), whole...) {
 			if l[0] < end && end < l[1] { // through a link: before it, or after it if it starts the piece and fits
 				cut := l[0]
 				if cut == 0 && size(markdown(t.Slice(0, l[1]), known, angle).text) <= room {
@@ -341,6 +347,24 @@ func urlRuns(rs []rune) [][2]int {
 	return out
 }
 
+// bareRuns are t's bare URLs outside its links (urlRuns), each ending
+// before the next link: a URL in a link's text is the link's.
+func bareRuns(t mdstyle.Text) [][2]int {
+	var out [][2]int
+	for _, u := range urlRuns(t.Runes) {
+		if slices.ContainsFunc(t.Links, func(l mdstyle.Link) bool { return l.Start <= u[0] && u[0] < l.End }) {
+			continue
+		}
+		for _, l := range t.Links {
+			if u[0] < l.Start && l.Start < u[1] {
+				u[1] = l.Start
+			}
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
 // spans are links' spans, [start, end).
 func spans(links []mdstyle.Link) [][2]int {
 	out := make([][2]int, 0, len(links))
@@ -417,6 +441,7 @@ func markdown(t mdstyle.Text, known map[string]string, angle bool) part {
 		}
 	}
 	inURL := false   // in a bare URL, which isn't escaped
+	inLink := false  // in a masked link's text
 	urlEnd := -1     // where a bare URL wrapped in <> ends: its > goes there
 	lt, gt := "", "" // around a URL: <> with angle
 	if angle {
@@ -437,11 +462,13 @@ func markdown(t mdstyle.Text, known map[string]string, angle bool) part {
 			endURL()
 			set(0)
 			b.WriteString("](" + lt + u + gt + ")")
+			inLink = false
 		}
 		if _, ok := starts[i]; ok {
 			endURL()
 			set(0)
 			b.WriteString("[")
+			inLink = true
 		}
 		st := t.Styles[i]
 		if st&mdstyle.Mono != 0 {
@@ -480,7 +507,7 @@ func markdown(t mdstyle.Text, known map[string]string, angle bool) part {
 			inURL = false
 		} else if !inURL && (i == 0 || !mdstyle.WordRune(rs[i-1])) && (hasPrefix(rs[i:], "https://") || hasPrefix(rs[i:], "http://")) {
 			inURL = true
-			if lt != "" && (i == 0 || rs[i-1] != '<') { // not one written <url> already
+			if lt != "" && !inLink && (i == 0 || rs[i-1] != '<') { // not one written <url> already, nor a link's text
 				urlEnd = bareEnd(t, i, func(j int) bool { _, l := starts[j]; _, e := ends[j]; _, m := at[j]; return l || e || m })
 				b.WriteString(lt)
 			}

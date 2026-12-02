@@ -963,6 +963,25 @@ func TestBareURLs(t *testing.T) {
 	if m := c.reply("His channel: https://www.youtube.com/@Bob/videos, says @Bob", known, false)[0]; m.text != "His channel: <https://www.youtube.com/@Bob/videos>, says <@"+bob+">" || len(m.users) != 1 {
 		t.Errorf("an @name in a URL: %+v", m)
 	}
+	// Wherever it lands, a URL a message's text holds whole is whole: never
+	// cut at the end of the room an embed has left.
+	long := "https://u.io/" + strings.Repeat("z", 1700)
+	for pad := 5800; pad <= 6200; pad += 3 {
+		whole := false
+		for _, m := range c.reply(strings.Repeat("ab ", pad/3)+long+" tail", nil, false) {
+			for _, s := range append([]string{m.text}, m.embeds...) {
+				whole = whole || strings.Contains(s, "<"+long+">")
+			}
+		}
+		if !whole {
+			t.Fatalf("pad %d: the URL cut", pad)
+		}
+	}
+	// A URL in a link's text is the link's: never wrapped, nor cut from it.
+	msgs = c.reply("hi [→https://a.com](https://b.com)"+strings.Repeat("x", 3000)+" end", nil, false)
+	if !strings.HasPrefix(msgs[0].text, "hi [→https://a.com](<https://b.com>)") {
+		t.Errorf("a URL in a link's text: %q", msgs[0].text[:min(60, len(msgs[0].text))])
+	}
 	for _, m := range c.reply("https://u.io/"+strings.Repeat("y", 3000), nil, false) {
 		if size(m.text) > maxChars || size(m.text) == 0 {
 			t.Errorf("a URL longer than a message's text: %d", size(m.text))
