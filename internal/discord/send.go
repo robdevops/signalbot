@@ -318,6 +318,27 @@ func (c *Client) reply(text string, known map[string]string, lead bool) []packed
 // Markdown, cutting a part again, smaller, where its markup made it too
 // long.
 
+// bareEnd is where the bare URL at i in t ends, as Discord's own
+// autolinker ends one: at white space, a change of style, or a link or
+// mention (stop), less trailing punctuation, quotes and closing brackets,
+// but a ) that closes a ( in it.
+func bareEnd(t mdstyle.Text, i int, stop func(int) bool) int {
+	rs, j := t.Runes, i+1
+	for j < len(rs) && !unicode.IsSpace(rs[j]) && t.Styles[j] == t.Styles[i] && !stop(j) {
+		j++
+	}
+	for j > i+len("https://") {
+		switch r := rs[j-1]; {
+		case strings.ContainsRune(`.,:;!?"'*_~|]>`, r),
+			r == ')' && strings.Count(string(rs[i:j]), "(") < strings.Count(string(rs[i:j]), ")"):
+			j--
+			continue
+		}
+		break
+	}
+	return j
+}
+
 // markers are Discord's Markdown for each style but code, in Styles' order.
 var markers = map[mdstyle.Style]string{mdstyle.Bold: "**", mdstyle.Italic: "*", mdstyle.Strike: "~~", mdstyle.Spoiler: "||"}
 
@@ -357,18 +378,23 @@ func markdown(t mdstyle.Text, known map[string]string, angle bool) part {
 			}
 		}
 	}
-	inURL := false
+	inURL := false   // in a bare URL, which isn't escaped
+	urlEnd := -1     // where a bare URL wrapped in <> ends: its > goes there
 	lt, gt := "", "" // around a URL: <> with angle
 	if angle {
 		lt, gt = "<", ">"
 	}
-	endURL := func() { // a bare link's end
-		if inURL {
+	endURL := func() { // a wrapped bare URL's end
+		if urlEnd >= 0 {
 			b.WriteString(gt)
-			inURL = false
+			urlEnd = -1
 		}
 	}
 	for i := 0; i < len(rs); {
+		if i == urlEnd {
+			endURL()
+			inURL = false
+		}
 		if u, ok := ends[i]; ok {
 			endURL()
 			set(0)
@@ -413,9 +439,13 @@ func markdown(t mdstyle.Text, known map[string]string, angle bool) part {
 		r := rs[i]
 		if unicode.IsSpace(r) {
 			endURL()
+			inURL = false
 		} else if !inURL && (i == 0 || !mdstyle.WordRune(rs[i-1])) && (hasPrefix(rs[i:], "https://") || hasPrefix(rs[i:], "http://")) {
 			inURL = true
-			b.WriteString(lt)
+			if lt != "" && (i == 0 || rs[i-1] != '<') { // not one written <url> already
+				urlEnd = bareEnd(t, i, func(j int) bool { _, l := starts[j]; _, e := ends[j]; _, m := at[j]; return l || e || m })
+				b.WriteString(lt)
+			}
 		}
 		if !inURL && strings.ContainsRune(`\*_~`+"`"+`|`, r) {
 			b.WriteRune('\\')

@@ -1545,16 +1545,24 @@ func TestLinkPreviews(t *testing.T) {
 func TestMarkdown(t *testing.T) {
 	c := connected(newFake(t).client())
 	for in, want := range map[string]string{
-		"**bold *both* bold**":     "**bold *both* bold**",
-		"~~gone~~ ||secret||":      "~~gone~~ ||secret||",
-		"```\nfn main() {\n}\n```": "```\nfn main() {\n}\n```",
-		"see https://x.io/a_b_c":   "see <https://x.io/a_b_c>",
-		"https://x.io and **b**":   "<https://x.io> and **b**",
-		"snake_case and a|b":       "snake\\_case and a\\|b",
-		"# Title":                  "**Title**",
-		"@Botty hi":                "hi",
-		"use `a`b` here":           "use `a`b\\` here",
-		"[**x**](https://e.com/)":  "[**x**](<https://e.com/>)",
+		"**bold *both* bold**":                   "**bold *both* bold**",
+		"~~gone~~ ||secret||":                    "~~gone~~ ||secret||",
+		"```\nfn main() {\n}\n```":               "```\nfn main() {\n}\n```",
+		"see https://x.io/a_b_c":                 "see <https://x.io/a_b_c>",
+		"https://x.io and **b**":                 "<https://x.io> and **b**",
+		"see https://x.io/a.":                    "see <https://x.io/a>.",
+		"(https://x.io/a) and https://x.io/b, c": "(<https://x.io/a>) and <https://x.io/b>, c",
+		"https://x.io/w_(f) too":                 "<https://x.io/w_(f)> too",
+		"\"https://x.io/a\" q":                   "\"<https://x.io/a>\" q",
+		"**https://x.io/a**, next":               "**<https://x.io/a>**, next",
+		"_https://x.io/a_ more":                  "*<https://x.io/a>* more",
+		"<https://x.io/a> as written":            "<https://x.io/a> as written",
+		"https://x.io/a_b_ end":                  "<https://x.io/a_b>\\_ end",
+		"snake_case and a|b":                     "snake\\_case and a\\|b",
+		"# Title":                                "**Title**",
+		"@Botty hi":                              "hi",
+		"use `a`b` here":                         "use `a`b\\` here",
+		"[**x**](https://e.com/)":                "[**x**](<https://e.com/>)",
 	} {
 		ps := c.reply(in, nil, true)
 		if len(ps) != 1 || ps[0].text != want || len(ps[0].embeds) != 0 {
