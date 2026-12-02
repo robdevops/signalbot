@@ -956,19 +956,40 @@ func TestFits(t *testing.T) {
 	c := connected(f.client())
 	fits := c.Caps().Fits
 	ch := feature.Chat{GroupID: group}
-	texts := []string{
-		"short",
-		strings.Repeat("*", 3850), // every one escaped: twice as long
-		strings.Repeat(strings.Repeat("*", 480)+"\n\n", 8),
-		strings.Repeat(strings.Repeat("x", 1000)+"\n", 7),
-		strings.Repeat("a line of a report of short lines\n", 200), // 6,800 in short lines, as a report has
-		strings.Repeat("word ", 1600),
+	al := map[string]string{"al": prefix + "1234567890123456789"}
+	emoji := map[string]string{"🔥blaze": prefix + alice}
+	pad := func(text string, n int) string { // text, then lines of x to about n characters
+		for len([]rune(text)) < n {
+			text += strings.Repeat("x", 99) + "\n"
+		}
+		return text
 	}
-	for i, text := range texts {
+	type tc struct {
+		text  string
+		known map[string]string
+	}
+	cases := []tc{
+		{"short", nil},
+		{strings.Repeat("*", 3850), nil}, // every one escaped: twice as long
+		{strings.Repeat(strings.Repeat("*", 480)+"\n\n", 8), nil},
+		{strings.Repeat(strings.Repeat("x", 1000)+"\n", 7), nil},
+		{strings.Repeat("a line of a report of short lines\n", 200), nil}, // 6,800 in short lines, as a report has
+		{strings.Repeat("word ", 1600), nil},
+		{pad(strings.Repeat("@"+strings.Repeat("a_", 40)+" ", 10), 7225), nil}, // a long @word, escaped: no mention
+		{"see [it](https://example.com/" + strings.Repeat("a", 700) + ") " + pad("", 7300), nil},
+	}
+	for n := 7400; n <= 7800; n += 50 { // around the edge, with mentions longer than they are written
+		cases = append(cases, tc{pad(strings.Repeat("@Al ", 20), n), al}, tc{pad("Thanks @Al. ", n), al},
+			tc{pad(strings.Repeat("@🔥Blaze ", 100), n), emoji})
+	}
+	for i, tc := range cases {
 		before := len(f.callsTo("POST /channels/" + chanID + "/messages"))
-		sent := c.Send(ch, text, nil, nil, 0, nil, feature.Markup{})
-		if one := len(sent) == 1; fits(text) != one {
-			t.Errorf("text %d: Fits %v, but sent as %d messages", i, fits(text), len(sent))
+		sent := c.Send(ch, tc.text, nil, tc.known, 0, nil, feature.Markup{})
+		if one := len(sent) == 1; fits(tc.text, tc.known) != one {
+			t.Errorf("case %d: Fits %v, but sent as %d messages", i, fits(tc.text, tc.known), len(sent))
+		}
+		if packs := c.reply(tc.text, tc.known, false); fits(tc.text, tc.known) != (len(packs) == 1) {
+			t.Errorf("case %d: Fits, but an edit would be %d messages", i, len(packs))
 		}
 		for _, cl := range f.callsTo("POST /channels/" + chanID + "/messages")[before:] {
 			s, _ := cl.Body["content"].(string)
@@ -977,28 +998,17 @@ func TestFits(t *testing.T) {
 			for _, e := range embeds {
 				n := len(utf16.Encode([]rune(e.(map[string]any)["description"].(string))))
 				if n > maxEmbed {
-					t.Errorf("text %d: an embed of %d", i, n)
+					t.Errorf("case %d: an embed of %d", i, n)
 				}
 				size += n
 			}
 			if n := len(utf16.Encode([]rune(s))); n > maxChars || size > embedBudget || len(embeds) > maxEmbeds {
-				t.Errorf("text %d: text %d, embeds %d of %d", i, n, len(embeds), size)
+				t.Errorf("case %d: text %d, embeds %d of %d", i, n, len(embeds), size)
 			}
 		}
 	}
-	if !fits(texts[4]) || fits(strings.Repeat("word ", 1600)) {
+	if !fits(cases[4].text, nil) || fits(cases[5].text, nil) {
 		t.Errorf("a 6,800-character report should fit one message, and 8,000 of words not")
-	}
-	// A known name is a mention, longer than it is written: Fits counts every
-	// @word so, never saying one message where Send makes two.
-	known := map[string]string{"al": prefix + alice}
-	for n := 7400; n <= 7800; n += 50 {
-		text := strings.Repeat("@Al ", 20) + strings.Repeat(strings.Repeat("x", 99)+"\n", (n-80)/100)
-		before := len(f.callsTo("POST /channels/" + chanID + "/messages"))
-		c.Send(ch, text, nil, known, 0, nil, feature.Markup{})
-		if sent := len(f.callsTo("POST /channels/"+chanID+"/messages")) - before; fits(text) && sent != 1 {
-			t.Errorf("%d: Fits, but sent as %d messages", n, sent)
-		}
 	}
 	// A name in an embed stays as written: a mention there would notify no one.
 	c.Send(ch, strings.Repeat("word ", 500)+"@Bob", nil, map[string]string{"bob": prefix + bob}, 0, nil, feature.Markup{})

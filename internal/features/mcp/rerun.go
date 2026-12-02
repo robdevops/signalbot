@@ -102,12 +102,13 @@ func (r *reruns) offer(act *feature.Action, chat feature.Chat, d *plainDirect, n
 // the network limits each. Markdown can only shorten the text, so a fit
 // counted before it is one.
 func (r *reruns) oneMessage(act feature.Action, chat feature.Chat) bool {
-	caps := r.h.Net(chat).Caps
+	net := r.h.Net(chat)
+	caps := net.Caps
 	fits := func(limit int) bool { return limit == 0 || len(utf16.Encode([]rune(act.Answer))) <= limit }
 	switch len(act.Pictures) {
 	case 0:
-		if caps.Fits != nil {
-			return caps.Fits(act.Answer)
+		if net.Fits != nil {
+			return net.Fits(act.Answer)
 		}
 		return fits(caps.Text)
 	case 1:

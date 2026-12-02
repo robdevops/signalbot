@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -69,6 +70,21 @@ func TestDMIsAnswered(t *testing.T) {
 	}
 	if logs := h.logs.String(); !strings.Contains(logs, "<6>Fake: received dm\n") || strings.Contains(logs, "what is up") || strings.Contains(logs, "Alice") {
 		t.Fatalf("logs:\n%s", logs)
+	}
+}
+
+// A chat's Net.Fits asks the network with the chat's names, as Send gets
+// them; a network without Caps.Fits leaves it nil.
+func TestNetFitsWithTheChatsNames(t *testing.T) {
+	var got map[string]string
+	h := start(t, options{fits: func(text string, known map[string]string) bool { got = known; return text == "one" }})
+	h.ask(atBot("hello"))
+	chat := feature.Chat{GroupID: groupID}
+	if fits := h.b.Net(chat).Fits; fits == nil || !fits("one") || fits("two") || !maps.Equal(got, h.b.chats.Names(chat.Key())) || len(got) == 0 {
+		t.Fatalf("Fits with %v", got)
+	}
+	if start(t, options{}).b.Net(chat).Fits != nil {
+		t.Fatal("Fits without the network's")
 	}
 }
 

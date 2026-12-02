@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,15 +79,20 @@ func pack(t mdstyle.Text, known map[string]string) []packed {
 // (at a line break or space where it can: mdstyle.Cut): that part, and what
 // is left. Escapes, mentions and links lengthen the text, so the cut is
 // made shorter, in proportion to how much too long its Markdown is, until
-// it fits; it never goes under minCut, so each take has something in it
-// (a part of two characters can't outgrow room).
+// it fits; it never goes under minCut, so each take has something in it,
+// and a piece still too long there (a link whose URL outgrows room) loses
+// its link, keeping its text, so a part never outgrows room.
 func take(t mdstyle.Text, known map[string]string, room int) (part, mdstyle.Text) {
 	for limit := room; ; {
 		head, rest := mdstyle.Cut(t, limit)
 		p := markdown(head, known)
 		size := len(utf16.Encode([]rune(p.text)))
-		if size <= room || limit <= minCut {
+		if size <= room {
 			return p, rest
+		}
+		if limit <= minCut { // a link whose URL alone is longer than room: its text, without the link
+			head.Links = nil
+			return markdown(head, known), rest
 		}
 		limit = max(minCut, min(limit-1, limit*room/size))
 	}
@@ -98,22 +102,9 @@ func take(t mdstyle.Text, known map[string]string, room int) (part, mdstyle.Text
 // of any kind, a surrogate pair too.
 const minCut = 2
 
-// anyone is the ID Fits counts each @word as: a mention as long as any
-// Discord user's.
-const anyone = prefix + "9000000000000000000"
-
-// atWord is an @word in a text, which Fits counts as a mention.
-var atWord = regexp.MustCompile(`@([\p{L}\p{N}_.-]+)`)
-
-// fits reports whether text goes out as one message, cut as Send cuts it
-// (Caps.Fits). Every @word counts as a mention of the longest kind, as the
-// chat's names, which Send turns into mentions, aren't known here; so it
-// errs towards two messages, never one too few.
-func (c *Client) fits(text string) bool {
-	known := map[string]string{}
-	for _, m := range atWord.FindAllStringSubmatch(text, -1) {
-		known[strings.ToLower(m[1])] = anyone
-	}
+// fits reports whether text, sent with known, goes out as one message,
+// cut as Send and Edit cut it (Caps.Fits).
+func (c *Client) fits(text string, known map[string]string) bool {
 	return len(c.reply(text, known, false)) <= 1
 }
 

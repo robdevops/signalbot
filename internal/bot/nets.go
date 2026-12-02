@@ -197,7 +197,11 @@ func (b *Bot) on(chat feature.Chat) Network {
 // Net is what features know of chat's network.
 func (b *Bot) Net(chat feature.Chat) feature.Net {
 	n := b.on(chat)
-	return feature.Net{Name: n.Name(), Bot: n.BotName(), Caps: n.Caps(), Intro: b.introOn(n, chat.GroupID == "")}
+	net := feature.Net{Name: n.Name(), Bot: n.BotName(), Caps: n.Caps(), Intro: b.introOn(n, chat.GroupID == "")}
+	if fits := net.Caps.Fits; fits != nil {
+		net.Fits = func(text string) bool { return fits(text, b.chats.Names(chat.Key())) } // as Send gets them
+	}
+	return net
 }
 
 // networks are the names of the networks the bot is on, in order.
