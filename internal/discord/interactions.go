@@ -151,13 +151,23 @@ func (c *Client) respond(ix *interaction, interactionID string, kind int) {
 	}
 }
 
+// toastFlags are a press's answer's: only the presser sees it (64), and,
+// unless LINK_PREVIEWS is on, no preview of a link in it (4: it has no
+// embeds of its own to hide).
+func (c *Client) toastFlags() int {
+	if c.previews {
+		return 64
+	}
+	return 64 | 4
+}
+
 // followUp shows text to whoever pressed a button, as a reply only they
 // see, once the press is acknowledged: Discord refuses it before.
 func (c *Client) followUp(ix *interaction, text string) {
 	ix.acknowledged()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := c.call(ctx, http.MethodPost, "/webhooks/"+ix.app+"/"+ix.token, map[string]any{"content": txt.Clamp(text, maxChars-1), "flags": 64}, nil); err != nil {
+	if err := c.call(ctx, http.MethodPost, "/webhooks/"+ix.app+"/"+ix.token, map[string]any{"content": txt.Clamp(text, maxChars-1), "flags": c.toastFlags()}, nil); err != nil {
 		log.Warnf("answering a press failed: %v", err)
 	}
 }

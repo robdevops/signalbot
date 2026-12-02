@@ -950,6 +950,26 @@ func TestPackLengthened(t *testing.T) {
 	}
 }
 
+// A bare URL is never cut between messages where it fits whole, nor is a
+// known @name in one a mention; one longer than any room is still cut.
+func TestBareURLs(t *testing.T) {
+	c := connected(newFake(t).client())
+	url := "https://u.io/" + strings.Repeat("z", 1200)
+	msgs := c.reply(strings.Repeat("ab ", 270)+url+" tail", nil, false)
+	if len(msgs) != 1 || strings.Contains(msgs[0].text, "zzz") || len(msgs[0].embeds) != 1 || !strings.HasPrefix(msgs[0].embeds[0], "<"+url+">") {
+		t.Errorf("a URL cut: %+v", msgs)
+	}
+	known := map[string]string{"bob": prefix + bob}
+	if m := c.reply("His channel: https://www.youtube.com/@Bob/videos, says @Bob", known, false)[0]; m.text != "His channel: <https://www.youtube.com/@Bob/videos>, says <@"+bob+">" || len(m.users) != 1 {
+		t.Errorf("an @name in a URL: %+v", m)
+	}
+	for _, m := range c.reply("https://u.io/"+strings.Repeat("y", 3000), nil, false) {
+		if size(m.text) > maxChars || size(m.text) == 0 {
+			t.Errorf("a URL longer than a message's text: %d", size(m.text))
+		}
+	}
+}
+
 // Random replies near one message's size, of words, escapes, links long
 // and short, mentions and a leading echo of the bot's name: Fits agrees
 // with what Send posts and an Edit holds, no part outgrows its limit, every
@@ -1268,7 +1288,7 @@ func TestPress(t *testing.T) {
 		t.Fatalf("ack %+v", a)
 	}
 	p.Answer("7 days")
-	if a := f.waitCalls("POST /webhooks/app1/itok", 1)[0]; a.Body["content"] != "7 days" || a.Body["flags"] != float64(64) {
+	if a := f.waitCalls("POST /webhooks/app1/itok", 1)[0]; a.Body["content"] != "7 days" || a.Body["flags"] != float64(64|4) { // only the presser, no link preview
 		t.Fatalf("answer %+v", a)
 	}
 
@@ -1558,6 +1578,10 @@ func TestMarkdown(t *testing.T) {
 		"_https://x.io/a_ more":                  "*<https://x.io/a>* more",
 		"<https://x.io/a> as written":            "<https://x.io/a> as written",
 		"https://x.io/a_b_ end":                  "<https://x.io/a_b>\\_ end",
+		"[docs](<https://e.com/a>) end":          "[docs](<https://e.com/a>) end",
+		"[x](https://w.org/wiki/Foo_(bar)) y":    "[x](<https://w.org/wiki/Foo_(bar)>) y",
+		"https://x.io/a<br>https://x.io/b c":     "<https://x.io/a><br><https://x.io/b> c",
+		"https://[::1] x":                        "<https://[::1]> x",
 		"snake_case and a|b":                     "snake\\_case and a\\|b",
 		"# Title":                                "**Title**",
 		"@Botty hi":                              "hi",

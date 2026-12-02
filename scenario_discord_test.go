@@ -420,7 +420,7 @@ func TestDiscordButtons(t *testing.T) {
 	if a := h.waitCalls("POST /interactions/1250000000000000002/tok2/callback", 1)[0].Body; a["type"] != float64(6) {
 		t.Fatalf("ack %v", a)
 	}
-	if a := h.waitCalls("POST /webhooks/app1/tok2", 1)[0].Body; a["content"] != "pressed b" || a["flags"] != float64(64) {
+	if a := h.waitCalls("POST /webhooks/app1/tok2", 1)[0].Body; a["content"] != "pressed b" || a["flags"] != float64(64|4) { // only the presser, no link preview
 		t.Fatalf("answer %v", a)
 	}
 	h.mu.Lock()

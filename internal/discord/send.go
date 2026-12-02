@@ -116,11 +116,16 @@ func take(t mdstyle.Text, known map[string]string, room int, angle bool) (p part
 	for limit := room; ; {
 		head, rest := mdstyle.Cut(t, limit)
 		end := len(head.Runes)
-		for _, l := range t.Links {
-			if l.Start < end && end < l.End { // through a link: before it, or after it if it starts the piece
-				cut := cmp.Or(l.Start, l.End)
-				head, rest = t.Slice(0, cut).Trim(), t.Slice(cut, n).Trim()
-				break
+		for _, l := range append(spans(t.Links), urlRuns(t.Runes)...) {
+			if l[0] < end && end < l[1] { // through a link: before it, or after it if it starts the piece and fits
+				cut := l[0]
+				if cut == 0 && size(markdown(t.Slice(0, l[1]), known, angle).text) <= room {
+					cut = l[1]
+				}
+				if cut > 0 {
+					head, rest = t.Slice(0, cut).Trim(), t.Slice(cut, n).Trim()
+				}
+				break // a bare URL longer than room is cut through: nothing else holds it
 			}
 		}
 		p := markdown(head, known, angle)
@@ -318,19 +323,48 @@ func (c *Client) reply(text string, known map[string]string, lead bool) []packed
 // Markdown, cutting a part again, smaller, where its markup made it too
 // long.
 
+// urlRuns are the spans of the bare URLs in rs, [start, end): from http://
+// or https:// at the start of a word to white space or a <, or to the > of
+// one written <url>; a cut never goes through one, nor a mention into one.
+func urlRuns(rs []rune) [][2]int {
+	var out [][2]int
+	for i := 0; i < len(rs); i++ {
+		if (i > 0 && mdstyle.WordRune(rs[i-1])) || !(hasPrefix(rs[i:], "https://") || hasPrefix(rs[i:], "http://")) {
+			continue
+		}
+		j := i
+		for j < len(rs) && !unicode.IsSpace(rs[j]) && rs[j] != '<' && rs[j] != '>' {
+			j++
+		}
+		out, i = append(out, [2]int{i, j}), j
+	}
+	return out
+}
+
+// spans are links' spans, [start, end).
+func spans(links []mdstyle.Link) [][2]int {
+	out := make([][2]int, 0, len(links))
+	for _, l := range links {
+		out = append(out, [2]int{l.Start, l.End})
+	}
+	return out
+}
+
 // bareEnd is where the bare URL at i in t ends, as Discord's own
-// autolinker ends one: at white space, a change of style, or a link or
-// mention (stop), less trailing punctuation, quotes and closing brackets,
-// but a ) that closes a ( in it.
+// autolinker ends one: at white space, a <, a change of style, or a link
+// or mention (stop), less trailing punctuation, quotes and closing
+// brackets, but a ) or ] that closes a ( or [ in it.
 func bareEnd(t mdstyle.Text, i int, stop func(int) bool) int {
 	rs, j := t.Runes, i+1
-	for j < len(rs) && !unicode.IsSpace(rs[j]) && t.Styles[j] == t.Styles[i] && !stop(j) {
+	for j < len(rs) && !unicode.IsSpace(rs[j]) && rs[j] != '<' && t.Styles[j] == t.Styles[i] && !stop(j) {
 		j++
 	}
 	for j > i+len("https://") {
+		unbalanced := func(open, shut string) bool {
+			return strings.Count(string(rs[i:j]), open) < strings.Count(string(rs[i:j]), shut)
+		}
 		switch r := rs[j-1]; {
-		case strings.ContainsRune(`.,:;!?"'*_~|]>`, r),
-			r == ')' && strings.Count(string(rs[i:j]), "(") < strings.Count(string(rs[i:j]), ")"):
+		case strings.ContainsRune(`.,:;!?"'*_~|>`, r), r == ')' && unbalanced("(", ")"), r == ']' && unbalanced("[", "]"):
 			j--
 			continue
 		}
@@ -351,7 +385,11 @@ func markdown(t mdstyle.Text, known map[string]string, angle bool) part {
 	var p part
 	rs := t.Runes
 	at := map[int]mdstyle.Span{}
+	urls := urlRuns(rs)
 	for _, s := range mdstyle.FindAt(rs, known) {
+		if slices.ContainsFunc(urls, func(u [2]int) bool { return u[0] <= s.Start && s.Start < u[1] }) {
+			continue // an @name in a URL, such as a channel's: the URL's, not a mention
+		}
 		if uid, ok := strings.CutPrefix(s.ID, prefix); ok && snowflake(uid) != 0 {
 			at[s.Start] = s
 		}

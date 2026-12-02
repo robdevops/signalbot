@@ -175,9 +175,19 @@ func link(rs []rune) (text, url []rune, n int) {
 	if k < 2 || k+2 >= len(rs) || rs[k+1] != '(' || rs[k+2] == ')' {
 		return nil, nil, 0
 	}
+	depth := 0 // a URL's own parentheses, as Wikipedia's have: the ) that closes the link is the first unbalanced one
 	for m := k + 2; m < len(rs) && !unicode.IsSpace(rs[m]); m++ {
-		if rs[m] == ')' {
-			return rs[1:k], rs[k+2 : m], m + 1
+		switch {
+		case rs[m] == '(':
+			depth++
+		case rs[m] == ')' && depth > 0:
+			depth--
+		case rs[m] == ')':
+			u := rs[k+2 : m]
+			if len(u) > 2 && u[0] == '<' && u[len(u)-1] == '>' { // [text](<url>): the URL without its brackets
+				u = u[1 : len(u)-1]
+			}
+			return rs[1:k], u, m + 1
 		}
 	}
 	return nil, nil, 0
