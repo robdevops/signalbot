@@ -589,6 +589,7 @@ func TestScenarioGroupChatterIsOneBlockPerRun(t *testing.T) {
 // sees it the next time someone addresses the bot.
 func TestScenarioGroupChatterIsContext(t *testing.T) {
 	h := startBot(t, world{})
+	h.waitLog("Signal: groups (") // logged once the bot has started, at its own pace: not chatter
 	lines := len(h.logLines())
 	h.ignored(inGroup("the moon is made of cheese"))
 	h.ignored(inGroup("a note from my other device").by(idBot, "Botty")) // the bot's own messages are not context
