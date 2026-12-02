@@ -982,6 +982,11 @@ func TestBareURLs(t *testing.T) {
 	if !strings.HasPrefix(msgs[0].text, "hi [→https://a.com](<https://b.com>)") {
 		t.Errorf("a URL in a link's text: %q", msgs[0].text[:min(60, len(msgs[0].text))])
 	}
+	// A name with a space in it is never cut at the space: its mention whole.
+	john := map[string]string{"john smith": prefix + bob}
+	if m := c.reply(strings.Repeat("a", 1890)+" @John Smith hello", john, false)[0]; len(m.users) != 1 && !strings.Contains(strings.Join(m.embeds, ""), "@John Smith") {
+		t.Errorf("a name cut at its space: %q, %v", m.text[len(m.text)-20:], m.embeds)
+	}
 	for _, m := range c.reply("https://u.io/"+strings.Repeat("y", 3000), nil, false) {
 		if size(m.text) > maxChars || size(m.text) == 0 {
 			t.Errorf("a URL longer than a message's text: %d", size(m.text))
@@ -1603,6 +1608,12 @@ func TestMarkdown(t *testing.T) {
 		"https://[::1] x":                                "<https://[::1]> x",
 		"[https://a.com](https://b.com)a~~b~~c":          "[https://a.com](<https://b.com>)a\\~\\~b\\~\\~c",
 		"[https://a.com](https://b.com)/https://c.com/x": "[https://a.com](<https://b.com>)/<https://c.com/x>",
+		"<https://x.io/a>/x~~y~~z next":                  "<https://x.io/a>/x\\~\\~y\\~\\~z next",
+		"[https://a.com/x~~y~~z](https://b.com) e":       "[https://a.com/x\\~\\~y\\~\\~z](<https://b.com>) e",
+		"詳細はhttps://example.com/a_b を参照":                 "詳細は<https://example.com/a_b> を参照",
+		"[a](https://e.com)https://c.com/x_y z":          "[a](<https://e.com>)<https://c.com/x_y> z",
+		"`a`https://c.com/x_y z":                         "`a`<https://c.com/x_y> z",
+		"abchttps://c.com/x_y z":                         "abchttps://c.com/x\\_y z",
 		"snake_case and a|b":                             "snake\\_case and a\\|b",
 		"# Title":                                        "**Title**",
 		"@Botty hi":                                      "hi",

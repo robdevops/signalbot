@@ -122,7 +122,7 @@ func take(t mdstyle.Text, known map[string]string, room int, angle bool) (p part
 	for limit := room; ; {
 		head, rest := mdstyle.Cut(t, limit)
 		end := len(head.Runes)
-		for _, l := range append(spans(t.Links), whole...) {
+		for _, l := range slices.Concat(spans(t.Links), whole, mentionSpans(t.Runes, known)) {
 			if l[0] < end && end < l[1] { // through a link: before it, or after it if it starts the piece and fits
 				cut := l[0]
 				if cut == 0 && size(markdown(t.Slice(0, l[1]), known, angle).text) <= room {
@@ -335,7 +335,7 @@ func (c *Client) reply(text string, known map[string]string, lead bool) []packed
 func urlRuns(rs []rune) [][2]int {
 	var out [][2]int
 	for i := 0; i < len(rs); i++ {
-		if (i > 0 && mdstyle.WordRune(rs[i-1])) || !(hasPrefix(rs[i:], "https://") || hasPrefix(rs[i:], "http://")) {
+		if !urlAt(rs, i) || !urlBoundary(rs, i) {
 			continue
 		}
 		j := i
@@ -361,6 +361,33 @@ func bareRuns(t mdstyle.Text) [][2]int {
 			}
 		}
 		out = append(out, u)
+	}
+	return out
+}
+
+// urlAt reports whether a URL's scheme, http:// or https://, starts rs[i:].
+func urlAt(rs []rune, i int) bool {
+	return hasPrefix(rs[i:], "https://") || hasPrefix(rs[i:], "http://")
+}
+
+// urlBoundary reports whether a URL at rs[i] starts a link, as Discord's
+// autolinker takes one: not straight after an ASCII letter, digit or _
+// (after CJK text, which puts no space before a URL, it does).
+func urlBoundary(rs []rune, i int) bool {
+	if i == 0 {
+		return true
+	}
+	r := rs[i-1]
+	return !(r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'))
+}
+
+// mentionSpans are the spans of the @names in rs that known makes
+// mentions, which a cut never goes through: one cut at a space in a name
+// would notify no one.
+func mentionSpans(rs []rune, known map[string]string) [][2]int {
+	var out [][2]int
+	for _, s := range mdstyle.FindAt(rs, known) {
+		out = append(out, [2]int{s.Start, s.End})
 	}
 	return out
 }
@@ -447,11 +474,12 @@ func markdown(t mdstyle.Text, known map[string]string, angle bool) part {
 	if angle {
 		lt, gt = "<", ">"
 	}
-	endURL := func() { // a wrapped bare URL's end
-		if urlEnd >= 0 {
+	wrapped := false   // the URL ending at urlEnd was given its <
+	endURL := func() { // a bare URL's end: its >, if it was given its <
+		if urlEnd >= 0 && wrapped {
 			b.WriteString(gt)
-			urlEnd = -1
 		}
+		urlEnd = -1
 	}
 	for i := 0; i < len(rs); {
 		if i == urlEnd {
@@ -505,10 +533,17 @@ func markdown(t mdstyle.Text, known map[string]string, angle bool) part {
 		if unicode.IsSpace(r) {
 			endURL()
 			inURL = false
-		} else if !inURL && (i == 0 || !mdstyle.WordRune(rs[i-1])) && (hasPrefix(rs[i:], "https://") || hasPrefix(rs[i:], "http://")) {
+		} else if _, after := ends[i]; !inURL && !inLink && urlAt(rs, i) && (after || i > 0 && t.Styles[i-1]&mdstyle.Mono != 0 || urlBoundary(rs, i)) {
+			// a URL as Discord's autolinker finds one: not in a link's text, which it never links
 			inURL = true
-			if lt != "" && !inLink && (i == 0 || rs[i-1] != '<') { // not one written <url> already, nor a link's text
-				urlEnd = bareEnd(t, i, func(j int) bool { _, l := starts[j]; _, e := ends[j]; _, m := at[j]; return l || e || m })
+			switch {
+			case i > 0 && rs[i-1] == '<': // written <url> already: as it is, to its >
+				urlEnd, wrapped = i, false
+				for urlEnd < len(rs) && rs[urlEnd] != '>' && !unicode.IsSpace(rs[urlEnd]) {
+					urlEnd++
+				}
+			case lt != "":
+				urlEnd, wrapped = bareEnd(t, i, func(j int) bool { _, l := starts[j]; _, e := ends[j]; _, m := at[j]; return l || e || m }), true
 				b.WriteString(lt)
 			}
 		}
