@@ -41,6 +41,7 @@ type Client struct {
 	base    string        // the API's base URL, without the token
 	token   string        // never logged: scrub every error
 	dm      allow.Policy  // who may DM the bot: TELEGRAM_DM_USERS
+	preview bool          // links in its messages previewed: LINK_PREVIEWS
 	refused allow.Refused // the senders a DM was refused from, logged once each
 	http    *http.Client
 	backoff time.Duration // the first wait after a failed poll; a test's shorter
@@ -95,7 +96,9 @@ func New(test *config.Test) *Client {
 	case !dm.All && !dm.Admins && len(dm.IDs) == 0:
 		log.Warnf("DMs are off: TELEGRAM_DM_USERS allows only mods, and Telegram has none; the bot answers only in groups")
 	}
-	return newClient(config.Env("TELEGRAM_API_URL", "https://api.telegram.org"), config.Env("TELEGRAM_BOT_TOKEN", ""), config.StateDir(), dm, test)
+	c := newClient(config.Env("TELEGRAM_API_URL", "https://api.telegram.org"), config.Env("TELEGRAM_BOT_TOKEN", ""), config.StateDir(), dm, test)
+	c.preview = config.LinkPreviews()
+	return c
 }
 
 // newClient is a client of the API at base, keeping the groups it is in in

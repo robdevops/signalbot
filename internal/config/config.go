@@ -71,6 +71,11 @@ func StateDir() string {
 	return dir
 }
 
+// LinkPreviews is LINK_PREVIEWS: whether the bot's messages show previews
+// of the links in them, where the network makes them (Telegram, Discord,
+// Slack); off unless set to true, yes, on or 1.
+func LinkPreviews() bool { return txt.Bool(Env("LINK_PREVIEWS", ""), false) }
+
 // Env is the setting key, trimmed, or def if it is unset or blank.
 func Env(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {

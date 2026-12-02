@@ -1526,6 +1526,20 @@ func TestOwns(t *testing.T) {
 	}
 }
 
+// With LINK_PREVIEWS on, links are written as they are, so Discord
+// previews them; off, each is in <>.
+func TestLinkPreviews(t *testing.T) {
+	c := connected(newFake(t).client())
+	text := "see https://x.io/a and [the docs](https://e.com/)"
+	if got := c.reply(text, nil, false)[0].text; got != "see <https://x.io/a> and [the docs](<https://e.com/>)" {
+		t.Errorf("off: %q", got)
+	}
+	c.previews = true
+	if got := c.reply(text, nil, false)[0].text; got != text {
+		t.Errorf("on: %q", got)
+	}
+}
+
 // Markdown becomes Discord's: nested styles, code blocks, escapes outside
 // bare links.
 func TestMarkdown(t *testing.T) {

@@ -41,6 +41,7 @@ type Client struct {
 	token    string // the bot token, xoxb-…; never logged: scrub every error
 	appToken string // the app-level token, xapp-…, for Socket Mode; never logged
 	stateDir string // where the app manifest is written
+	previews bool   // links in its messages unfurled: LINK_PREVIEWS
 	http     *http.Client
 	backoff  time.Duration // the first wait after a failed connection; a test's shorter
 	slow     time.Duration // the wait after Slack refuses a token
@@ -110,7 +111,9 @@ func New(test *config.Test) *Client {
 	if dm.None() {
 		log.Warnf("DMs are off: SLACK_DM_USERS is none; the bot answers only in channels")
 	}
-	return newClient(config.Env("SLACK_API_URL", "https://slack.com/api"), config.Env("SLACK_BOT_TOKEN", ""), config.Env("SLACK_APP_TOKEN", ""), config.StateDir(), dm, test)
+	c := newClient(config.Env("SLACK_API_URL", "https://slack.com/api"), config.Env("SLACK_BOT_TOKEN", ""), config.Env("SLACK_APP_TOKEN", ""), config.StateDir(), dm, test)
+	c.previews = config.LinkPreviews()
+	return c
 }
 
 func newClient(base, token, appToken, stateDir string, dm allow.Policy, test *config.Test) *Client {

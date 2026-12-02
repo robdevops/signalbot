@@ -27,8 +27,9 @@ const (
 	truncated = " […truncated]"
 )
 
-// noPreview is a text message's link_preview_options: no link previews.
-var noPreview = map[string]any{"is_disabled": true}
+// previews is a text message's link_preview_options: none unless
+// LINK_PREVIEWS is on.
+func (c *Client) previews() map[string]any { return map[string]any{"is_disabled": !c.preview} }
 
 // styleTypes are Telegram's entity types for the styles; code that spans
 // lines is a "pre" block instead.
@@ -160,7 +161,7 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 	for i, p := range parts {
 		var m sentMsg
 		d := c.dest(ch)
-		params := d.params(map[string]any{"text": string(p.Runes), "entities": entities(p, known), "link_preview_options": noPreview})
+		params := d.params(map[string]any{"text": string(p.Runes), "entities": entities(p, known), "link_preview_options": c.previews()})
 		if replyTo != 0 {
 			params["reply_parameters"] = replyParams(replyTo)
 		}

@@ -27,6 +27,7 @@ type Client struct {
 	base     string // the REST API's base URL
 	stickers string // the CDN's base URL for stickers
 	token    string // never logged: scrub every error
+	previews bool   // links in its messages previewed: LINK_PREVIEWS
 	http     *http.Client
 	backoff  time.Duration // the first wait after a dropped session; a test's shorter
 	fatal    time.Duration // the wait after Discord refuses the token or the intents
@@ -114,6 +115,7 @@ type guildInfo struct {
 func New(test *config.Test) *Client {
 	c := newClient(config.Env("DISCORD_API_URL", "https://discord.com/api/v10"), config.Env("DISCORD_BOT_TOKEN", ""), test)
 	c.dm = allow.Parse(config.Env("DISCORD_DM_USERS", ""))
+	c.previews = config.LinkPreviews()
 	if c.dm.None() {
 		log.Warnf("DMs are off: DISCORD_DM_USERS is none; the bot answers only in channels")
 	}

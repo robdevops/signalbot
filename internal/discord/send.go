@@ -55,15 +55,15 @@ type packed struct {
 // to fit what the message has room for, a link never cut through. An
 // embed's @Names stay as written: a mention there would show but notify no
 // one (Discord's rule).
-func pack(t mdstyle.Text, known map[string]string) []packed {
-	t = unlinkLong(t.Trim(), known)
+func pack(t mdstyle.Text, known map[string]string, angle bool) []packed {
+	t = unlinkLong(t.Trim(), known, angle)
 	var out []packed
 	for len(t.Runes) > 0 {
 		var m packed
 		var ok bool
-		if m.part, t, ok = take(t, known, maxPart); !ok { // unlinkLong leaves none so long: never, but its text then
+		if m.part, t, ok = take(t, known, maxPart, angle); !ok { // unlinkLong leaves none so long: never, but its text then
 			t.Links = slices.DeleteFunc(slices.Clone(t.Links), func(l mdstyle.Link) bool { return l.Start == 0 })
-			m.part, t, _ = take(t, known, maxPart)
+			m.part, t, _ = take(t, known, maxPart, angle)
 		}
 		used := 0
 		for len(t.Runes) > 0 && len(m.embeds) < maxEmbeds {
@@ -71,7 +71,7 @@ func pack(t mdstyle.Text, known map[string]string) []packed {
 			if room < minEmbed {
 				break
 			}
-			p, rest, ok := take(t, nil, room)
+			p, rest, ok := take(t, nil, room, angle)
 			if !ok { // a link the room left can't hold: the next message's
 				break
 			}
@@ -91,9 +91,9 @@ func size(text string) int { return len(utf16.Encode([]rune(text))) }
 // unlinkLong is t without the links whose Markdown alone is longer than a
 // message's text holds (maxPart, a URL of thousands of characters), their
 // text kept: every link left fits any message's text whole.
-func unlinkLong(t mdstyle.Text, known map[string]string) mdstyle.Text {
+func unlinkLong(t mdstyle.Text, known map[string]string, angle bool) mdstyle.Text {
 	t.Links = slices.DeleteFunc(slices.Clone(t.Links), func(l mdstyle.Link) bool {
-		return size(markdown(t.Slice(l.Start, l.End), known).text) > maxPart
+		return size(markdown(t.Slice(l.Start, l.End), known, angle).text) > maxPart
 	})
 	return t
 }
@@ -106,11 +106,11 @@ func unlinkLong(t mdstyle.Text, known map[string]string) mdstyle.Text {
 // never goes through a link: it ends before the link, or after it where
 // the link starts the piece. ok is false, and nothing taken, where t starts
 // with a link room can't hold whole.
-func take(t mdstyle.Text, known map[string]string, room int) (p part, rest mdstyle.Text, ok bool) {
+func take(t mdstyle.Text, known map[string]string, room int, angle bool) (p part, rest mdstyle.Text, ok bool) {
 	t = t.Trim()
 	n := len(t.Runes)
 	if i := slices.IndexFunc(t.Links, func(l mdstyle.Link) bool { return l.Start == 0 }); i >= 0 &&
-		size(markdown(t.Slice(0, t.Links[i].End), known).text) > room {
+		size(markdown(t.Slice(0, t.Links[i].End), known, angle).text) > room {
 		return part{}, t, false
 	}
 	for limit := room; ; {
@@ -123,7 +123,7 @@ func take(t mdstyle.Text, known map[string]string, room int) (p part, rest mdsty
 				break
 			}
 		}
-		p := markdown(head, known)
+		p := markdown(head, known, angle)
 		if size(p.text) <= room || limit <= minCut {
 			return p, rest, true
 		}
@@ -311,7 +311,7 @@ func (c *Client) reply(text string, known map[string]string, lead bool) []packed
 		t = t.Slice(0, maxReply-utf8.RuneCountInString(truncated))
 		t.Add([]rune(truncated), 0)
 	}
-	return pack(t, known)
+	return pack(t, known, !c.previews)
 }
 
 // split cuts t into messages of at most maxChars once written as Discord's
@@ -323,9 +323,10 @@ var markers = map[mdstyle.Style]string{mdstyle.Bold: "**", mdstyle.Italic: "*", 
 
 // markdown is t in Discord's Markdown: its styles, code and links, each
 // @Name in known a mention, and the rest escaped, but bare links, which
-// Discord shows as they are. Every link's URL is in <>, so Discord shows
-// no preview of it (its flag for that would hide a long reply's embeds).
-func markdown(t mdstyle.Text, known map[string]string) part {
+// Discord shows as they are. With angle (LINK_PREVIEWS off) every link's
+// URL is in <>, so Discord shows no preview of it (its flag for that would
+// hide a long reply's embeds).
+func markdown(t mdstyle.Text, known map[string]string, angle bool) part {
 	var p part
 	rs := t.Runes
 	at := map[int]mdstyle.Span{}
@@ -357,9 +358,13 @@ func markdown(t mdstyle.Text, known map[string]string) part {
 		}
 	}
 	inURL := false
+	lt, gt := "", "" // around a URL: <> with angle
+	if angle {
+		lt, gt = "<", ">"
+	}
 	endURL := func() { // a bare link's end
 		if inURL {
-			b.WriteString(">")
+			b.WriteString(gt)
 			inURL = false
 		}
 	}
@@ -367,7 +372,7 @@ func markdown(t mdstyle.Text, known map[string]string) part {
 		if u, ok := ends[i]; ok {
 			endURL()
 			set(0)
-			b.WriteString("](<" + u + ">)")
+			b.WriteString("](" + lt + u + gt + ")")
 		}
 		if _, ok := starts[i]; ok {
 			endURL()
@@ -410,7 +415,7 @@ func markdown(t mdstyle.Text, known map[string]string) part {
 			endURL()
 		} else if !inURL && (i == 0 || !mdstyle.WordRune(rs[i-1])) && (hasPrefix(rs[i:], "https://") || hasPrefix(rs[i:], "http://")) {
 			inURL = true
-			b.WriteString("<")
+			b.WriteString(lt)
 		}
 		if !inURL && strings.ContainsRune(`\*_~`+"`"+`|`, r) {
 			b.WriteRune('\\')
@@ -421,7 +426,7 @@ func markdown(t mdstyle.Text, known map[string]string) part {
 	endURL()
 	if u, ok := ends[len(rs)]; ok {
 		set(0)
-		b.WriteString("](<" + u + ">)")
+		b.WriteString("](" + lt + u + gt + ")")
 	}
 	set(0)
 	p.text = b.String()

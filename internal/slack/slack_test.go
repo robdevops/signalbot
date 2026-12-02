@@ -536,6 +536,17 @@ func TestSendPin(t *testing.T) {
 	}
 }
 
+// With LINK_PREVIEWS on, Slack unfurls the links in a post.
+func TestSendPreviews(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client(t))
+	c.previews = true
+	c.Send(feature.Chat{GroupID: "slack:" + channel}, "see https://x.example", nil, nil, 0, nil, feature.Markup{})
+	if p := f.callsTo("chat.postMessage")[0].Params; p["unfurl_links"] != true || p["unfurl_media"] != true {
+		t.Fatalf("posted %v", p)
+	}
+}
+
 func TestSend(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client(t))
@@ -546,7 +557,7 @@ func TestSend(t *testing.T) {
 		t.Fatalf("sent %v", sent)
 	}
 	p := f.callsTo("chat.postMessage")[0].Params
-	if p["channel"] != channel || p["thread_ts"] != "1700000000.000100" {
+	if p["channel"] != channel || p["thread_ts"] != "1700000000.000100" || p["unfurl_links"] != false || p["unfurl_media"] != false { // LINK_PREVIEWS off
 		t.Fatalf("posted to %v", p)
 	}
 	blocks := p["blocks"].([]any)
