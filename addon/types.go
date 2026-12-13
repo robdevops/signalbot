@@ -186,21 +186,27 @@ type Op struct {
 	Images  []Image `json:"images,omitempty"`  // a post's: at most 2, 2 MB in all
 	Ref     string  `json:"ref,omitempty"`     // a reaction's message: a context's ref; or else Post
 	Emoji   string  `json:"emoji,omitempty"`   // a reaction's
-	Watch   string  `json:"watch,omitempty"`   // the ID of the watch an unwatch ends, or whose answer a buttons op is for
+	Watch   string  `json:"watch,omitempty"`   // the ID of the watch an unwatch ends, or whose answer a buttons op is for (or Post)
 	ReplyTo string  `json:"replyTo,omitempty"` // a post's: the ID of an earlier post of the addon's in the same chat, which it is sent as a reply to
 	Audio   *Audio  `json:"audio,omitempty"`   // a post's: one clip to play, MP3, at most 2 MB
 	// Post is a reaction's, in place of Ref: the ID of an earlier post of
 	// the addon's in Chat, as ReplyTo names it, so the bot reacts to its
-	// own message, such as ⏰ on a question whose time runs out.
+	// own message, such as ⏰ on a question whose time runs out. Or a
+	// buttons op's, in place of Watch: the post whose buttons it replaces.
 	Post string `json:"post,omitempty"`
-	// Buttons is a buttons op's: at most 5 rows of 5 that replace the
-	// buttons under the addon's direct answer whose result started Watch
-	// in Chat and had buttons, its presses still calling its OnPress and
+	// Buttons is a post's: at most 5 rows of 5 under it, by the same rules
+	// as ResultMeta.Buttons, with OnPress; a post with buttons is a message
+	// of its own. Or a buttons op's: at most 5 rows of 5 that replace the
+	// buttons under the addon's direct answer whose result started Watch,
+	// or its post op Post, in Chat, its presses still calling its OnPress and
 	// its text kept unless the op has Text, which replaces it (filled in
 	// and clamped as a post's, and kept by later buttons ops), such as a lobby's Start once enough players have joined.
 	// An answer the bot doesn't remember, such as after a restart or where
 	// its network shows no buttons, is left as it is.
 	Buttons [][]Button `json:"buttons,omitempty"`
+	// OnPress is a post's, with Buttons and only with them: one of the
+	// addon's tools for the bot alone, called as ResultMeta.OnPress is.
+	OnPress string `json:"onPress,omitempty"`
 }
 
 // Audio is a clip in a post, sent to play, with no title of its own: on

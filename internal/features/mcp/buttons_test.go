@@ -121,7 +121,7 @@ func TestAddonMarkup(t *testing.T) {
 			r.Meta.Buttons, r.Meta.OnPress = c.buttons, c.onPress
 			var log logx.Buffer
 			restore := logx.SetOutput(&log, &log, true)
-			mk, tool := a.markup(logx.L{}, inA, r)
+			mk, tool := a.markup(logx.L{}, inA, r.Meta.Buttons, r.Meta.OnPress)
 			restore()
 			if c.why == "" {
 				if tool != c.onPress || len(mk.Buttons) != len(c.buttons) || log.String() != "" {
@@ -137,7 +137,7 @@ func TestAddonMarkup(t *testing.T) {
 	a, _ := buttonAddon(nil, false)
 	var r toolResult
 	r.Meta.Buttons, r.Meta.OnPress = [][]ext.Button{startRow}, "press"
-	if mk, tool := a.markup(logx.L{}, inA, r); len(mk.Buttons) != 0 || tool != "" {
+	if mk, tool := a.markup(logx.L{}, inA, r.Meta.Buttons, r.Meta.OnPress); len(mk.Buttons) != 0 || tool != "" {
 		t.Errorf("buttons where the network has none: %+v", mk)
 	}
 }
@@ -425,5 +425,98 @@ func TestButtonsOp(t *testing.T) {
 	sact.OnSent([]int64{101}, false)
 	if why := s.apply(ext.Op{ID: "1", Op: "buttons", Chat: s.chatID(inA), Watch: "lobby1", Buttons: start}); why != "" || len(sh.Posts()) != 0 {
 		t.Errorf("signal: %q, posts %+v", why, sh.Posts())
+	}
+}
+
+// A post may carry buttons, as a direct answer does: presses call its
+// onPress, a buttons op naming the post replaces them, and where the
+// network shows none it goes without them.
+func TestPostButtons(t *testing.T) {
+	c := &pressConn{result: `{"content":[{"type":"text","text":"Chosen."}]}`}
+	a, h := buttonAddon(c, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	h.OnPress(a.press)
+	a.lease(inA)
+	chat := a.chatID(inA)
+	choices := [][]ext.Button{{{Label: "Go left", Data: "p1.1"}, {Label: "Go right", Data: "p1.2"}}}
+
+	if why := a.apply(ext.Op{ID: "q1", Op: "post", Chat: chat, Text: "Which way?", Buttons: choices, OnPress: "press"}); why != "" {
+		t.Fatalf("dropped: %s", why)
+	}
+	// Never merged: a later post waits for it and goes as one of its own.
+	if why := a.apply(ext.Op{ID: "q2", Op: "post", Chat: chat, Text: "Later."}); why != "" {
+		t.Fatalf("dropped: %s", why)
+	}
+	posts := h.Posts()
+	if len(posts) != 1 || posts[0].Text != "Which way?" || len(posts[0].Markup.Buttons) != 1 || posts[0].Markup.Buttons[0][1] != (feature.Button{Label: "Go right", Data: "p1.2"}) {
+		t.Fatalf("posts %+v", posts)
+	}
+	posts[0].OnSent([]int64{200}, false)
+	if posts = h.Posts(); len(posts) != 2 || posts[1].Text != "Later." || len(posts[1].Markup.Buttons) != 0 {
+		t.Fatalf("after: posts %+v", posts)
+	}
+	posts[1].OnSent([]int64{201}, false)
+
+	answer, ok := h.Press(context.Background(), feature.Press{Chat: inA, By: feature.Person{ID: "bob-id", Name: "Bob"}, Sent: 200, Data: "p1.2"})
+	if !ok || answer != "Chosen." {
+		t.Fatalf("press: %q, %v", answer, ok)
+	}
+	if call := c.last(); call["name"] != "press" {
+		t.Errorf("called %v", call["name"])
+	}
+	if args, _ := json.Marshal(c.last()["arguments"]); string(args) != `{"press":"p1.2"}` {
+		t.Errorf("arguments %s", args)
+	}
+
+	// A buttons op by post: an edit keeping the text.
+	done := [][]ext.Button{{{Label: "✓ Go right", Data: "done", Highlight: true}}}
+	if why := a.apply(ext.Op{ID: "b1", Op: "buttons", Chat: chat, Post: "q1", Buttons: done}); why != "" {
+		t.Fatalf("buttons op: %s", why)
+	}
+	posts = h.Posts()
+	if len(posts) != 3 || posts[2].Edit != 200 || posts[2].Text != "Which way?" || posts[2].Markup.Buttons[0][0] != (feature.Button{Label: "✓ Go right", Data: "done", Highlight: true}) {
+		t.Fatalf("buttons op: posts %+v", posts)
+	}
+	posts[2].OnSent([]int64{200}, false)
+	// Unknown: a post without buttons, an unknown one, another chat's.
+	for i, o := range []ext.Op{{Post: "q2", Chat: chat}, {Post: "nope", Chat: chat}, {Post: "q1", Chat: a.chatID(inB)}} {
+		o.ID, o.Op, o.Buttons = "u"+fmt.Sprint(i), "buttons", done
+		if why := a.apply(o); why != "" || len(h.Posts()) != 3 {
+			t.Errorf("%+v: %q, %d posts", o, why, len(h.Posts()))
+		}
+	}
+
+	// Bad buttons, or an onPress not for the bot alone: the post goes
+	// without them, and a press under it calls nothing.
+	for i, o := range []ext.Op{{Buttons: choices, OnPress: "both"}, {Buttons: choices}, {OnPress: "press"}, {Buttons: [][]ext.Button{{{Label: "a", Data: "x"}, {Label: "b", Data: "x"}}}, OnPress: "press"}} {
+		o.ID, o.Op, o.Chat, o.Text = "bad"+fmt.Sprint(i), "post", chat, "Bad."
+		if why := a.apply(o); why != "" {
+			t.Fatalf("%+v: dropped: %s", o, why)
+		}
+		posts = h.Posts()
+		last := posts[len(posts)-1]
+		if last.Text != "Bad." || len(last.Markup.Buttons) != 0 {
+			t.Errorf("%+v: post %+v", o, last)
+		}
+		last.OnSent([]int64{int64(300 + i)}, false)
+		if _, ok := a.press(context.Background(), feature.Press{Chat: inA, By: feature.Person{ID: "bob-id"}, Sent: int64(300 + i), Data: "x"}); ok {
+			t.Errorf("%+v: a press under it was the addon's", o)
+		}
+	}
+
+	// Where the network shows no buttons (Signal): the post without them.
+	s, sh := buttonAddon(c, false)
+	s.cfg.Post = true
+	s.lease(inA)
+	if why := s.apply(ext.Op{ID: "q1", Op: "post", Chat: s.chatID(inA), Text: "Which way?", Buttons: choices, OnPress: "press"}); why != "" {
+		t.Fatalf("signal: dropped: %s", why)
+	}
+	if posts := sh.Posts(); len(posts) != 1 || len(posts[0].Markup.Buttons) != 0 {
+		t.Fatalf("signal: posts %+v", posts)
+	}
+	sh.Posts()[0].OnSent([]int64{200}, false)
+	if why := s.apply(ext.Op{ID: "b1", Op: "buttons", Chat: s.chatID(inA), Post: "q1", Buttons: done}); why != "" || len(sh.Posts()) != 1 {
+		t.Errorf("signal: buttons op: %q, %d posts", why, len(sh.Posts()))
 	}
 }

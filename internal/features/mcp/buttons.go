@@ -27,9 +27,10 @@ var pressTimeout = 5 * time.Second
 
 const maxToast = 200
 
-// pressPost is a direct answer of the addon's with buttons: the message
-// they are under, and the tool their presses call; for a buttons op, the
-// watch its result started, in the chat with pseudonym ChatID, the text it
+// pressPost is a direct answer or post of the addon's with buttons: the
+// message they are under, and the tool their presses call; for a buttons
+// op, the watch its result started or the post op's ID, in the chat with
+// pseudonym ChatID, the text it
 // was sent with, if it went in one message, whether it had pictures, and
 // when it was sent and how often edited since.
 type pressPost struct {
@@ -40,6 +41,7 @@ type pressPost struct {
 
 	ChatID string
 	Watch  string
+	Post   string
 	Text   string
 	Single bool
 	Pics   bool
@@ -47,11 +49,10 @@ type pressPost struct {
 	Edits  int
 }
 
-// markup is the buttons r asks for under its answer in chat, and the tool
-// their presses call; none if r asks for none, if they break the rules,
+// markup is the buttons btns under an answer or post in chat, and tool,
+// which their presses call; none if there are none, if they break the rules,
 // which is logged, or if chat's network shows no buttons.
-func (a *addon) markup(log logx.L, chat feature.Chat, r toolResult) (feature.Markup, string) {
-	btns, tool := r.Meta.Buttons, r.Meta.OnPress
+func (a *addon) markup(log logx.L, chat feature.Chat, btns [][]ext.Button, tool string) (feature.Markup, string) {
 	if len(btns) == 0 && tool == "" {
 		return feature.Markup{}, ""
 	}
@@ -101,15 +102,17 @@ func buttonRows(btns [][]ext.Button) (feature.Markup, string) {
 	return mk, ""
 }
 
-// keepPress remembers p, the answer whose buttons are under p.Sent in
-// p.Chat, in place of an earlier one in its chat for the same watch.
+// keepPress remembers p, the answer or post whose buttons are under p.Sent
+// in p.Chat, in place of an earlier one in its chat for the same watch or
+// post op.
 func (a *addon) keepPress(p pressPost) {
 	now := a.now()
 	p.ChatID, p.At, p.Expires = a.chatID(p.Chat), now, now.Add(pressLife)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.presses = slices.DeleteFunc(a.presses, func(x pressPost) bool {
-		return !now.Before(x.Expires) || x.Chat == p.Chat && x.Sent == p.Sent || p.Watch != "" && x.ChatID == p.ChatID && x.Watch == p.Watch
+		return !now.Before(x.Expires) || x.Chat == p.Chat && x.Sent == p.Sent ||
+			x.ChatID == p.ChatID && (p.Watch != "" && x.Watch == p.Watch || p.Post != "" && x.Post == p.Post)
 	})
 	a.presses = append(a.presses, p)
 	if n := len(a.presses) - maxPressPosts; n > 0 {
@@ -118,8 +121,8 @@ func (a *addon) keepPress(p pressPost) {
 }
 
 // rebutton does a buttons op: it replaces the buttons under the addon's
-// remembered direct answer whose result started o.Watch in the chat
-// o.Chat names, keeping its onPress, by an edit, within the network's edit
+// remembered direct answer whose result started o.Watch, or its post op
+// o.Post, in the chat o.Chat names, keeping its onPress, by an edit, within the network's edit
 // limits; and its text too if o has text, filled in and clamped as a
 // post's, which later buttons ops then keep. It returns why the op was dropped, if it was; one
 // for an answer it doesn't remember, or can't edit now, is done with
@@ -132,7 +135,7 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 	now := a.now()
 	a.mu.Lock()
 	i := slices.IndexFunc(a.presses, func(x pressPost) bool {
-		return o.Watch != "" && x.ChatID == o.Chat && x.Watch == o.Watch && now.Before(x.Expires)
+		return x.ChatID == o.Chat && (o.Watch != "" && x.Watch == o.Watch || o.Post != "" && x.Post == o.Post) && now.Before(x.Expires)
 	})
 	var p pressPost
 	if i >= 0 {
@@ -178,7 +181,7 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 	return ""
 }
 
-// press calls the onPress tool of the addon's answer whose buttons p was
+// press calls the onPress tool of the addon's answer or post whose buttons p was
 // pressed under, with the button's data and the presser's context, and
 // returns the result's text, shown to the presser; ok is false if the
 // answer isn't one of the addon's it remembers. The press leases the chat,

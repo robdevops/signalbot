@@ -323,6 +323,9 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 		}
 		out.Audio = clip
 	}
+	if len(o.Buttons) > 0 || o.OnPress != "" {
+		out.Markup, out.tool = a.markup(a.logFor(l.Chat), l.Chat, o.Buttons, o.OnPress)
+	}
 	switch {
 	case out.Text == "" && len(out.Pictures) == 0 && len(out.Audio) == 0:
 		return "empty posts"
@@ -333,21 +336,23 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	return ""
 }
 
-// outgoing is a post of the addon's, the ops it carries, and the ID of
-// the post op it replies to, if any.
+// outgoing is a post of the addon's, the ops it carries, the ID of the
+// post op it replies to, if any, and the tool its buttons' presses call,
+// if it has buttons.
 type outgoing struct {
 	feature.Post
 	ops     []string
 	replyTo string
+	tool    string
 }
 
 // fits reports whether p can join o in one post: their pictures, and
 // their texts whole, so a merge never cuts a post that fit on its own.
 // A reply joins no other post, and none joins it, so it stays a message
-// of its own and a later post a new one.
+// of its own and a later post a new one; so does a post with buttons.
 func (o *outgoing) fits(p *outgoing) bool {
-	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 {
-		return false // a reply, or a clip, is a message of its own
+	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" {
+		return false // a reply, a clip or buttons make a message of its own
 	}
 	size := 0
 	for _, pic := range append(slices.Clone(o.Pictures), p.Pictures...) {
@@ -414,6 +419,11 @@ func (a *addon) mail(id string, out *outgoing) {
 				a.guardPosted(p.Chat, sent)
 			}
 			a.rememberPosted(id, out.ops, sent)
+			if out.tool != "" && len(sent) > 0 {
+				// its buttons are under its last message
+				a.keepPress(pressPost{Chat: p.Chat, Sent: sent[len(sent)-1], Tool: out.tool, Post: out.ops[0],
+					Text: p.Text, Single: len(sent) == 1, Pics: len(p.Pictures) > 0})
+			}
 		}
 		a.sent(a.logFor(p.Chat), out.ops, !dropped)
 		a.mailNext(id)

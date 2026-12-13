@@ -89,7 +89,7 @@ func (a *addon) direct(ctx context.Context, m feature.Message, name string, c ch
 		w = a.watch(ctx, m, *r.Meta.Watch)
 	}
 	if !act.IsZero() {
-		mk, tool := a.markup(logx.Ctx(ctx), m.Chat, r)
+		mk, tool := a.markup(logx.Ctx(ctx), m.Chat, r.Meta.Buttons, r.Meta.OnPress)
 		act.Markup = mk
 		// When the answer went out: for the guard, if it has pictures, for
 		// the chat's reply watches, and for presses of its buttons, which
