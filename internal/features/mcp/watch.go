@@ -27,6 +27,8 @@ const (
 	maxMatches = 256     // matched messages waiting for the watch worker, per addon
 	claimLife  = 48 * time.Hour
 	leaseLife  = 24 * time.Hour
+	// maxWatchMax is the most an addon block's watch_max may be.
+	maxWatchMax = 48 * time.Hour
 	tombLife   = 10 * time.Minute
 )
 

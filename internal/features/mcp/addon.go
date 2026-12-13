@@ -31,7 +31,7 @@ type addonConfig struct {
 	Post      bool         `json:"post"`
 	React     bool         `json:"react"`
 	Watch     bool         `json:"watch"`
-	WatchMax  string       `json:"watch_max"` // how long a watch may last: 1h by default, 24h at most
+	WatchMax  string       `json:"watch_max"` // how long a watch may last: 1h by default, 48h at most
 	Names     bool         `json:"names"`     // the context carries the sender's display name
 	GlobalIDs bool         `json:"global_ids"`
 	Rate      rateConfig   `json:"rate"`
@@ -130,8 +130,8 @@ func (a *addonConfig) check(entry map[string]json.RawMessage) error {
 	a.watchMax = time.Hour
 	if a.WatchMax != "" {
 		d, err := time.ParseDuration(a.WatchMax)
-		if err != nil || d <= 0 || d > 24*time.Hour {
-			return fmt.Errorf("addon watch_max: %q isn't a time from 1s to 24h, such as 1h or 30m", txt.Clamp(a.WatchMax, 40))
+		if err != nil || d <= 0 || d > maxWatchMax {
+			return fmt.Errorf("addon watch_max: %q isn't a time from 1s to 48h, such as 1h or 30m", txt.Clamp(a.WatchMax, 40))
 		}
 		a.watchMax = d
 	}
@@ -302,6 +302,7 @@ type addon struct {
 	done    map[string]bool        // applied, as a set
 	sending map[string]bool        // the IDs of post ops held or in a mailbox
 	failed  map[string]failure     // post ops dropped before they were sent, by ID
+	typing  map[string]*typingOn   // by chat pseudonym: the typing a typing op started there
 	waiting map[string][]*outgoing // by chat pseudonym, while a post of its waits in the chat's mailbox: those held to send after it, in turn
 	posted  map[string]posted      // the post ops it sent, by ID, for a later post's replyTo
 	presses []pressPost            // its direct answers with buttons, oldest first; in memory only
@@ -328,7 +329,7 @@ func newAddon(server, title string, cfg addonConfig, secret []byte, c conn, bot 
 		matches: make(chan match, maxMatches), posts: newLimiter(cfg.Rate), calls: newLimiter(watchRate), asks: hourly(cfg.Model),
 		refs: map[string]ref{}, names: map[string]seen{}, watches: map[string][]*watch{}, claims: map[claimKey]claim{},
 		leases: map[string]lease{}, tombs: map[string]time.Time{}, done: map[string]bool{},
-		sending: map[string]bool{}, failed: map[string]failure{}, waiting: map[string][]*outgoing{}, posted: map[string]posted{}}
+		sending: map[string]bool{}, failed: map[string]failure{}, waiting: map[string][]*outgoing{}, typing: map[string]*typingOn{}, posted: map[string]posted{}}
 }
 
 // logFor is the log for a line about chat, outside the core's work for it

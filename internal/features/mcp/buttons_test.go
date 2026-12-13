@@ -569,3 +569,48 @@ func TestWatchRenewed(t *testing.T) {
 		t.Error("a reply to a message the watch knew before it was renewed wasn't taken")
 	}
 }
+
+// A typing op shows the bot typing once the addon's waiting posts have
+// gone, until its next post or maxTyping; it needs post and a lease.
+func TestTypingOp(t *testing.T) {
+	defer func(d time.Duration) { maxTyping = d }(maxTyping)
+	maxTyping = 50 * time.Millisecond
+	a, h := buttonAddon(nil, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	chat := a.chatID(inA)
+	if why := a.apply(ext.Op{ID: "t0", Op: "typing", Chat: chat}); why != "for a chat without a lease" {
+		t.Errorf("without a lease: %q", why)
+	}
+	a.lease(inA)
+
+	// Held behind a waiting post, then on.
+	a.apply(ext.Op{ID: "p1", Op: "post", Chat: chat, Text: "Line one."})
+	if why := a.apply(ext.Op{ID: "t1", Op: "typing", Chat: chat}); why != "" {
+		t.Fatalf("typing: %s", why)
+	}
+	if got, _ := h.Typings(); len(got) != 0 {
+		t.Fatalf("typing before the waiting post went: %v", got)
+	}
+	h.Posts()[0].OnSent([]int64{100}, false)
+	if got, on := h.Typings(); len(got) != 1 || got[0] != inA || on != 1 {
+		t.Fatalf("after the post: %v, %d on", got, on)
+	}
+	// The next post stops it.
+	a.apply(ext.Op{ID: "p2", Op: "post", Chat: chat, Text: "Line two."})
+	if _, on := h.Typings(); on != 0 {
+		t.Errorf("still typing after a post")
+	}
+	h.Posts()[1].OnSent([]int64{101}, false)
+	// Or maxTyping does.
+	a.apply(ext.Op{ID: "t2", Op: "typing", Chat: chat})
+	if _, on := h.Typings(); on != 1 {
+		t.Fatal("not typing")
+	}
+	eventually(t, "typing to stop", func() bool { _, on := h.Typings(); return on == 0 })
+
+	a.cfg.Post = false
+	if why := a.apply(ext.Op{ID: "t3", Op: "typing", Chat: chat}); why != "typing not allowed: it needs post" {
+		t.Errorf("without post: %q", why)
+	}
+}

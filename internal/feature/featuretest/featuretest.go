@@ -47,6 +47,8 @@ type Host struct {
 	delivered []feature.Message
 	posts     []feature.Post
 	reactions []Reaction
+	typing    []feature.Chat // Typing's chats, in order
+	typingOn  int            // how many are still on
 	stores    []string
 	charged   []feature.Chat
 	asked     int // Groups calls
@@ -304,6 +306,30 @@ func (h *Host) React(chat feature.Chat, msg feature.Message, emoji string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.reactions = append(h.reactions, Reaction{chat, msg, emoji})
+}
+
+// Typing records chat, and that it is on until stop.
+func (h *Host) Typing(chat feature.Chat) (stop func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.typing = append(h.typing, chat)
+	h.typingOn++
+	var o sync.Once
+	return func() {
+		o.Do(func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.typingOn--
+		})
+	}
+}
+
+// Typings is the chats passed to Typing, in order, and how many of those
+// calls are still on.
+func (h *Host) Typings() ([]feature.Chat, int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.typing), h.typingOn
 }
 
 // Reactions is the reactions passed to React, in order.

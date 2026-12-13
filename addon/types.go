@@ -183,8 +183,12 @@ func Text(s string) Result { return Result{Content: []Content{{Type: "text", Tex
 // Op is one thing an addon's outbox asks the bot to do.
 type Op struct {
 	ID      string  `json:"id"`
-	Op      string  `json:"op"`                // "post", "react", "unwatch" or "buttons"
-	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's or reaction-to-a-post's chat pseudonym
+	// Op is "post", "react", "unwatch", "buttons" or "typing": the bot shown
+	// typing in Chat, once the addon's posts waiting there have gone, until
+	// its next post there or 10 seconds at most, such as before a line of a
+	// story; it needs what a post needs.
+	Op      string  `json:"op"`
+	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's, typing op's or reaction-to-a-post's chat pseudonym
 	Text    string  `json:"text,omitempty"`    // a post's, with {u_…} placeholders the bot fills in with names; or a buttons op's: its answer's new text
 	Images  []Image `json:"images,omitempty"`  // a post's: at most 2, 2 MB in all
 	Ref     string  `json:"ref,omitempty"`     // a reaction's message: a context's ref; or else Post

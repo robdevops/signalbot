@@ -419,6 +419,9 @@ type Host interface {
 	// made (Timestamp 0) can't be reacted to; nothing happens. One the bot
 	// sent, with Bot set, can be.
 	React(chat Chat, msg Message, emoji string)
+	// Typing shows the bot typing in chat until stop is called, which may
+	// be called more than once. It does nothing while the bot stops.
+	Typing(chat Chat) (stop func())
 	// Groups lists the groups the bot shares with user.
 	Groups(ctx context.Context, user string) ([]Group, error)
 	// Group is the group with ID id as the bot shares it with user, asked

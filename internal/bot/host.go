@@ -352,6 +352,16 @@ func (b *Bot) React(chat feature.Chat, msg feature.Message, emoji string) {
 	}
 }
 
+// Typing shows the bot typing in chat until stop is called.
+func (b *Bot) Typing(chat feature.Chat) (stop func()) {
+	if b.closing.Load() {
+		return func() {}
+	}
+	var o sync.Once
+	s := b.net.Typing(chat)
+	return func() { o.Do(s) }
+}
+
 // mergeReactions adds m's reactions to those waiting: one on a message
 // that already has one waiting replaces it, and past maxReactions the
 // oldest is dropped, which is logged to l, the chat's network's log.

@@ -128,7 +128,7 @@
       "type": "object",
       "properties": {
         "id": {"description": "Unique among the addon's ops, for as long as the bot may read it again.", "type": "string", "minLength": 1},
-        "op": {"enum": ["post", "react", "unwatch", "buttons"]},
+        "op": {"description": "typing: the bot shown typing in chat, once the addon's posts waiting there have gone, until its next post there or 10 seconds at most; it needs what a post needs, but isn't counted against rate.", "enum": ["post", "react", "unwatch", "buttons", "typing"]},
         "chat": {"description": "A post's, unwatch's or buttons op's chat, or that of the post a reaction with post is for.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
         "text": {"description": "A post's text, with {u_…} placeholders the bot fills in with names; at most 4000 characters, names filled in. A post with neither text nor images is dropped. Or a buttons op's: the answer's new text, in place of the one it was sent or last edited with, such as a lobby's after its rounds change, filled in and cut to 4000 characters as a post's; later buttons ops without text keep it. Empty or left out, the text is kept.", "type": "string"},
         "images": {"description": "A post's images: at most 2, and 2 MiB in all.", "type": "array", "items": {"$ref": "#/$defs/Image"}, "maxItems": 2},
@@ -147,6 +147,7 @@
         {"if": {"properties": {"op": {"const": "post"}}}, "then": {"required": ["chat"], "anyOf": [{"required": ["text"], "properties": {"text": {"pattern": "\\S"}}}, {"required": ["images"], "properties": {"images": {"minItems": 1}}}, {"required": ["audio"]}]}},
         {"if": {"properties": {"op": {"const": "react"}}}, "then": {"required": ["emoji"], "if": {"required": ["post"]}, "then": {"required": ["chat"], "not": {"required": ["ref"]}}, "else": {"required": ["ref"]}}},
         {"if": {"properties": {"op": {"const": "unwatch"}}}, "then": {"required": ["chat", "watch"]}},
+        {"if": {"properties": {"op": {"const": "typing"}}}, "then": {"required": ["chat"]}},
         {"if": {"properties": {"op": {"const": "buttons"}}}, "then": {"required": ["chat", "buttons"], "anyOf": [{"required": ["watch"]}, {"required": ["post"]}], "not": {"required": ["watch", "post"]}}},
         {"if": {"required": ["buttons"]}, "then": {"properties": {"op": {"enum": ["buttons", "post"]}}}},
         {"if": {"required": ["onPress"]}, "then": {"required": ["buttons"], "properties": {"op": {"const": "post"}}}},

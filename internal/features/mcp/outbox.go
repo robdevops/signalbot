@@ -247,6 +247,8 @@ func (a *addon) apply(o ext.Op) (why string) {
 		if why := a.react(msg, o.Emoji); why != "" {
 			return "reactions " + why
 		}
+	case "typing":
+		return a.startTyping(o, now)
 	case "unwatch":
 		a.unwatch(o.Chat, o.Watch)
 	case "buttons":
@@ -288,6 +290,42 @@ func (a *addon) reactTo(o ext.Op, now time.Time) (feature.Message, string) {
 		return msg, "for a chat without a lease"
 	}
 	return msg, ""
+}
+
+// maxTyping is the longest a typing op shows the bot typing.
+var maxTyping = 10 * time.Second
+
+// startTyping does a typing op: the bot shows typing in its chat once the
+// addon's posts waiting there have gone, until the addon's next post
+// there, or maxTyping. It needs what a post needs, but isn't counted
+// against the rate.
+func (a *addon) startTyping(o ext.Op, now time.Time) (why string) {
+	a.mu.Lock()
+	l, ok := a.leases[o.Chat]
+	a.mu.Unlock()
+	switch {
+	case !a.cfg.Post:
+		return "typing not allowed: it needs post"
+	case !ok || !now.Before(l.Expires) || !a.allows(l.Chat):
+		return "for a chat without a lease"
+	}
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, typing: true})
+	return ""
+}
+
+// typingOn is typing a typing op started: stop ends it.
+type typingOn struct{ stop func() }
+
+// stopTyping stops the typing a typing op started in the chat whose
+// pseudonym is id, if it is on.
+func (a *addon) stopTyping(id string) {
+	a.mu.Lock()
+	stop := a.typing[id]
+	delete(a.typing, id)
+	a.mu.Unlock()
+	if stop != nil {
+		stop.stop()
+	}
 }
 
 // waitsToPost reports whether the post op called id was dropped and waits
@@ -344,6 +382,7 @@ type outgoing struct {
 	ops     []string
 	replyTo string
 	tool    string
+	typing  bool // not a post: typing shown until the next
 }
 
 // fits reports whether p can join o in one post: their pictures, and
@@ -351,7 +390,7 @@ type outgoing struct {
 // A reply joins no other post, and none joins it, so it stays a message
 // of its own and a later post a new one; so does a post with buttons.
 func (o *outgoing) fits(p *outgoing) bool {
-	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" {
+	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" || o.typing || p.typing {
 		return false // a reply, a clip or buttons make a message of its own
 	}
 	size := 0
@@ -398,6 +437,23 @@ func (a *addon) send(id string, out *outgoing) {
 // before this one is remembered by now. A reply to a post that was dropped
 // and waits to be posted again waits too, and is posted after it.
 func (a *addon) mail(id string, out *outgoing) {
+	a.stopTyping(id) // a post ends it; so does a new typing op
+	if out.typing {
+		on := &typingOn{a.host.Typing(out.Chat)}
+		a.mu.Lock()
+		a.typing[id] = on
+		a.mu.Unlock()
+		time.AfterFunc(maxTyping, func() {
+			on.stop()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.typing[id] == on {
+				delete(a.typing, id)
+			}
+		})
+		a.mailNext(id)
+		return
+	}
 	p := out.Post
 	if out.replyTo != "" {
 		a.mu.Lock()

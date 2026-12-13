@@ -277,7 +277,7 @@ func TestCoreSettingsAreTheDocs(t *testing.T) {
 
 func TestAddonLoad(t *testing.T) {
 	s, err := load(writeConfig(t, `{"mcpServers":{"game":`+addonServer("addon", `{"chats":["`+groupA+`","`+telegram+`"],"dms":true}`, direct)+`,`+
-		`"all":`+addonServer("addon", `{"chats":["all"],"watch_max":"30m","rate":{"per_minute":6},"model":{"per_hour":5}}`, "")+`,`+
+		`"all":`+addonServer("addon", `{"chats":["all"],"watch_max":"48h","rate":{"per_minute":6},"model":{"per_hour":5}}`, "")+`,`+
 		`"ask":`+addonServer("addon", `{"model":{}}`, "")+`}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -286,7 +286,7 @@ func TestAddonLoad(t *testing.T) {
 		!s["game"].ChatCommands["play"].Direct {
 		t.Fatalf("game: %+v", s["game"])
 	}
-	if a := s["all"].Addon; a.watchMax != 30*time.Minute || a.Rate != (rateConfig{6, 5}) || a.Model == nil || *a.Model != (modelConfig{5, 4000}) {
+	if a := s["all"].Addon; a.watchMax != 48*time.Hour || a.Rate != (rateConfig{6, 5}) || a.Model == nil || *a.Model != (modelConfig{5, 4000}) {
 		t.Fatalf("all: %+v", a)
 	}
 	if a := s["ask"].Addon; a.Model == nil || *a.Model != (modelConfig{30, 4000}) {
@@ -301,7 +301,7 @@ func TestAddonLoad(t *testing.T) {
 		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"perMinute":1}}}}}`:                           `: MCP server "geo": addon rate: unknown setting "perMinute" (settings are per_minute, burst)`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["Family"]}}}}`:                               `: MCP server "geo": addon chats: "Family" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or use "all"`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all","` + groupA + `"]}}}}`:                 `: MCP server "geo": addon chats: "all" goes alone`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"watch_max":"25h"}}}}`:                                `: MCP server "geo": addon watch_max: "25h" isn't a time from 1s to 24h, such as 1h or 30m`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"watch_max":"49h"}}}}`:                                `: MCP server "geo": addon watch_max: "49h" isn't a time from 1s to 48h, such as 1h or 30m`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"burst":-1}}}}}`:                              `: MCP server "geo": addon rate: per_minute and burst can't be below 0`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"perHour":1}}}}}`:                            `: MCP server "geo": addon model: unknown setting "perHour" (settings are per_hour, max_tokens)`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"per_hour":-1}}}}}`:                          `: MCP server "geo": addon model: per_hour and max_tokens can't be below 0`,
