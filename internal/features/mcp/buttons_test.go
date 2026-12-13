@@ -671,3 +671,33 @@ func TestPressesRestored(t *testing.T) {
 		t.Errorf("restored %+v", d.presses)
 	}
 }
+
+// A silent post goes without a notification, and isn't merged with one
+// that notifies, held behind the same waiting post.
+func TestSilentPost(t *testing.T) {
+	a, h := buttonAddon(&pressConn{}, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	a.lease(inA)
+	chat := a.chatID(inA)
+	for i, o := range []ext.Op{{Text: "One.", Silent: true}, {Text: "Two.", Silent: true}, {Text: "Three.", Silent: true}, {Text: "Four."}} {
+		o.ID, o.Op, o.Chat = fmt.Sprint("s", i), "post", chat
+		if why := a.apply(o); why != "" {
+			t.Fatalf("dropped: %s", why)
+		}
+	}
+	posts := h.Posts()
+	if len(posts) != 1 || posts[0].Text != "One." || !posts[0].Markup.Silent {
+		t.Fatalf("first %+v", posts)
+	}
+	posts[0].OnSent([]int64{100}, false)
+	posts = h.Posts()
+	if len(posts) != 2 || posts[1].Text != "Two.\n\nThree." || !posts[1].Markup.Silent {
+		t.Fatalf("silent ones merged %+v", posts)
+	}
+	posts[1].OnSent([]int64{101}, false)
+	posts = h.Posts()
+	if len(posts) != 3 || posts[2].Text != "Four." || posts[2].Markup.Silent {
+		t.Fatalf("the loud one on its own %+v", posts)
+	}
+}

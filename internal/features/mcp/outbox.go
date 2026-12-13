@@ -364,6 +364,7 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	if len(o.Buttons) > 0 || o.OnPress != "" {
 		out.Markup, out.tool = a.markup(a.logFor(l.Chat), l.Chat, o.Buttons, o.OnPress)
 	}
+	out.Markup.Silent = o.Silent
 	switch {
 	case out.Text == "" && len(out.Pictures) == 0 && len(out.Audio) == 0:
 		return "empty posts"
@@ -392,6 +393,9 @@ type outgoing struct {
 func (o *outgoing) fits(p *outgoing) bool {
 	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" || o.typing || p.typing {
 		return false // a reply, a clip or buttons make a message of its own
+	}
+	if o.Markup.Silent != p.Markup.Silent {
+		return false // a post that notifies is never folded into a silent one, or the reverse
 	}
 	size := 0
 	for _, pic := range append(slices.Clone(o.Pictures), p.Pictures...) {

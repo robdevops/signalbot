@@ -214,6 +214,10 @@ type Op struct {
 	// OnPress is a post's, with Buttons and only with them: one of the
 	// addon's tools for the bot alone, called as ResultMeta.OnPress is.
 	OnPress string `json:"onPress,omitempty"`
+	// Silent is a post's: sent without a notification where the network
+	// can (Telegram, Discord); elsewhere it notifies as any post. A silent
+	// post and one that isn't are never merged.
+	Silent bool `json:"silent,omitempty"`
 }
 
 // Audio is a clip in a post, sent to play, with no title of its own: on
