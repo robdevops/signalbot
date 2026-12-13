@@ -29,7 +29,7 @@ const (
 	leaseLife  = 24 * time.Hour
 	// maxWatchMax is the most an addon block's watch_max may be.
 	maxWatchMax = 48 * time.Hour
-	tombLife   = 10 * time.Minute
+	tombLife    = 10 * time.Minute
 )
 
 // watchRate caps the watch worker's calls in each chat; a match past it

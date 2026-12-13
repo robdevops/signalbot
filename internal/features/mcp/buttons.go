@@ -13,9 +13,9 @@ import (
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
-// An addon's direct answers with buttons are remembered, in memory only,
-// for pressLife, the newest maxPressPosts: a press under one forgotten,
-// such as after a restart, calls nothing.
+// An addon's direct answers and posts with buttons are remembered, and
+// saved, for pressLife, the newest maxPressPosts: a press under one
+// forgotten calls nothing. Their text is kept in memory only.
 const (
 	maxPressPosts = 300
 	pressLife     = 24 * time.Hour
@@ -30,23 +30,24 @@ const maxToast = 200
 // pressPost is a direct answer or post of the addon's with buttons: the
 // message they are under, and the tool their presses call; for a buttons
 // op, the watch its result started or the post op's ID, in the chat with
-// pseudonym ChatID, the text it
-// was sent with, if it went in one message, whether it had pictures, and
-// when it was sent and how often edited since.
+// pseudonym ChatID, the text it was sent with (in memory only: after a
+// restart, a buttons op must bring its text to edit it), if it went in
+// one message, whether it had pictures, and when it was sent and how
+// often edited since.
 type pressPost struct {
-	Chat    feature.Chat
-	Sent    int64
-	Tool    string
-	Expires time.Time
+	Chat    feature.Chat `json:"chat"`
+	Sent    int64        `json:"sent"`
+	Tool    string       `json:"tool"`
+	Expires time.Time    `json:"expires"`
 
-	ChatID string
-	Watch  string
-	Post   string
-	Text   string
-	Single bool
-	Pics   bool
-	At     time.Time
-	Edits  int
+	ChatID string    `json:"chatId"`
+	Watch  string    `json:"watch,omitempty"`
+	Post   string    `json:"post,omitempty"`
+	Text   string    `json:"-"`
+	Single bool      `json:"single,omitempty"`
+	Pics   bool      `json:"pics,omitempty"`
+	At     time.Time `json:"at"`
+	Edits  int       `json:"edits,omitempty"`
 }
 
 // markup is the buttons btns under an answer or post in chat, and tool,
@@ -118,6 +119,7 @@ func (a *addon) keepPress(p pressPost) {
 	if n := len(a.presses) - maxPressPosts; n > 0 {
 		a.presses = slices.Delete(a.presses, 0, n)
 	}
+	a.changed()
 }
 
 // rebutton does a buttons op: it replaces the buttons under the addon's
@@ -162,6 +164,10 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 	if t := strings.TrimSpace(o.Text); t != "" {
 		text = txt.Clamp(a.fill(p.Chat, t), maxAnswer)
 	}
+	if text == "" { // its text isn't saved: after a restart, only an op with text can edit it
+		log.Debugf("MCP server %s: buttons left as they are: the answer's text was lost in a restart, and the op has none", a.server)
+		return ""
+	}
 	a.host.Post(feature.Post{Chat: p.Chat, Text: text, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
 		if dropped || len(sent) == 0 {
 			return
@@ -177,6 +183,7 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 				x.Edits++
 			}
 		}
+		a.changed()
 	}})
 	return ""
 }

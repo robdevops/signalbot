@@ -145,12 +145,13 @@ An addon is a program the bot runs on its own machine, as an [MCP server](docs/F
   |---|---|
   | The pseudonym secret | Until `mcp.json` is deleted, which gives everyone new pseudonyms |
   | Chats an addon may post in: the chat's pseudonym and its real ID | 24 hours after the addon was last used there |
-  | Live watches: the chat's pseudonym, the pattern, and the times of the bot's messages with the command's pictures, and for a reply watch of the addon's messages | Until the watch ends, at most `watch_max` (24 hours at most) |
+  | Live watches: the chat's pseudonym, the pattern, and the times of the bot's messages with the command's pictures, and for a reply watch of the addon's messages | Until the watch ends, at most `watch_max` (48 hours at most) |
   | Messages a watch took: the chat's ID, the sender's pseudonym and the message's time, never its text | 48 hours, so a later edit is taken too |
   | How far the bot has read each addon's outbox, and the last 1,000 outbox entries' IDs | Replaced on each save; dropped once the server is no longer an addon |
   | An addon's last 256 posts, for a later post to reply to or react to: the post's ID, the chat's pseudonym and the time (on Telegram, the ID) of the bot's message, never its text | 24 hours |
+  | An addon's newest 300 answers and posts with buttons, so a press under one works after a restart: the chat's ID and pseudonym, the time (on Telegram, the ID) of the bot's message, the tool a press calls, the watch its result started or the post's ID, and when it was sent and edited, never its text | 24 hours |
 
-  Refs to messages (for reactions, a day), display names (a day), posts waiting to go out, and which of an addon's answers have buttons (the chat, the bot's message, its text, the watch its result started and the tool a press calls, its newest 300 for a day, so the addon can change the buttons under it) are kept in memory only.
+  Refs to messages (for reactions, a day), display names (a day), posts waiting to go out, and the text of an addon's answers with buttons (so the addon can change the buttons under one without sending its text again) are kept in memory only.
 
 ## What this does not cover
 

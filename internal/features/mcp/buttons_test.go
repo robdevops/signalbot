@@ -614,3 +614,60 @@ func TestTypingOp(t *testing.T) {
 		t.Errorf("without post: %q", why)
 	}
 }
+
+// A post's buttons are saved, without its text: after a restart a press
+// under it still calls the addon, and a buttons op edits it only if it
+// brings the text.
+func TestPressesRestored(t *testing.T) {
+	c := &pressConn{result: `{"content":[{"type":"text","text":"Chosen."}]}`}
+	a, h := buttonAddon(c, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	a.lease(inA)
+	chat := a.chatID(inA)
+	choices := [][]ext.Button{{{Label: "Go left", Data: "p1.1"}, {Label: "Go right", Data: "p1.2"}}}
+	if why := a.apply(ext.Op{ID: "q1", Op: "post", Chat: chat, Text: "Which way, Alice?", Buttons: choices, OnPress: "press"}); why != "" {
+		t.Fatalf("dropped: %s", why)
+	}
+	h.Posts()[0].OnSent([]int64{200}, false)
+
+	data, err := json.Marshal(a.state())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("Which way")) {
+		t.Fatalf("text saved: %s", data)
+	}
+	var st addonState
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+
+	b, h2 := buttonAddon(c, true)
+	b.cfg.Post = true
+	b.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	b.restore(st)
+	h2.OnPress(b.press)
+	answer, ok := h2.Press(context.Background(), feature.Press{Chat: inA, By: feature.Person{ID: "bob-id", Name: "Bob"}, Sent: 200, Data: "p1.2"})
+	if !ok || answer != "Chosen." || c.last()["name"] != "press" {
+		t.Fatalf("press after a restart: %q, %v", answer, ok)
+	}
+	done := [][]ext.Button{{{Label: "✓ Go right", Data: "done", Highlight: true}}}
+	if why := b.apply(ext.Op{ID: "b1", Op: "buttons", Chat: chat, Post: "q1", Buttons: done}); why != "" || len(h2.Posts()) != 0 {
+		t.Fatalf("an edit without text: %q, %+v", why, h2.Posts())
+	}
+	if why := b.apply(ext.Op{ID: "b2", Op: "buttons", Chat: chat, Post: "q1", Text: "Which way, Alice?", Buttons: done}); why != "" {
+		t.Fatal(why)
+	}
+	if p := h2.Posts(); len(p) != 1 || p[0].Edit != 200 || p[0].Text != "Which way, Alice?" || p[0].Markup.Buttons[0][0].Label != "✓ Go right" {
+		t.Fatalf("edit %+v", p)
+	}
+
+	// Expired, or in a chat no longer allowed: not restored.
+	st.Presses[0].Expires = time.Now().Add(-time.Second)
+	d, _ := buttonAddon(c, true)
+	d.restore(st)
+	if len(d.presses) != 0 {
+		t.Errorf("restored %+v", d.presses)
+	}
+}

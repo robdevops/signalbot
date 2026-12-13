@@ -182,7 +182,7 @@ func Text(s string) Result { return Result{Content: []Content{{Type: "text", Tex
 
 // Op is one thing an addon's outbox asks the bot to do.
 type Op struct {
-	ID      string  `json:"id"`
+	ID string `json:"id"`
 	// Op is "post", "react", "unwatch", "buttons" or "typing": the bot shown
 	// typing in Chat, once the addon's posts waiting there have gone, until
 	// its next post there or 10 seconds at most, such as before a line of a

@@ -18,8 +18,10 @@ import (
 const maxApplied = 1000
 
 // addonState is what is saved of an addon: its live watches, the messages
-// they took, the chats it may post in, how far its outbox was read, and
-// the posts it sent that a later post may reply to.
+// they took, the chats it may post in, how far its outbox was read, the
+// posts it sent that a later post may reply to, and its answers and posts
+// with buttons, without their text, so a press under one still works
+// after a restart.
 type addonState struct {
 	Watches []watch           `json:"watches,omitempty"`
 	Claims  []claim           `json:"claims,omitempty"`
@@ -27,6 +29,7 @@ type addonState struct {
 	Cursor  string            `json:"cursor,omitempty"`
 	Applied []string          `json:"applied,omitempty"` // oldest first
 	Posted  map[string]posted `json:"posted,omitempty"`  // by post op ID
+	Presses []pressPost       `json:"presses,omitempty"` // oldest first
 }
 
 // keeper keeps the mcp store's document: the pseudonyms' secret and each
@@ -142,6 +145,8 @@ func (a *addon) state() addonState {
 		}
 		s.Posted[id] = p
 	}
+	a.presses = slices.DeleteFunc(a.presses, func(p pressPost) bool { return !now.Before(p.Expires) })
+	s.Presses = slices.Clone(a.presses)
 	// In a fixed order, so an unchanged state saves the same.
 	slices.SortFunc(s.Watches, func(x, y watch) int {
 		return cmp.Or(x.Until.Compare(y.Until), strings.Compare(x.Chat, y.Chat), strings.Compare(x.ID, y.ID))
@@ -183,6 +188,12 @@ func (a *addon) restore(s addonState) {
 		}
 	}
 	a.trimPosted()
+	for _, p := range s.Presses[max(len(s.Presses)-maxPressPosts, 0):] {
+		if now.Before(p.Expires) && a.allows(p.Chat) {
+			p.Text = ""
+			a.presses = append(a.presses, p)
+		}
+	}
 	a.cursor = s.Cursor
 	for _, id := range s.Applied[max(len(s.Applied)-maxApplied, 0):] {
 		a.remember(id)
