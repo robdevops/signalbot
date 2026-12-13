@@ -243,6 +243,9 @@ func (a *addon) press(ctx context.Context, p feature.Press) (answer string, ok b
 	if outcome != "ok" {
 		return a.title + " couldn't do that just now.", true
 	}
+	if r.Meta.Watch != nil {
+		a.watch(ctx, feature.Message{Chat: p.Chat, Sender: p.By.ID, Timestamp: p.Sent}, *r.Meta.Watch)
+	}
 	var parts []string
 	for _, c := range r.Content {
 		if c.Type == "text" {

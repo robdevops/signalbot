@@ -141,7 +141,10 @@ type Result struct {
 
 // ResultMeta is what a result asks of the bot besides its content.
 type ResultMeta struct {
-	Watch *Watch `json:"io.github.robdevops.signalbot/watch,omitempty"` // a direct command's only
+	// Watch, a direct command's, an OnPress call's or a watch's call's:
+	// one with the ID of a live watch in the chat replaces it, keeping the
+	// addon's messages it knows, so a game can keep its watch going.
+	Watch *Watch `json:"io.github.robdevops.signalbot/watch,omitempty"`
 	React string `json:"io.github.robdevops.signalbot/react,omitempty"` // a watch's call's only: an emoji for the message it took
 	// Buttons, a direct command's only: at most 5 rows of 5 under the
 	// answer's last message, where the chat's network shows them (the

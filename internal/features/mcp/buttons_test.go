@@ -520,3 +520,52 @@ func TestPostButtons(t *testing.T) {
 		t.Errorf("signal: buttons op: %q, %d posts", why, len(sh.Posts()))
 	}
 }
+
+// A press's result, or a watch call's, may start or renew a watch; one
+// renewed keeps the addon's messages it knew, so replies to them are
+// still taken.
+func TestWatchRenewed(t *testing.T) {
+	until := func(d time.Duration) string { return time.Now().Add(d).Format(time.RFC3339) }
+	spec := ext.Watch{ID: "story", Until: until(time.Hour), Tool: "cmd", Replies: true}
+	withWatch := func(text string, w ext.Watch) string {
+		r := ext.Text(text)
+		r.Meta = &ext.ResultMeta{Watch: &w}
+		b, _ := json.Marshal(r)
+		return string(b)
+	}
+	c := &pressConn{result: withWatch("", spec)}
+	a, _ := buttonAddon(c, true)
+	a.cfg.Watch, a.cfg.watchMax = true, 24*time.Hour
+	live := func() []*watch {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return slices.Clone(a.watches[inA.Key()])
+	}
+
+	// A press starts it.
+	a.keepPress(pressPost{Chat: inA, Sent: 500, Tool: "press"})
+	if _, ok := a.press(context.Background(), feature.Press{Chat: inA, By: feature.Person{ID: "bob-id"}, Sent: 500, Data: "p1.1"}); !ok {
+		t.Fatal("press not the addon's")
+	}
+	if w := live(); len(w) != 1 || w[0].ID != "story" || !w[0].Replies {
+		t.Fatalf("after the press: %+v", w)
+	}
+	a.replied(inA, []int64{600})
+	first := live()[0].Until
+
+	// A watch call renews it, for longer, keeping the message it knew.
+	c.mu.Lock()
+	spec.Until = until(2 * time.Hour)
+	c.result = withWatch("", spec)
+	c.mu.Unlock()
+	reply := to(said(inA, "bob-id", 1001, "go left"))
+	reply.Quote = &feature.Quote{Bot: true, Sent: 600}
+	a.forward(context.Background(), match{msg: reply, at: a.now(), tool: "cmd", log: logx.L{}})
+	w := live()
+	if len(w) != 1 || !w[0].Until.After(first) || !slices.Contains(w[0].Sent, 600) {
+		t.Fatalf("renewed: %+v", w)
+	}
+	if !a.takes(w[0], reply) {
+		t.Error("a reply to a message the watch knew before it was renewed wasn't taken")
+	}
+}

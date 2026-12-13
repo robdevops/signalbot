@@ -143,9 +143,10 @@ func (a *addon) lease(chat feature.Chat) {
 	a.changed()
 }
 
-// watch makes the watch spec asks for in m's chat, after the command m,
-// and returns it, or nil if it is refused, which is logged without the
-// pattern.
+// watch makes the watch spec asks for in m's chat, after the command,
+// press or matched message m, and returns it, or nil if it is refused,
+// which is logged without the pattern. One with the ID of a live watch in
+// the chat replaces it, keeping the addon's messages it knew.
 func (a *addon) watch(ctx context.Context, m feature.Message, spec ext.Watch) *watch {
 	log := logx.Ctx(ctx)
 	refuse := func(why string) *watch {
@@ -189,6 +190,9 @@ func (a *addon) watch(ctx context.Context, m feature.Message, spec ext.Watch) *w
 	}
 	live := slices.DeleteFunc(a.watches[w.key], func(o *watch) bool {
 		gone := o.ID == w.ID || !now.Before(o.Until)
+		if o.ID == w.ID && now.Before(o.Until) {
+			w.Sent, w.Pictures = o.Sent, o.Pictures
+		}
 		if gone {
 			a.endedLocked(o, now)
 		}
@@ -479,6 +483,9 @@ func (a *addon) forward(ctx context.Context, m match) (down bool) {
 		outcome = "an error result"
 	}
 	m.log.Infof("MCP server %s: a watch called %s: %s in %dms, %d bytes", a.server, m.tool, outcome, time.Since(start).Milliseconds(), len(res))
+	if outcome == "ok" && r.Meta.Watch != nil {
+		a.watch(logx.With(ctx, m.log), m.msg, *r.Meta.Watch)
+	}
 	if outcome == "ok" && r.Meta.React != "" && m.reaction == nil { // never a reaction to the bot's own message
 		msg := feature.Message{Chat: m.msg.Chat, Sender: m.msg.Sender, Timestamp: m.msg.Timestamp, Edited: m.msg.Edited} // without its text
 		if why := a.react(msg, r.Meta.React); why != "" {
