@@ -1134,7 +1134,8 @@ func TestPlainDirectSettings(t *testing.T) {
 }
 
 // Where the network has buttons, a plain direct command's post has one per
-// value, the current one marked, and refresh; a press makes the call
+// value, the current one marked (and no refresh: pressing a value draws it
+// again); a press makes the call
 // again and edits the post, also after a restart. Without buttons, none.
 func TestRerun(t *testing.T) {
 	url := serve(t, &fakeMCP{})
@@ -1157,7 +1158,7 @@ func TestRerun(t *testing.T) {
 		}
 		return s
 	}
-	if l := labels(got.Markup.Buttons); !slices.Equal(l, []string{"*1d=rerun=1d", "7d=rerun=7d", "🔄=rerun"}) || got.OnSent == nil {
+	if l := labels(got.Markup.Buttons); !slices.Equal(l, []string{"*1d=rerun=1d", "7d=rerun=7d"}) || got.OnSent == nil {
 		t.Fatalf("buttons %q", l)
 	}
 	got.OnSent([]int64{11}, false)
@@ -1168,7 +1169,7 @@ func TestRerun(t *testing.T) {
 		t.Fatalf("press: %q %v", a, ok)
 	}
 	p := h.Posts()
-	if len(p) != 1 || p[0].Edit != 11 || p[0].Text != `echo {"period":"7d"}` || !slices.Equal(labels(p[0].Markup.Buttons), []string{"1d=rerun=1d", "*7d=rerun=7d", "🔄=rerun"}) {
+	if len(p) != 1 || p[0].Edit != 11 || p[0].Text != `echo {"period":"7d"}` || !slices.Equal(labels(p[0].Markup.Buttons), []string{"1d=rerun=1d", "*7d=rerun=7d"}) {
 		t.Fatalf("posts %+v", p)
 	}
 	p[0].OnSent([]int64{12}, false) // as a network that sends an edit anew
@@ -1185,7 +1186,7 @@ func TestRerun(t *testing.T) {
 		t.Error("a press under the post's old message was taken")
 	}
 	if _, ok := h.Press(ctx, feature.Press{Chat: alice, Sent: 12, Data: "rerun"}); !ok {
-		t.Fatal("refresh after a restart not taken")
+		t.Fatal("refresh of a post made before this change not taken after a restart")
 	}
 	if p := h.Posts(); len(p) != 1 || p[0].Edit != 12 || p[0].Text != `echo {"period":"7d"}` {
 		t.Fatalf("refresh %+v", p)
@@ -1754,7 +1755,7 @@ func TestFeedChartButtons(t *testing.T) {
 			labels = append(labels, starred(b))
 		}
 	}
-	if alert.Text != "Heavy rain" || len(alert.Pictures) != 1 || !slices.Equal(labels, []string{"*1d", "7d", "🔄"}) || alert.OnSent == nil {
+	if alert.Text != "Heavy rain" || len(alert.Pictures) != 1 || !slices.Equal(labels, []string{"*1d", "7d"}) || alert.OnSent == nil {
 		t.Fatalf("alert %q, %d pictures, buttons %q", alert.Text, len(alert.Pictures), labels)
 	}
 	alert.OnSent([]int64{77}, false)
@@ -1768,7 +1769,7 @@ func TestFeedChartButtons(t *testing.T) {
 			labels = append(labels, starred(b))
 		}
 	}
-	if edit.Edit != 77 || edit.Text != "Heavy rain" || len(edit.Pictures) != 1 || !slices.Equal(labels, []string{"1d", "*7d", "🔄"}) {
+	if edit.Edit != 77 || edit.Text != "Heavy rain" || len(edit.Pictures) != 1 || !slices.Equal(labels, []string{"1d", "*7d"}) {
 		t.Fatalf("edit %+v, buttons %q", edit, labels)
 	}
 }

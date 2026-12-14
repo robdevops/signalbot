@@ -147,7 +147,8 @@ func (r *reruns) chart(p *feature.Post, server, tool string, args map[string]any
 }
 
 // buttons are a post's buttons: one per value, the current one
-// highlighted (Telegram: blue), if they fit, and refresh.
+// highlighted (Telegram: blue), if they fit; refresh only where there are no
+// value buttons, as pressing the current value draws it again.
 func buttons(values []string, value string) [][]feature.Button {
 	fit := len(values) < maxRows*maxPerRow && !slices.ContainsFunc(values, func(v string) bool { return len(pressValue)+len(v) > maxData })
 	var btns []feature.Button
@@ -156,7 +157,9 @@ func buttons(values []string, value string) [][]feature.Button {
 			btns = append(btns, feature.Button{Label: clampLabel(v), Data: pressValue + v, Highlight: v == value})
 		}
 	}
-	btns = append(btns, feature.Button{Label: "🔄", Data: pressRefresh})
+	if len(btns) == 0 {
+		btns = append(btns, feature.Button{Label: "🔄", Data: pressRefresh})
+	}
 	return slices.Collect(slices.Chunk(btns, maxPerRow))
 }
 
