@@ -18,7 +18,7 @@ import (
 // forgotten calls nothing. Their text is kept in memory only.
 const (
 	maxPressPosts = 300
-	pressLife     = 24 * time.Hour
+	pressLife     = 7 * 24 * time.Hour // a story's questions are pressed again days later
 )
 
 // pressTimeout is how long a press's call may take, while the button
