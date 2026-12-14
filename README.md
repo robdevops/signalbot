@@ -102,6 +102,8 @@ The bot runs as a dynamic user (`DynamicUser=yes`). Its schedules and budget are
    journalctl -u signalbot -p warning   # warnings and errors only
    ```
 
+To run more than one bot, each with its own name, MCP servers and keyboard, see [Several bots on one host](docs/MULTIPLE_BOTS.md).
+
 ### Install as a Docker container
 
 [`compose.yaml`](compose.yaml) runs the bot with Docker Compose, hardened (read-only, no capabilities, memory and process limits) and on the host's network, so it reaches signal-cli on `127.0.0.1`. Run it with `sudo`, because Compose reads `/etc/signalbot.env` as the calling user and the file is root-only.
@@ -239,5 +241,6 @@ Add the bot's account to a group and @mention it, reply to one of its messages, 
 - [Language models](docs/MODELS.md)
 - [Scheduling](docs/SCHEDULING.md)
 - [Feeds](docs/FEEDS.md)
+- [Several bots on one host](docs/MULTIPLE_BOTS.md)
 - [RSS feeds](docs/RSS.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
