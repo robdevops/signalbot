@@ -771,3 +771,45 @@ func TestButtonsOpHeld(t *testing.T) {
 		t.Errorf("%d held after their post was dropped", held)
 	}
 }
+
+// A reply to a post with buttons finds it while its buttons work, after
+// the bot has forgotten it among the posts it sent (postedLife,
+// maxPosted), as when a story goes back to a question days old.
+func TestReplyToButtonsPost(t *testing.T) {
+	a, h := buttonAddon(&pressConn{}, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	now := time.Now()
+	a.now = func() time.Time { return now }
+	a.lease(inA)
+	chat := a.chatID(inA)
+	choices := [][]ext.Button{{{Label: "Go left", Data: "p1.1"}, {Label: "Go right", Data: "p1.2"}}}
+	if why := a.apply(ext.Op{ID: "q1", Op: "post", Chat: chat, Text: "Which way?", Buttons: choices, OnPress: "press"}); why != "" {
+		t.Fatalf("dropped: %s", why)
+	}
+	h.Posts()[0].OnSent([]int64{200}, false)
+
+	now = now.Add(postedLife + time.Hour)
+	a.lease(inA)
+	reply := func(id string, chat string) int64 {
+		t.Helper()
+		if why := a.apply(ext.Op{ID: id, Op: "post", Chat: chat, Text: "Back to here.", ReplyTo: "q1"}); why != "" {
+			t.Fatalf("dropped: %s", why)
+		}
+		p := h.Posts()[len(h.Posts())-1]
+		p.OnSent([]int64{300}, false)
+		return p.ReplyTo
+	}
+	if got := reply("r1", chat); got != 200 {
+		t.Errorf("replied to %d, want 200", got)
+	}
+	a.lease(inB)
+	if got := reply("r2", a.chatID(inB)); got != 0 {
+		t.Errorf("another chat's: replied to %d", got)
+	}
+	now = now.Add(pressLife)
+	a.lease(inA)
+	if got := reply("r3", chat); got != 0 {
+		t.Errorf("after its buttons expired: replied to %d", got)
+	}
+}

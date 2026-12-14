@@ -471,6 +471,8 @@ func (a *addon) mail(id string, out *outgoing) {
 		pending, retry := a.waitsToPost(out.replyTo), a.failed[out.replyTo].retry
 		if t, ok := a.posted[out.replyTo]; ok && t.Chat == id && a.now().Before(t.Expires) {
 			p.ReplyTo = t.Sent
+		} else if sent, ok := a.pressPosted(id, out.replyTo); ok {
+			p.ReplyTo = sent
 		}
 		a.mu.Unlock()
 		if pending {
@@ -543,6 +545,20 @@ func (a *addon) rememberPosted(chat string, ops []string, sent []int64) {
 	}
 	a.trimPosted()
 	a.mu.Unlock()
+}
+
+// pressPosted is when the post op postID, with buttons, went out in the
+// chat whose pseudonym is chat, from the presses kept for it: a post with
+// buttons stays a reply's target as long as its buttons work, past
+// postedLife and the last maxPosted. a.mu is held.
+func (a *addon) pressPosted(chat, postID string) (int64, bool) {
+	now := a.now()
+	for _, x := range a.presses {
+		if x.Post == postID && x.ChatID == chat && now.Before(x.Expires) {
+			return x.Sent, true
+		}
+	}
+	return 0, false
 }
 
 // trimPosted forgets the posts that expire soonest past maxPosted. a.mu is
