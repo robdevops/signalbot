@@ -455,7 +455,14 @@ func (c *Client) Provider() string {
 // meter. Without either there is nothing to count it toward, so it
 // refuses. For "/chat/completions" the model is the client's own, whatever
 // body names, and on OpenRouter the cost is asked for. It is logged on
-// ctx's log (logx.Ctx).
+// ctx's log (logx.Ctx). The body's own reasoning settings are dropped for
+// the bot's MODEL_REASONING. On OpenRouter a ctx from feature.NoReasoning
+// sends "reasoning": {"enabled": false} instead, which turns off even a
+// model that reasons by default; if OpenRouter refuses that (400: some
+// models' reasoning can't be turned off) the request is made once more
+// with the bot's setting. Elsewhere NoReasoning is ignored: leaving
+// reasoning_effort out would give the model's own default, which may be
+// more than the bot's, and not every API takes "none".
 func (c *Client) Call(ctx context.Context, path string, body map[string]any) (json.RawMessage, error) {
 	if !Metered(ctx) {
 		return nil, errors.New("the model's API is called only from a tool, or metered")
@@ -464,6 +471,9 @@ func (c *Client) Call(ctx context.Context, path string, body map[string]any) (js
 		return nil, fmt.Errorf("not an endpoint a tool may call: %q", path)
 	}
 	body = maps.Clone(body)
+	note := ""   // for the log
+	off := false // reasoning is turned off, on ctx's asking
+	var bots any // and the body's "reasoning" without that: the bot's own
 	if body == nil {
 		body = map[string]any{}
 	}
@@ -471,6 +481,8 @@ func (c *Client) Call(ctx context.Context, path string, body map[string]any) (js
 		body["model"] = c.model // never a dearer one
 		// and the bot's own reasoning effort: left unset, a model's default
 		// can spend a small max_tokens on reasoning and answer nothing
+		// (or, on OpenRouter, off if ctx asks: a caller may turn it off,
+		// never up)
 		delete(body, "reasoning")
 		delete(body, "reasoning_effort")
 		effort := c.reasoning != "" && c.reasoning != "none"
@@ -479,6 +491,11 @@ func (c *Client) Call(ctx context.Context, path string, body map[string]any) (js
 			body["usage"] = map[string]bool{"include": true}
 			if effort {
 				body["reasoning"] = map[string]string{"effort": c.reasoning}
+			}
+			if feature.ReasoningOff(ctx) {
+				bots = body["reasoning"] // nil for none
+				body["reasoning"] = map[string]bool{"enabled": false}
+				off, note = true, ", no reasoning"
 			}
 		case effort:
 			body["reasoning_effort"] = c.reasoning
@@ -501,6 +518,20 @@ func (c *Client) Call(ctx context.Context, path string, body map[string]any) (js
 	}
 	start := time.Now()
 	data, err := c.postTo(ctx, path, payload, callWait, maxCall)
+	if se, ok := errors.AsType[*statusError](err); off && ok && se.code == 400 && ctx.Err() == nil {
+		// Some models' reasoning can't be turned off: ask as the bot would.
+		logx.Ctx(ctx).Infof("api %s refused no reasoning (%v), asking with the bot's", path, err)
+		if bots == nil {
+			delete(body, "reasoning")
+		} else {
+			body["reasoning"] = bots
+		}
+		note = ""
+		if payload, err = json.Marshal(body); err != nil {
+			return nil, err
+		}
+		data, err = c.postTo(ctx, path, payload, callWait, maxCall)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -515,7 +546,7 @@ func (c *Client) Call(ctx context.Context, path string, body map[string]any) (js
 		cost = *usage.Usage.Cost
 	}
 	addSpend(ctx, cost, usage.Usage.Cost != nil)
-	logx.Ctx(ctx).Infof("api %s %.1fs, %d KB, $%.3f", path, time.Since(start).Seconds(), len(data)>>10, cost)
+	logx.Ctx(ctx).Infof("api %s %.1fs, %d KB, $%.3f%s", path, time.Since(start).Seconds(), len(data)>>10, cost, note)
 	return data, nil
 }
 

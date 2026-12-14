@@ -93,6 +93,61 @@ func TestSample(t *testing.T) {
 	}
 }
 
+// A request whose _meta asks for no reasoning is made with a ctx that says
+// so, and the log notes it; any other value, or none, leaves the bot's own
+// setting. Nothing else of the body changes, so the addon can't name a
+// reasoning effort of its own.
+func TestSampleNoReasoning(t *testing.T) {
+	var log logx.Buffer
+	t.Cleanup(logx.SetOutput(&log, &log, true))
+	for _, c := range []struct {
+		reasoning string
+		off       bool
+	}{{ext.ReasoningNone, true}, {"", false}, {"high", false}, {"None", false}} {
+		a, h, bodies := sampler(&modelConfig{PerHour: 30, MaxTokens: 100})
+		var off []bool
+		api := h.API
+		h.API = func(ctx context.Context, path string, body map[string]any) (json.RawMessage, error) {
+			off = append(off, feature.ReasoningOff(ctx))
+			return api(ctx, path, body)
+		}
+		a.lease(inA)
+		var req ext.SampleRequest
+		json.Unmarshal(ask(a.chatID(inA), "yes or no?", 10), &req)
+		req.Meta.Reasoning = c.reasoning
+		params, _ := json.Marshal(req)
+		before := len(log.String())
+		if _, rerr := a.sample(context.Background(), params); rerr != nil {
+			t.Fatalf("%q: %v", c.reasoning, rerr)
+		}
+		if len(off) != 1 || off[0] != c.off {
+			t.Errorf("%q: reasoning off %v", c.reasoning, off)
+		}
+		if b := (*bodies)[0]; len(b) != 3 || b["reasoning"] != nil || b["reasoning_effort"] != nil {
+			t.Errorf("%q: body %v", c.reasoning, b)
+		}
+		if l := log.String()[before:]; strings.Contains(l, ", no reasoning") != c.off || !strings.Contains(l, "a model request: ok") {
+			t.Errorf("%q: logged %q", c.reasoning, l)
+		}
+	}
+}
+
+// initialize offers noReasoning with sampling on OpenRouter, and only
+// then: elsewhere the model's API can't be told for sure to not reason.
+func TestInitializeNoReasoning(t *testing.T) {
+	for _, c := range []struct{ sample, openRouter, offered bool }{
+		{true, true, true}, {true, false, false}, {false, true, false}, {false, false, false},
+	} {
+		ic := &initConn{}
+		if _, err := initialize(context.Background(), ic, botInfo{version: "v", network: "signal", addon: true, sample: c.sample, openRouter: c.openRouter}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(ic.params, `"noReasoning":true`); got != c.offered {
+			t.Errorf("%+v: %s", c, ic.params)
+		}
+	}
+}
+
 // A request is refused without the permission or a model, without a chat
 // the addon may post in now, past the hourly rate, or too big or not text.
 func TestSampleRefused(t *testing.T) {

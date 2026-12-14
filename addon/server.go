@@ -59,6 +59,7 @@ type Server struct {
 	watchReplies bool // the bot takes a watch with Replies
 	watchReacts  bool // the bot takes a watch with Reactions
 	buttons      bool // the bot's network shows buttons under a post
+	noReasoning  bool // the bot takes SampleMeta.Reasoning
 	subscribed   bool
 	outbox       []held                 // ops the bot hasn't read past, oldest first
 	seq          int64                  // the last op's sequence number
@@ -205,6 +206,17 @@ func (s *Server) Buttons() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.buttons
+}
+
+// NoReasoning reports whether the bot said in initialize that a sampling
+// request may ask for no reasoning, with SampleMeta.Reasoning "none". One
+// that didn't ignores it, and the model reasons as the bot is set to, so
+// leave room for that in MaxTokens; so does one whose model's reasoning
+// can't be turned off.
+func (s *Server) NoReasoning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noReasoning
 }
 
 // BotError is the bot's error answer to a request of the addon's, such as
@@ -700,6 +712,7 @@ func (s *Server) methods() map[string]handler {
 			s.watchReplies = addon.WatchReplies
 			s.watchReacts = addon.WatchReactions
 			s.buttons = addon.Buttons
+			s.noReasoning = addon.NoReasoning
 			s.sampling = p.Capabilities.Sampling != nil
 			s.mu.Unlock()
 			r := initializeResult{ProtocolVersion: Protocol, ServerInfo: serverInfo{Name: s.cfg.Name, Title: s.cfg.Title, Version: s.cfg.Version}}

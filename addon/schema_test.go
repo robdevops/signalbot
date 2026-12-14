@@ -139,7 +139,7 @@ func TestSchemaMatchesTypes(t *testing.T) {
 		}
 	}
 	// The _meta keys are the package's.
-	for key, def := range map[string]string{KeyVisibility: "ToolMeta", KeyWatch: "ResultMeta", KeyReact: "ResultMeta", KeyButtons: "ResultMeta", KeyOnPress: "ResultMeta", KeyChat: "SampleMeta"} {
+	for key, def := range map[string]string{KeyVisibility: "ToolMeta", KeyWatch: "ResultMeta", KeyReact: "ResultMeta", KeyButtons: "ResultMeta", KeyOnPress: "ResultMeta", KeyChat: "SampleMeta", KeyReasoning: "SampleMeta"} {
 		if _, ok := d[def].(map[string]any)["properties"].(map[string]any)[key]; !ok {
 			t.Errorf("$defs/%s lacks %s", def, key)
 		}
@@ -458,6 +458,9 @@ func TestSchemaSamples(t *testing.T) {
 		{"SampleRequest", SampleRequest{Messages: []SampleMessage{{Role: "user", Content: Content{Type: "text", Text: "a question"}},
 			{Role: "assistant", Content: Content{Type: "text", Text: "{"}}}, SystemPrompt: "Answer in JSON.", MaxTokens: 2000, Temperature: &temp,
 			Meta: SampleMeta{Chat: chatID}}},
+		{"SampleRequest", SampleRequest{Messages: []SampleMessage{{Role: "user", Content: Content{Type: "text", Text: "yes or no?"}}}, MaxTokens: 10,
+			Meta: SampleMeta{Chat: chatID, Reasoning: ReasoningNone}}},
+		{"Capability", Capability{Version: Version, Network: "signal", NoReasoning: true}},
 		{"SampleResult", SampleResult{Role: "assistant", Content: Content{Type: "text", Text: "an answer"}, Model: "a-model", StopReason: "endTurn"}},
 		{"SampleResult", SampleResult{Role: "assistant", Content: Content{Type: "text"}, Model: "a-model"}},
 	}

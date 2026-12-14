@@ -13,7 +13,8 @@
         "networks": {"description": "Every chat network the bot is on, when it is on more than one; each call's context then names its chat's.", "type": "array", "items": {"type": "string"}},
         "watchReplies": {"description": "The bot's: it takes a watch with replies. A bot without it refuses one.", "type": "boolean"},
         "watchReactions": {"description": "The bot's: it takes a watch with reactions.", "type": "boolean"},
-        "buttons": {"description": "The bot's: its network shows buttons under a post (Telegram, Discord, Slack); on several networks, any of them. In a chat whose network has none, a result's buttons are left off.", "type": "boolean"}
+        "buttons": {"description": "The bot's: its network shows buttons under a post (Telegram, Discord, Slack); on several networks, any of them. In a chat whose network has none, a result's buttons are left off.", "type": "boolean"},
+        "noReasoning": {"description": "The bot's, offered with sampling where its model's API can turn reasoning off (OpenRouter's): a sampling request's _meta may ask for no reasoning (io.github.robdevops.signalbot/reasoning).", "type": "boolean"}
       },
       "required": ["version"]
     },
@@ -203,10 +204,11 @@
       "required": ["messages", "maxTokens", "_meta"]
     },
     "SampleMeta": {
-      "description": "A sampling request's _meta: the chat that pays.",
+      "description": "A sampling request's _meta: the chat that pays, and whether the model should reason.",
       "type": "object",
       "properties": {
-        "io.github.robdevops.signalbot/chat": {"description": "The chat whose budget the request is charged to: one the addon may post in now, as for a post op. Without it, the bot refuses the request.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"}
+        "io.github.robdevops.signalbot/chat": {"description": "The chat whose budget the request is charged to: one the addon may post in now, as for a post op. Without it, the bot refuses the request.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
+        "io.github.robdevops.signalbot/reasoning": {"description": "none asks the bot's model to answer without reasoning: faster and cheaper, for a short classification. Any other value, or none given, leaves the bot's own MODEL_REASONING, so a request can lower reasoning, never raise it. A bot whose capability has noReasoning takes it; one without it (older, or on an API that can't turn reasoning off) ignores it and reasons as set, as it does for a model whose reasoning can't be turned off.", "type": "string", "examples": ["none"]}
       },
       "required": ["io.github.robdevops.signalbot/chat"]
     },

@@ -68,8 +68,9 @@ func (g *gate) sample(ctx context.Context, params json.RawMessage) (any, *rpcErr
 // never the prompt or the answer.
 func (a *addon) sample(ctx context.Context, params json.RawMessage) (any, *rpcError) {
 	start := time.Now()
-	var log logx.L // the chat's network's, once the request names one it may
-	res, size, why, rerr := a.ask(ctx, params, &log)
+	var log logx.L      // the chat's network's, once the request names one it may
+	var unreasoned bool // the request asked for no reasoning
+	res, size, why, rerr := a.ask(ctx, params, &log, &unreasoned)
 	outcome := "ok"
 	if rerr != nil {
 		outcome = why
@@ -82,6 +83,9 @@ func (a *addon) sample(ctx context.Context, params json.RawMessage) (any, *rpcEr
 	line := fmt.Sprintf("MCP server %s: a model request: %s in %dms, %d bytes in, %d tokens", a.server, outcome, time.Since(start).Milliseconds(), size, tokens)
 	if cost != nil {
 		line += fmt.Sprintf(", $%.4f", *cost)
+	}
+	if unreasoned {
+		line += ", no reasoning asked"
 	}
 	if rerr != nil {
 		log.Warnf("%s", line)
@@ -98,10 +102,17 @@ type answer struct {
 	cost   *float64 // nil if not reported
 }
 
+// noReasoning reports whether req asks for no reasoning; any other value
+// of its _meta's reasoning leaves the bot's own setting.
+func noReasoning(req ext.SampleRequest) bool {
+	return req.Meta.Reasoning == ext.ReasoningNone
+}
+
 // ask is sample's work: the answer, the size of the request's text, and
 // for a refusal, why, for the log, and the error to send. It sets log to
-// the log of the chat that pays, once it is known.
-func (a *addon) ask(ctx context.Context, params json.RawMessage, log *logx.L) (*answer, int, string, *rpcError) {
+// the log of the chat that pays, once it is known, and unreasoned to
+// whether the request asks for no reasoning.
+func (a *addon) ask(ctx context.Context, params json.RawMessage, log *logx.L, unreasoned *bool) (*answer, int, string, *rpcError) {
 	invalid := func(why, msg string) (*answer, int, string, *rpcError) {
 		return nil, 0, why, &rpcError{Code: -32602, Message: msg}
 	}
@@ -157,7 +168,11 @@ func (a *addon) ask(ctx context.Context, params json.RawMessage, log *logx.L) (*
 	// and the answer is dropped.
 	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sampleTimeout)
 	defer cancel()
-	data, err := a.host.CallAPI(feature.ChargeTo(callCtx, l.Chat), "/chat/completions", body)
+	charged := feature.ChargeTo(callCtx, l.Chat)
+	if *unreasoned = noReasoning(req); *unreasoned {
+		charged = feature.NoReasoning(charged) // the only way to change it: off, never up
+	}
+	data, err := a.host.CallAPI(charged, "/chat/completions", body)
 	if err != nil {
 		why := "failed"
 		switch {

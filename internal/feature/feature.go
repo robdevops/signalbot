@@ -45,6 +45,24 @@ func ChargedChat(ctx context.Context) (Chat, bool) {
 	return c, ok
 }
 
+type noReasoningKey struct{}
+
+// NoReasoning is ctx asking that the model's API calls made with it,
+// through Host.CallAPI to "/chat/completions", go without reasoning,
+// whatever the bot's MODEL_REASONING: for a short classification, faster
+// and cheaper. It can only turn reasoning off, never on or up, so it is
+// heeded only on OpenRouter's API (Info.Provider "openrouter"), which can
+// be told to turn it off; elsewhere the bot's setting is sent.
+func NoReasoning(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noReasoningKey{}, true)
+}
+
+// ReasoningOff reports whether NoReasoning made ctx.
+func ReasoningOff(ctx context.Context) bool {
+	off, _ := ctx.Value(noReasoningKey{}).(bool)
+	return off
+}
+
 // Message is a message posted in a chat.
 type Message struct {
 	Chat      Chat

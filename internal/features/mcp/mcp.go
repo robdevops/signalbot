@@ -388,6 +388,9 @@ type botInfo struct {
 	addon    bool     // the server has an addon block: offer what addons get
 	buttons  bool     // a network of the bot's shows buttons under a post
 	sample   bool     // the addon may ask the bot's model: offer sampling
+	// openRouter is the model's API being OpenRouter's, the only one where
+	// a sampling request's "no reasoning" can turn reasoning off for sure
+	openRouter bool
 }
 
 // initialize performs the MCP handshake, as self, offering signalbot's
@@ -396,7 +399,7 @@ type botInfo struct {
 // server said of itself.
 func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	caps := map[string]any{"experimental": map[string]any{
-		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons},
+		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons, NoReasoning: self.sample && self.openRouter},
 	}}
 	if self.sample {
 		caps["sampling"] = map[string]any{}
@@ -478,7 +481,7 @@ func modelName(server, tool string) string {
 // run addons as plain servers; each addon started joins it.
 func start(ctx context.Context, h feature.Host, path string, servers map[string]server, k *keeper, again *reruns, fd *feeds) error {
 	info := h.Info()
-	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons}
+	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons, openRouter: info.Provider == "openrouter"}
 	if len(info.Networks) > 1 {
 		base.networks = info.Networks
 	}

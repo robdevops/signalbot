@@ -29,7 +29,7 @@ const (
 // the _meta keys on a call (the context), a tool (who may call it), a
 // result (a watch to start, a reaction to put on the message, buttons
 // under the answer and the tool their presses call) and a sampling request
-// (the chat that pays).
+// (the chat that pays, and whether to reason).
 const (
 	KeyAddon      = Vendor + "addon"
 	KeyContext    = Vendor + "context"
@@ -39,6 +39,7 @@ const (
 	KeyButtons    = Vendor + "buttons"
 	KeyOnPress    = Vendor + "onPress"
 	KeyChat       = Vendor + "chat"
+	KeyReasoning  = Vendor + "reasoning"
 	// KeyScheduled is in a plain server's direct call's _meta, true, when
 	// a schedule made the call rather than a person typing the command.
 	KeyScheduled = Vendor + "scheduled"
@@ -62,6 +63,10 @@ type Capability struct {
 	// (Telegram, Discord, Slack); on several networks, any of them. The bot
 	// leaves them off in a chat whose network has none.
 	Buttons bool `json:"buttons,omitempty"`
+	// NoReasoning is the bot's, with sampling where its model's API can
+	// turn reasoning off (OpenRouter's): a sampling request's _meta may ask
+	// for no reasoning (SampleMeta.Reasoning).
+	NoReasoning bool `json:"noReasoning,omitempty"`
 }
 
 // Context is the message a call the bot makes came from, in the call's
@@ -264,7 +269,18 @@ type SampleRequest struct {
 // SampleMeta is a sampling request's _meta.
 type SampleMeta struct {
 	Chat string `json:"io.github.robdevops.signalbot/chat"` // c_…, the chat that pays, one the addon may post in now
+	// Reasoning "none" (ReasoningNone) asks the bot's model to answer
+	// without reasoning: faster and cheaper, for a short classification.
+	// "" or any other value leaves the bot's own setting, so a request can
+	// lower reasoning, never raise it. A bot whose capability has
+	// noReasoning (Server.NoReasoning) takes it; one without (older, or on
+	// an API that can't turn reasoning off) ignores it and reasons as set,
+	// as it also does for a model whose reasoning can't be turned off.
+	Reasoning string `json:"io.github.robdevops.signalbot/reasoning,omitempty"`
 }
+
+// ReasoningNone is SampleMeta.Reasoning asking for no reasoning.
+const ReasoningNone = "none"
 
 // SampleMessage is one message of a sampling request: what the user or the
 // assistant said.
