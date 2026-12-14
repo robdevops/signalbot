@@ -282,11 +282,11 @@ func TestAddonLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := s["game"].Addon; a == nil || !a.DMs || len(a.Chats) != 2 || a.watchMax != time.Hour || a.Rate != (rateConfig{20, 5}) || a.Model != nil ||
+	if a := s["game"].Addon; a == nil || !a.DMs || len(a.Chats) != 2 || a.watchMax != time.Hour || a.Rate != (rateConfig{40, 10}) || a.Model != nil ||
 		!s["game"].ChatCommands["play"].Direct {
 		t.Fatalf("game: %+v", s["game"])
 	}
-	if a := s["all"].Addon; a.watchMax != 48*time.Hour || a.Rate != (rateConfig{6, 5}) || a.Model == nil || *a.Model != (modelConfig{5, 4000}) {
+	if a := s["all"].Addon; a.watchMax != 48*time.Hour || a.Rate != (rateConfig{6, 10}) || a.Model == nil || *a.Model != (modelConfig{5, 4000}) {
 		t.Fatalf("all: %+v", a)
 	}
 	if a := s["ask"].Addon; a.Model == nil || *a.Model != (modelConfig{30, 4000}) {

@@ -178,7 +178,7 @@ An addon written in Go can use the package [`github.com/robdevops/signalbot/addo
     "post": true, "react": true, "watch": true,
     "watch_max": "1h",
     "names": false, "global_ids": false,
-    "rate": {"per_minute": 20, "burst": 5}
+    "rate": {"per_minute": 40, "burst": 10}
     // "model": {"per_hour": 30, "max_tokens": 4000}, only for an addon that asks the model
   }
 }
@@ -194,7 +194,7 @@ An addon written in Go can use the package [`github.com/robdevops/signalbot/addo
 | `watch_max` | the longest a watch may last: 1s to 48h, default 1h |
 | `names` | each call it gets carries the sender's display name. Off, it gets none |
 | `global_ids` | a person has the same ID in every chat. Off, each chat gives them a different one, so the addon can't follow someone between groups |
-| `rate` | its posts and reactions a minute in each chat (`per_minute`, default 20), with bursts of `burst` (default 5) |
+| `rate` | its posts and reactions a minute in each chat (`per_minute`, default 40), with bursts of `burst` (default 10) |
 | `model` | it may ask the bot's model (below): at most `per_hour` requests an hour, all chats together (default 30), each answer at most `max_tokens` tokens (default 4000, at most 32000) |
 
 Each permission is off unless set. For an addon, `chats`, `dms` and these permissions are the gate: anyone in an allowed chat can use its commands, and nothing it does reaches another chat.

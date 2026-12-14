@@ -138,7 +138,7 @@ func (a *addonConfig) check(entry map[string]json.RawMessage) error {
 	if a.Rate.PerMinute < 0 || a.Rate.Burst < 0 {
 		return errors.New("addon rate: per_minute and burst can't be below 0")
 	}
-	a.Rate.PerMinute, a.Rate.Burst = cmp.Or(a.Rate.PerMinute, 20), cmp.Or(a.Rate.Burst, 5)
+	a.Rate.PerMinute, a.Rate.Burst = cmp.Or(a.Rate.PerMinute, 40), cmp.Or(a.Rate.Burst, 10)
 	if m := a.Model; m != nil {
 		switch {
 		case m.PerHour < 0 || m.MaxTokens < 0:
