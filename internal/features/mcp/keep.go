@@ -123,8 +123,12 @@ func (a *addon) state() addonState {
 		}
 		s.Claims = append(s.Claims, c)
 	}
+	watched := map[string]bool{} // chats with a live watch, whose lease names the chat even once it has lapsed
+	for _, w := range s.Watches {
+		watched[w.Chat] = true
+	}
 	for id, l := range a.leases {
-		if !now.Before(l.Expires) {
+		if !now.Before(l.Expires) && !watched[id] {
 			delete(a.leases, id)
 			continue
 		}
@@ -162,8 +166,12 @@ func (a *addon) restore(s addonState) {
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for id, l := range s.Leases {
-		if now.Before(l.Expires) {
+	watched := map[string]bool{}
+	for _, w := range s.Watches {
+		watched[w.Chat] = now.Before(w.Until)
+	}
+	for id, l := range s.Leases { // a lapsed one only names a live watch's chat: posts need it unexpired
+		if now.Before(l.Expires) || watched[id] {
 			a.leases[id] = l
 		}
 	}

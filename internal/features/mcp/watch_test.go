@@ -1395,3 +1395,66 @@ func TestWatchOver(t *testing.T) {
 		t.Errorf("a reply after the watch's time: %+v", got)
 	}
 }
+
+// A live watch renewed by its ID goes on: it isn't over, so a reply to
+// the addon's messages it knew never gets its Over text.
+func TestWatchRenewedNotOver(t *testing.T) {
+	a, now := unitAddon(everything)
+	s := ext.Watch{ID: "g1", Until: now.Add(time.Minute).Format(time.RFC3339), Tool: "guess", Replies: true, Over: "That game is over."}
+	if a.watch(t.Context(), said(inA, "alice-id", 1000, "/play"), s) == nil {
+		t.Fatal("watch refused")
+	}
+	a.replied(inA, []int64{555})
+	s.Until = now.Add(time.Hour).Format(time.RFC3339)
+	if a.watch(t.Context(), said(inA, "bob-id", 1001, "/play"), s) == nil {
+		t.Fatal("renewal refused")
+	}
+	reply := to(said(inA, "bob-id", 2000, "go left"))
+	reply.Quote = &feature.Quote{Bot: true, Sent: 555}
+	if got := a.guard(reply, nil, *now); !got.IsZero() {
+		t.Errorf("a reply while the renewed watch lives: %+v", got)
+	}
+	a.mu.Lock()
+	over := len(a.over[inA.Key()])
+	a.mu.Unlock()
+	if over != 0 {
+		t.Errorf("%d over entries for a renewed watch", over)
+	}
+	// Ended, it is over.
+	a.unwatch(a.chatID(inA), "g1")
+	if got := a.guard(reply, nil, *now); got.Answer != "That game is over." {
+		t.Errorf("a reply after the unwatch: %+v", got)
+	}
+}
+
+// A watch still live past its chat's lease (watch_max is up to 48h, a
+// lease 24h) is saved and restored with that lease naming its chat, which
+// lets no post through.
+func TestWatchRestoredPastLease(t *testing.T) {
+	a, now := unitAddon(everything)
+	id := a.chatID(inA)
+	st := addonState{
+		Leases:  map[string]lease{id: {Chat: inA, Expires: now.Add(-time.Hour)}},
+		Watches: []watch{{ID: "w", Chat: id, Pattern: `\bguess \d+`, Tool: "guess", Until: now.Add(10 * time.Hour)}},
+	}
+	a.restore(st)
+	if len(a.watches[inA.Key()]) != 1 {
+		t.Fatalf("watches %+v", a.watches)
+	}
+	if why := a.apply(ext.Op{ID: "p", Op: "post", Chat: id, Text: "Hello, Bob."}); why == "" {
+		t.Fatal("posted without a lease")
+	}
+	if s := a.state(); len(s.Watches) != 1 || s.Leases[id].Chat != inA {
+		t.Fatalf("saved %+v", s)
+	}
+	*now = now.Add(11 * time.Hour)
+	if s := a.state(); len(s.Watches) != 0 || len(s.Leases) != 0 {
+		t.Fatalf("kept after the watch: %+v", s)
+	}
+	b, then := unitAddon(everything)
+	st.Watches[0].Until = then.Add(-time.Hour)
+	b.restore(st)
+	if len(b.leases) != 0 || len(b.watches) != 0 {
+		t.Fatalf("restored %+v %+v", b.leases, b.watches)
+	}
+}

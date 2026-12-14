@@ -305,7 +305,8 @@ type addon struct {
 	typing  map[string]*typingOn   // by chat pseudonym: the typing a typing op started there
 	waiting map[string][]*outgoing // by chat pseudonym, while a post of its waits in the chat's mailbox: those held to send after it, in turn
 	posted  map[string]posted      // the post ops it sent, by ID, for a later post's replyTo
-	presses []pressPost            // its direct answers with buttons, oldest first; in memory only
+	presses []pressPost            // its direct answers with buttons, oldest first
+	held    map[string][]ext.Op    // buttons ops for a post still being sent, by its post op's ID, in turn
 }
 
 // ref is the message a ref stands for: who sent it, where and when.
@@ -329,7 +330,7 @@ func newAddon(server, title string, cfg addonConfig, secret []byte, c conn, bot 
 		matches: make(chan match, maxMatches), posts: newLimiter(cfg.Rate), calls: newLimiter(watchRate), asks: hourly(cfg.Model),
 		refs: map[string]ref{}, names: map[string]seen{}, watches: map[string][]*watch{}, claims: map[claimKey]claim{},
 		leases: map[string]lease{}, tombs: map[string]time.Time{}, done: map[string]bool{},
-		sending: map[string]bool{}, failed: map[string]failure{}, waiting: map[string][]*outgoing{}, typing: map[string]*typingOn{}, posted: map[string]posted{}}
+		sending: map[string]bool{}, failed: map[string]failure{}, waiting: map[string][]*outgoing{}, typing: map[string]*typingOn{}, posted: map[string]posted{}, held: map[string][]ext.Op{}}
 }
 
 // logFor is the log for a line about chat, outside the core's work for it

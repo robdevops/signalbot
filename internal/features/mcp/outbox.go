@@ -204,7 +204,8 @@ type failure struct {
 }
 
 // apply does what o asks, once, and returns why it was dropped, if it was.
-// A post counts as applied only once it is sent.
+// A post counts as applied only once it is sent; a buttons op for a post
+// still being sent is held until it is.
 func (a *addon) apply(o ext.Op) (why string) {
 	if o.ID == "" {
 		return "without an id"
@@ -219,6 +220,11 @@ func (a *addon) apply(o ext.Op) (why string) {
 		again, a.missed = true, true // not yet: a later read posts it
 	case o.Op == "post" && a.waitsToPost(o.ReplyTo):
 		again, a.missed = true, true // after the post it replies to
+	case o.Op == "buttons" && o.Post != "" && (a.sending[o.Post] || a.waitsToPost(o.Post)):
+		again = true // after its post is sent, once
+		if !slices.ContainsFunc(a.held[o.Post], func(h ext.Op) bool { return h.ID == o.ID }) {
+			a.held[o.Post] = append(a.held[o.Post], o)
+		}
 	case o.Op != "post":
 		a.remember(o.ID)
 	}
@@ -233,6 +239,7 @@ func (a *addon) apply(o ext.Op) (why string) {
 			a.mu.Lock()
 			a.remember(o.ID)
 			delete(a.failed, o.ID)
+			delete(a.held, o.ID) // never sent: a later read applies them, to nothing
 			a.mu.Unlock()
 		}
 		return why
@@ -554,10 +561,12 @@ func (a *addon) trimPosted() {
 
 // sent records that the post carrying ops was sent, or dropped before it
 // was: a dropped one is read and posted again later, until it has been
-// tried maxPostTries times.
+// tried maxPostTries times. The buttons ops held for it are applied once
+// it is sent, and dropped with it once it is given up.
 func (a *addon) sent(log logx.L, ops []string, ok bool) {
 	now := a.now()
 	given, retries := 0, map[time.Duration]bool{}
+	var held, gone []ext.Op
 	a.mu.Lock()
 	for _, id := range ops {
 		delete(a.sending, id)
@@ -566,22 +575,39 @@ func (a *addon) sent(log logx.L, ops []string, ok bool) {
 		case ok:
 			a.remember(id)
 			delete(a.failed, id)
+			held = append(held, a.held[id]...)
+			delete(a.held, id)
 		case f.tries+1 >= maxPostTries:
 			a.remember(id)
 			delete(a.failed, id)
 			given++
+			gone = append(gone, a.held[id]...)
+			delete(a.held, id)
 		default:
 			retry := min(retryDelay<<f.tries, maxRetryDelay)
 			a.failed[id] = failure{f.tries + 1, now.Add(retry)}
 			a.missed, retries[retry] = true, true
 		}
 	}
+	for _, o := range slices.Concat(held, gone) {
+		a.remember(o.ID)
+	}
 	a.settle()
 	settled := len(a.sending) == 0
 	a.mu.Unlock()
+	// Buttons ops held for a post sent are applied now that its buttons
+	// are remembered.
+	for _, o := range held {
+		if why := a.rebutton(o); why != "" {
+			log.Warnf("addon %s: dropped 1 op: %s", a.server, why)
+		}
+	}
 	a.changed()
 	if given > 0 {
 		log.Warnf("addon %s: %d posts dropped: not sent after %d tries", a.server, given, maxPostTries)
+	}
+	if len(gone) > 0 {
+		log.Warnf("addon %s: dropped %d buttons ops: their post was dropped", a.server, len(gone))
 	}
 	for retry := range retries {
 		time.AfterFunc(retry, a.poke)

@@ -191,10 +191,12 @@ func (a *addon) watch(ctx context.Context, m feature.Message, spec ext.Watch) *w
 		return refuse("the addon ended it before it began")
 	}
 	live := slices.DeleteFunc(a.watches[w.key], func(o *watch) bool {
-		gone := o.ID == w.ID || !now.Before(o.Until)
-		if o.ID == w.ID && now.Before(o.Until) {
+		renewed := o.ID == w.ID && now.Before(o.Until)
+		if renewed { // goes on as w: not over
 			w.Sent, w.Pictures = o.Sent, o.Pictures
+			return true
 		}
+		gone := o.ID == w.ID || !now.Before(o.Until)
 		if gone {
 			a.endedLocked(o, now)
 		}

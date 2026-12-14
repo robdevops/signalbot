@@ -208,8 +208,10 @@ type Op struct {
 	// or its post op Post, in Chat, its presses still calling its OnPress and
 	// its text kept unless the op has Text, which replaces it (filled in
 	// and clamped as a post's, and kept by later buttons ops), such as a lobby's Start once enough players have joined.
-	// An answer the bot doesn't remember, such as after a restart or where
-	// its network shows no buttons, is left as it is.
+	// An answer the bot doesn't remember, such as one sent where its
+	// network shows no buttons, is left as it is; so is one after a
+	// restart, which keeps its buttons but not its text, unless the op has
+	// Text.
 	Buttons [][]Button `json:"buttons,omitempty"`
 	// OnPress is a post's, with Buttons and only with them: one of the
 	// addon's tools for the bot alone, called as ResultMeta.OnPress is.

@@ -701,3 +701,73 @@ func TestSilentPost(t *testing.T) {
 		t.Fatalf("the loud one on its own %+v", posts)
 	}
 }
+
+// A buttons op read while its post is still being sent waits for it, and
+// edits it once it is sent; one for a post that is given up is dropped
+// with it.
+func TestButtonsOpHeld(t *testing.T) {
+	a, h := buttonAddon(&pressConn{}, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	a.lease(inA)
+	chat := a.chatID(inA)
+	choices := [][]ext.Button{{{Label: "Go left", Data: "p1.1"}, {Label: "Go right", Data: "p1.2"}}}
+	done := [][]ext.Button{{{Label: "✓ Go left", Data: "done"}}}
+	for _, o := range []ext.Op{
+		{ID: "q1", Op: "post", Chat: chat, Text: "Which way, Bob?", Buttons: choices, OnPress: "press"},
+		{ID: "b1", Op: "buttons", Chat: chat, Post: "q1", Buttons: done},
+		{ID: "b1", Op: "buttons", Chat: chat, Post: "q1", Buttons: done}, // read again
+	} {
+		if why := a.apply(o); why != "" {
+			t.Fatalf("%s dropped: %s", o.ID, why)
+		}
+	}
+	if posts := h.Posts(); len(posts) != 1 {
+		t.Fatalf("before the post was sent: %+v", posts)
+	}
+	h.Posts()[0].OnSent([]int64{200}, false)
+	posts := h.Posts()
+	if len(posts) != 2 || posts[1].Edit != 200 || posts[1].Text != "Which way, Bob?" || posts[1].Markup.Buttons[0][0].Label != "✓ Go left" {
+		t.Fatalf("after: posts %+v", posts)
+	}
+	if a.apply(ext.Op{ID: "b1", Op: "buttons", Chat: chat, Post: "q1", Buttons: done}); len(h.Posts()) != 2 {
+		t.Error("applied twice")
+	}
+
+	// A post given up drops the op held for it.
+	if why := a.apply(ext.Op{ID: "q2", Op: "post", Chat: chat, Text: "Up or down, Alice?", Buttons: choices, OnPress: "press"}); why != "" {
+		t.Fatal(why)
+	}
+	a.apply(ext.Op{ID: "b2", Op: "buttons", Chat: chat, Post: "q2", Buttons: done})
+	a.mu.Lock()
+	a.failed["q2"] = failure{tries: maxPostTries - 1}
+	a.mu.Unlock()
+	posts = h.Posts()
+	posts[len(posts)-1].OnSent(nil, true)
+	a.mu.Lock()
+	held, applied := len(a.held), a.done["b2"]
+	a.mu.Unlock()
+	if held != 0 || !applied || len(h.Posts()) != 3 {
+		t.Errorf("after its post was given up: %d held, done %v, %d posts", held, applied, len(h.Posts()))
+	}
+
+	// A post dropped when tried again lets go of the op held for it.
+	q3 := ext.Op{ID: "q3", Op: "post", Chat: chat, Text: "Stay or go, Bob?", Buttons: choices, OnPress: "press"}
+	a.apply(q3)
+	a.apply(ext.Op{ID: "b3", Op: "buttons", Chat: chat, Post: "q3", Buttons: done})
+	posts = h.Posts()
+	posts[len(posts)-1].OnSent(nil, true)
+	a.mu.Lock()
+	a.failed["q3"] = failure{tries: 1} // due now
+	delete(a.leases, chat)
+	a.mu.Unlock()
+	if why := a.apply(q3); why != "for a chat without a lease" {
+		t.Fatalf("q3 tried again: %q", why)
+	}
+	a.mu.Lock()
+	held = len(a.held)
+	a.mu.Unlock()
+	if held != 0 {
+		t.Errorf("%d held after their post was dropped", held)
+	}
+}
