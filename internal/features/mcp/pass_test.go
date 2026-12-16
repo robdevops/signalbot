@@ -604,3 +604,84 @@ func TestDMPassHeldButtons(t *testing.T) {
 		t.Fatalf("the held edit: %+v", ps[len(ps)-1])
 	}
 }
+
+// A Discord or a Slack channel the addon block's chats lists by ID works
+// as a listed group does: the addon is used there and in its threads (a
+// Slack thread's GroupID is its channel's and more; a Discord thread's
+// channel is what Host.Within says), a direct command there, or in such a
+// thread, offers a DM pass that the listed channel gives, and the network
+// reporting that someone left the channel takes it back. A thread whose
+// channel isn't known, and another channel, give none and aren't the
+// addon's.
+func TestDMPassChannels(t *testing.T) {
+	ctx := context.Background()
+	const otherCh = "discord:223456789012345678"
+	thread := feature.Chat{GroupID: "discord:323456789012345678"}
+	stray := feature.Chat{GroupID: "discord:423456789012345678"}
+	inDiscord, inSlack := feature.Chat{GroupID: discordCh}, feature.Chat{GroupID: slackCh}
+	slackThread := feature.Chat{GroupID: slackCh + "/1700000000.000100"}
+	c := &pressConn{result: `{"content":[]}`}
+	a, b, h, _ := passKeeper(t, c)
+	a.cfg.Chats, b.cfg.Chats = []string{discordCh, slackCh}, nil
+	h.Nest = func(chat feature.Chat) string {
+		if chat == thread {
+			return discordCh
+		}
+		return ""
+	}
+	for chat, want := range map[feature.Chat]bool{inDiscord: true, thread: true, inSlack: true, slackThread: true,
+		stray: false, {GroupID: otherCh}: false, {GroupID: "slack:C9999ABCDE"}: false} {
+		if got := a.allows(chat); got != want {
+			t.Errorf("allows(%s) = %v", chat.GroupID, got)
+		}
+		from, ok := a.listed(chat)
+		switch {
+		case ok != want:
+			t.Errorf("listed(%s) = %v", chat.GroupID, ok)
+		case ok && strings.HasPrefix(chat.GroupID, "discord:") && from != a.chatID(inDiscord), ok && strings.HasPrefix(chat.GroupID, "slack:") && from != a.chatID(inSlack):
+			t.Errorf("listed(%s) names %s", chat.GroupID, from)
+		}
+	}
+
+	// A command in a Discord thread of the listed channel: a pass, the
+	// channel's.
+	a.direct(ctx, in(thread, "/story"), "story", storyCmd, "")
+	if cc := lastContext(t, c); cc.DM != a.chatID(aliceDM) {
+		t.Fatalf("a thread's: %+v", cc)
+	}
+	take(t, a, h, aliceDM)
+	if !h.Passed(aliceDM) || a.leases[a.chatID(aliceDM)].Pass != a.chatID(inDiscord) {
+		t.Fatalf("lease %+v", a.leases[a.chatID(aliceDM)])
+	}
+	// A Slack thread's: Bob's, the Slack channel's.
+	bob := in(slackThread, "/story")
+	bob.Sender, bob.Name = "bob-id", "Bob"
+	a.direct(ctx, bob, "story", storyCmd, "")
+	take(t, a, h, bobDM)
+	if !h.Passed(bobDM) || a.leases[a.chatID(bobDM)].Pass != a.chatID(inSlack) {
+		t.Fatalf("lease %+v", a.leases[a.chatID(bobDM)])
+	}
+	if !a.keepPass(a.chatID(inSlack)) || !a.keepPass(a.chatID(inDiscord)) || a.keepPass(a.chatID(stray)) {
+		t.Error("keepPass")
+	}
+
+	// A thread whose channel isn't known: neither the addon's nor a pass.
+	a.direct(ctx, said(stray, "carol-id", 9, "/story"), "story", storyCmd, "")
+	if a.offering(feature.Chat{User: "carol-id"}) {
+		t.Error("an unknown thread offered a pass")
+	}
+
+	// Leaving: another channel, then each one that gave a pass.
+	alice := feature.Person{ID: "alice-id"}
+	bobP := feature.Person{ID: "bob-id"}
+	h.Event(ctx, feature.Event{Chat: feature.Chat{GroupID: otherCh}, Members: &feature.Members{Left: []feature.Person{alice, bobP}}})
+	h.Event(ctx, feature.Event{Chat: inSlack, Members: &feature.Members{Left: []feature.Person{alice}}})
+	if !h.Passed(aliceDM) || !h.Passed(bobDM) {
+		t.Fatal("a pass taken back for another channel, or another channel's")
+	}
+	h.Event(ctx, feature.Event{Chat: inSlack, Members: &feature.Members{Left: []feature.Person{bobP}}})
+	h.Event(ctx, feature.Event{Chat: inDiscord, Members: &feature.Members{Left: []feature.Person{alice}}})
+	if h.Passed(aliceDM) || h.Passed(bobDM) {
+		t.Fatal("a pass held after leaving the channel that gave it")
+	}
+}

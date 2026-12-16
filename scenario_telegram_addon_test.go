@@ -3,19 +3,14 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	ext "github.com/robdevops/signalbot/addon"
 )
 
 // An addon with dm_from_groups, its chats listing the group by ID, on a
@@ -32,7 +27,7 @@ import (
 //     presses Start, runs /story in his DM.
 func TestTelegramAddonDMPass(t *testing.T) {
 	self, _ := json.Marshal(os.Args[0])
-	cfg := `{"mcpServers":{"game":{"command":` + string(self) + `,"args":["-test.run=^TestTelegramDMAddonProcess$","dmaddon"],` +
+	cfg := `{"mcpServers":{"game":{"command":` + string(self) + `,"args":["-test.run=^TestDMAddonProcess$","dmaddon"],` +
 		`"chat_commands":{"story":{"tool":"story","direct":true},"lobby":{"tool":"lobby","direct":true}},` +
 		`"addon":{"chats":["` + tgGroup + `"],"dms":true,"post":true,"dm_from_groups":true}}}}`
 	path := filepath.Join(t.TempDir(), "mcp.json")
@@ -127,99 +122,4 @@ func TestTelegramAddonDMPass(t *testing.T) {
 	if n := len(h.requests()); n != 0 {
 		t.Fatalf("the model was asked %d times", n)
 	}
-}
-
-// TestTelegramDMAddonProcess is not a scenario: run as a subprocess with
-// the argument "dmaddon", it is the "game" addon of TestTelegramAddonDMPass,
-// a stdio MCP server with an outbox. Its tools are for the bot only. story,
-// in a group, posts "Chapter one." to the context's DM with report as its
-// report, and answers nothing; in a DM it answers "Chapter one.". lobby
-// answers with a Join button, whose press calls pressed, which only says
-// so. report, for a post not sent, posts the DM link with ?start=story in
-// the group the story was asked for in, and says it offered it. It exits
-// when its stdin closes.
-func TestTelegramDMAddonProcess(t *testing.T) {
-	if flag.Arg(0) != "dmaddon" {
-		return
-	}
-	bot := map[string]any{ext.KeyVisibility: []string{"bot"}}
-	var out sync.Mutex
-	write := func(v any) {
-		b, _ := json.Marshal(v)
-		out.Lock()
-		defer out.Unlock()
-		fmt.Println(string(b))
-	}
-	var ops []ext.Op
-	group, link := "", ""
-	queue := func(o ext.Op) {
-		o.ID = "op" + strconv.Itoa(len(ops))
-		ops = append(ops, o)
-		write(map[string]any{"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": map[string]string{"uri": ext.OutboxURI}})
-	}
-	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(nil, 8<<20)
-	for sc.Scan() {
-		var req struct {
-			ID     *int64 `json:"id"`
-			Method string `json:"method"`
-			Params struct {
-				Name      string          `json:"name"`
-				Arguments json.RawMessage `json:"arguments"`
-				Meta      struct {
-					Context ext.Context `json:"io.github.robdevops.signalbot/context"`
-				} `json:"_meta"`
-				URI string `json:"uri"`
-			} `json:"params"`
-		}
-		json.Unmarshal(sc.Bytes(), &req)
-		if req.ID == nil {
-			continue
-		}
-		var result any = map[string]any{}
-		p := req.Params
-		switch req.Method {
-		case "initialize":
-			result = map[string]any{"protocolVersion": "2025-06-18", "serverInfo": map[string]string{"name": "game", "title": "Game", "version": "1"},
-				"capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]bool{"subscribe": true},
-					"experimental": map[string]any{ext.KeyAddon: map[string]int{"version": 1}}}}
-		case "tools/list":
-			var tools []any
-			for _, name := range []string{"story", "lobby", "pressed", "report"} {
-				tools = append(tools, map[string]any{"name": name, "inputSchema": map[string]string{"type": "object"}, "_meta": bot})
-			}
-			result = map[string]any{"tools": tools}
-		case "tools/call":
-			result = ext.Result{Content: []ext.Content{}}
-			switch c := p.Meta.Context; p.Name {
-			case "story":
-				if !c.Group {
-					result = ext.Text("Chapter one.")
-				} else if c.DM != "" {
-					group, link = c.Chat, c.DMLink
-					queue(ext.Op{Op: "post", Chat: c.DM, Text: "Chapter one.", Report: "report"})
-				}
-			case "lobby":
-				result = ext.Result{Content: []ext.Content{{Type: "text", Text: "Lobby"}},
-					Meta: &ext.ResultMeta{Buttons: [][]ext.Button{{{Label: "Join", Data: "join"}}}, OnPress: "pressed"}}
-			case "pressed":
-				result = ext.Text("Joined")
-			case "report":
-				var r ext.Report
-				json.Unmarshal(p.Arguments, &r)
-				if !r.Sent && r.Reason == ext.ReportFailed && group != "" {
-					queue(ext.Op{Op: "post", Chat: group, Text: "Open " + link + "?start=story to play."})
-					result = ext.Result{Content: []ext.Content{}, Meta: &ext.ResultMeta{LinkOffered: true}}
-				}
-			}
-		case "resources/subscribe":
-		case "resources/read":
-			from, _ := strconv.Atoi(strings.TrimPrefix(p.URI, ext.OutboxURI+"/"))
-			from = min(max(from, 0), len(ops))
-			page, _ := json.Marshal(ext.Page{Cursor: strconv.Itoa(len(ops)), Ops: ops[from:]})
-			result = map[string]any{"contents": []any{map[string]string{"uri": p.URI, "mimeType": "application/json", "text": string(page)}}}
-		}
-		write(map[string]any{"jsonrpc": "2.0", "id": *req.ID, "result": result})
-	}
-	os.Exit(0)
 }

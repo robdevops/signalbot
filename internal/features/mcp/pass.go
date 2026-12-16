@@ -29,13 +29,13 @@ import (
 type commandRun func(ctx context.Context, m feature.Message, args string) feature.Action
 
 // listed is the pseudonym of the entry of the addon block's chats that
-// names chat's group by ID (a Telegram topic's or a Slack thread's group
-// too), and whether there is one: "all" is never one.
+// names chat's group by ID (a Telegram topic's group, a Slack or Discord
+// thread's channel, too), and whether there is one: "all" is never one.
 func (a *addon) listed(chat feature.Chat) (string, bool) {
 	if chat.GroupID == "" {
 		return "", false
 	}
-	group, _, _ := strings.Cut(chat.GroupID, "/")
+	group := a.groupOf(chat)
 	for _, c := range a.cfg.Chats {
 		if c != "all" && (c == chat.GroupID || c == group) {
 			return a.chatID(feature.Chat{GroupID: c}), true
@@ -96,7 +96,7 @@ func (a *addon) left(ctx context.Context, e feature.Event) {
 	if e.Members == nil || len(e.Members.Left) == 0 || e.Chat.GroupID == "" || !a.cfg.DMFromGroups {
 		return
 	}
-	group, _, _ := strings.Cut(e.Chat.GroupID, "/")
+	group := a.groupOf(e.Chat)
 	froms := map[string]bool{} // a topic's entry gave passes too
 	for _, c := range a.cfg.Chats {
 		if g, _, _ := strings.Cut(c, "/"); c != "all" && g == group {

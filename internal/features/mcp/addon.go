@@ -26,7 +26,7 @@ import (
 
 // addonConfig is a server's "addon" block: what an addon may do, and where.
 type addonConfig struct {
-	Chats     []string `json:"chats"` // group IDs, or "all"
+	Chats     []string `json:"chats"` // group and channel IDs, or "all"
 	DMs       bool     `json:"dms"`
 	Post      bool     `json:"post"`
 	React     bool     `json:"react"`
@@ -96,14 +96,40 @@ func envPrefix(server string) string {
 	}, server) + "_"
 }
 
-// telegramGroup is a Telegram group's ID, as the bot names it.
-var telegramGroup = regexp.MustCompile(`^-[0-9]{1,20}$`)
+// The IDs the addon block's chats may list besides Signal's: a Telegram
+// group's, a negative number; a Discord channel's, its snowflake after
+// discord:; and a Slack channel's, a public (C…) or private (G…) one,
+// after slack:. Each is as the bot writes the chat's GroupID.
+var (
+	telegramGroup  = regexp.MustCompile(`^-[0-9]{1,20}$`)
+	discordChannel = regexp.MustCompile(`^discord:[0-9]{17,20}$`)
+	slackChannel   = regexp.MustCompile(`^slack:[CG][A-Z0-9]{8,20}$`)
+
+	// A Discord or Slack channel's ID without its prefix, for a hint.
+	bareSnowflake = regexp.MustCompile(`^[0-9]{17,20}$`)
+	bareSlack     = regexp.MustCompile(`^[CG][A-Z0-9]{8,20}$`)
+)
 
 // isGroupID reports whether id is a group's ID: Signal's, 32 bytes in
-// base64, or Telegram's, a negative number.
+// base64; Telegram's; or a Discord or Slack channel's, with its network's
+// prefix.
 func isGroupID(id string) bool {
 	b, err := base64.StdEncoding.DecodeString(id)
-	return err == nil && len(b) == 32 || telegramGroup.MatchString(id)
+	return err == nil && len(b) == 32 || telegramGroup.MatchString(id) || discordChannel.MatchString(id) || slackChannel.MatchString(id)
+}
+
+// notGroupID says why id, in the addon block's chats, isn't a group's ID,
+// with a hint for a Discord or Slack channel's ID written without its
+// prefix.
+func notGroupID(id string) error {
+	shown := txt.Clamp(id, 60)
+	switch {
+	case bareSnowflake.MatchString(id):
+		return fmt.Errorf(`addon chats: %q isn't a group ID; for a Discord channel, write discord:%s`, shown, shown)
+	case bareSlack.MatchString(id):
+		return fmt.Errorf(`addon chats: %q isn't a group ID; for a Slack channel, write slack:%s`, shown, shown)
+	}
+	return fmt.Errorf(`addon chats: %q isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`, shown)
 }
 
 // check checks an addon block, whose raw keys are entry, and fills in its
@@ -127,7 +153,7 @@ func (a *addonConfig) check(entry map[string]json.RawMessage) error {
 		case c == "all" && len(a.Chats) > 1:
 			return errors.New(`addon chats: "all" goes alone`)
 		case c != "all" && !isGroupID(c):
-			return fmt.Errorf(`addon chats: %q isn't a group ID; copy the group's ID as Signal or Telegram shows it, or use "all"`, txt.Clamp(c, 60))
+			return notGroupID(c)
 		}
 	}
 	switch {
@@ -362,8 +388,21 @@ func (a *addon) allows(chat feature.Chat) bool {
 	if chat.GroupID == "" {
 		return a.cfg.DMs
 	}
-	group, _, _ := strings.Cut(chat.GroupID, "/") // a Telegram topic is in its group
-	return slices.Contains(a.cfg.Chats, "all") || slices.Contains(a.cfg.Chats, chat.GroupID) || slices.Contains(a.cfg.Chats, group)
+	return slices.Contains(a.cfg.Chats, "all") || slices.Contains(a.cfg.Chats, chat.GroupID) || slices.Contains(a.cfg.Chats, a.groupOf(chat))
+}
+
+// groupOf is the group chat, a group chat, is part of, as the addon
+// block's chats would list it: a Telegram topic's group, a Slack thread's
+// channel, a Discord thread's channel (Host.Within, while Discord has
+// said it); else chat's own.
+func (a *addon) groupOf(chat feature.Chat) string {
+	if a.host != nil {
+		if g := a.host.Within(chat); g != "" {
+			return g
+		}
+	}
+	group, _, _ := strings.Cut(chat.GroupID, "/")
+	return group
 }
 
 // pseudonym is prefix and HMAC(key, data), cut to 128 bits.

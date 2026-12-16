@@ -564,7 +564,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			a.networks = len(info.Networks) > 1
 			a.restore(k.doc.Addons[name])
 			if a.cfg.DMFromGroups && slices.Contains(a.cfg.Chats, "all") {
-				logx.Warnf("MCP server %s: dm_from_groups with chats \"all\" gives no DM pass: only people <NETWORK>_DM_USERS lets DM the bot get the DM; list the groups by ID", name)
+				logx.Warnf("MCP server %s: dm_from_groups with chats \"all\" gives no DM pass: only people <NETWORK>_DM_USERS lets DM the bot get the DM; list the groups or channels by ID", name)
 			}
 			gt.open(a)
 			k.addons = append(k.addons, a)

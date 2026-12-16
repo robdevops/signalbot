@@ -111,8 +111,9 @@ type Context struct {
 	// there with a report (Op.Report): the network may refuse a first DM
 	// (on Telegram until the person has started the bot; on Discord if
 	// they turned off DMs from the server's members). Someone the bot's
-	// <NETWORK>_DM_USERS doesn't let DM it gets one only in a group the
-	// addon block's chats lists by ID (never "all"), and then it is
+	// <NETWORK>_DM_USERS doesn't let DM it gets one only in a group or
+	// channel the addon block's chats lists by ID (never "all"), or a
+	// topic or thread in one, and then it is
 	// offered, not yet leased: a DM pass, with which what they send there
 	// reaches this addon alone (its direct commands, buttons and
 	// watches), for 24 hours from their last use of it, is given only if
@@ -128,14 +129,16 @@ type Context struct {
 	DM string `json:"dm,omitempty"`
 	// DMLink is a group direct command's or press's, with dm_from_groups,
 	// whether or not DM is there: a link that opens a DM with the bot,
-	// where the network has one; "" elsewhere (Signal, Slack), where the
-	// addon says it in words. For telling someone how to reach the bot
-	// when a DM couldn't be sent, or DM is absent. On Telegram it is
+	// where the network has one; "" elsewhere (Signal), where the addon
+	// says it in words. For telling someone how to reach the bot when a
+	// DM couldn't be sent, or DM is absent. On Telegram it is
 	// https://t.me/<bot>, which opens the bot's chat with its Start
 	// button; add ?start=<command> (letters, digits and _, as Telegram
 	// allows) and pressing Start sends /<command> there, so the person
 	// needn't type it. On Discord it is https://discord.com/users/<bot
-	// id>, the bot's profile, with its Message button.
+	// id>, the bot's profile, with its Message button. On Slack it is
+	// https://slack.com/app_redirect?app=<app id>&team=<workspace id>,
+	// the bot's App Home, whose Messages tab is its DM.
 	DMLink string `json:"dmLink,omitempty"`
 }
 

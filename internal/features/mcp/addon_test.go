@@ -31,11 +31,14 @@ import (
 	"github.com/robdevops/signalbot/internal/kit/logx"
 )
 
-// Group IDs as Signal names them, and a Telegram one.
+// Group IDs as Signal names them, a Telegram one, and a Discord and a
+// Slack channel's.
 var (
-	groupA   = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
-	groupB   = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32))
-	telegram = "-1001234567890"
+	groupA    = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	groupB    = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32))
+	telegram  = "-1001234567890"
+	discordCh = "discord:123456789012345678"
+	slackCh   = "slack:C0123ABCDE"
 )
 
 // addonTools is what the fake addon lists: who each tool is for, by its
@@ -278,13 +281,13 @@ func TestCoreSettingsAreTheDocs(t *testing.T) {
 }
 
 func TestAddonLoad(t *testing.T) {
-	s, err := load(writeConfig(t, `{"mcpServers":{"game":`+addonServer("addon", `{"chats":["`+groupA+`","`+telegram+`"],"dms":true}`, direct)+`,`+
+	s, err := load(writeConfig(t, `{"mcpServers":{"game":`+addonServer("addon", `{"chats":["`+groupA+`","`+telegram+`","`+discordCh+`","`+slackCh+`","slack:G0PRIVATE1"],"dms":true}`, direct)+`,`+
 		`"all":`+addonServer("addon", `{"chats":["all"],"watch_max":"48h","rate":{"per_minute":6},"model":{"per_hour":5}}`, "")+`,`+
 		`"ask":`+addonServer("addon", `{"model":{}}`, "")+`}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := s["game"].Addon; a == nil || !a.DMs || len(a.Chats) != 2 || a.watchMax != time.Hour || a.Rate != (rateConfig{40, 10}) || a.Model != nil ||
+	if a := s["game"].Addon; a == nil || !a.DMs || len(a.Chats) != 5 || a.watchMax != time.Hour || a.Rate != (rateConfig{40, 10}) || a.Model != nil ||
 		!s["game"].ChatCommands["play"].Direct {
 		t.Fatalf("game: %+v", s["game"])
 	}
@@ -303,7 +306,13 @@ func TestAddonLoad(t *testing.T) {
 		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all"],"post":true,"dm_from_groups":true}}}}`: `: MCP server "geo": addon dm_from_groups: it needs "dms": true, as what it starts goes on in the person's DM`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all"],"dms":true,"dm_from_groups":true}}}}`:  `: MCP server "geo": addon dm_from_groups: it needs "post": true, as it reaches the person's DM by posting there`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"perMinute":1}}}}}`:                            `: MCP server "geo": addon rate: unknown setting "perMinute" (settings are per_minute, burst)`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["Family"]}}}}`:                                `: MCP server "geo": addon chats: "Family" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or use "all"`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["Family"]}}}}`:                                `: MCP server "geo": addon chats: "Family" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["123456789012345678"]}}}}`:                    `: MCP server "geo": addon chats: "123456789012345678" isn't a group ID; for a Discord channel, write discord:123456789012345678`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["C0123ABCDE"]}}}}`:                            `: MCP server "geo": addon chats: "C0123ABCDE" isn't a group ID; for a Slack channel, write slack:C0123ABCDE`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["discord:12345"]}}}}`:                         `: MCP server "geo": addon chats: "discord:12345" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["slack:D0123ABCDE"]}}}}`:                      `: MCP server "geo": addon chats: "slack:D0123ABCDE" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["slack:C0123ABCDE/1700000000.000100"]}}}}`:    `: MCP server "geo": addon chats: "slack:C0123ABCDE/1700000000.000100" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["slack:c0123abcde"]}}}}`:                      `: MCP server "geo": addon chats: "slack:c0123abcde" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all","` + groupA + `"]}}}}`:                  `: MCP server "geo": addon chats: "all" goes alone`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"watch_max":"49h"}}}}`:                                 `: MCP server "geo": addon watch_max: "49h" isn't a time from 1s to 48h, such as 1h or 30m`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"burst":-1}}}}}`:                               `: MCP server "geo": addon rate: per_minute and burst can't be below 0`,
