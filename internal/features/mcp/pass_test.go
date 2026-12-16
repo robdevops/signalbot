@@ -685,3 +685,92 @@ func TestDMPassChannels(t *testing.T) {
 		t.Fatal("a pass held after leaving the channel that gave it")
 	}
 }
+
+// A Discord thread listed by its own ID gives its passes as a listed
+// channel does, and someone leaving the server, which Discord tells as
+// leaving each of its channels but not their threads, takes back a pass
+// the thread gave once the bot knows what channel the thread is in.
+func TestDMPassThreadListedLeft(t *testing.T) {
+	ctx := context.Background()
+	thread := feature.Chat{GroupID: "discord:323456789012345678"}
+	c := &pressConn{result: `{"content":[]}`}
+	a, b, h, _ := passKeeper(t, c)
+	a.cfg.Chats, b.cfg.Chats = []string{thread.GroupID}, nil
+	h.Nest = func(chat feature.Chat) string {
+		if chat == thread {
+			return discordCh
+		}
+		return ""
+	}
+	a.direct(ctx, in(thread, "/story"), "story", storyCmd, "")
+	take(t, a, h, aliceDM)
+	if !h.Passed(aliceDM) || a.leases[a.chatID(aliceDM)].Pass != a.chatID(thread) {
+		t.Fatalf("lease %+v", a.leases[a.chatID(aliceDM)])
+	}
+	alice := feature.Person{ID: "alice-id"}
+	h.Event(ctx, feature.Event{Chat: feature.Chat{GroupID: "discord:223456789012345678"}, Members: &feature.Members{Left: []feature.Person{alice}}})
+	if !h.Passed(aliceDM) {
+		t.Fatal("a pass taken back for another channel")
+	}
+	h.Event(ctx, feature.Event{Chat: feature.Chat{GroupID: discordCh}, Members: &feature.Members{Left: []feature.Person{alice}}})
+	if h.Passed(aliceDM) {
+		t.Fatal("a pass held after leaving the server the thread is in")
+	}
+}
+
+// At startup the saved state is restored before Discord has said what
+// channel any thread is in: a watch and a button press in a thread of a
+// listed channel are kept then, and work once it has; one in a thread that
+// turns out not to be in a listed channel is kept but not used. A Discord
+// chat with no Discord channel listed, or another network's unlisted
+// group, is dropped as before.
+func TestRestoreUnknownThread(t *testing.T) {
+	thread := feature.Chat{GroupID: "discord:323456789012345678"}
+	c := &pressConn{result: `{"content":[]}`}
+	a, h, clk := passAddon(c)
+	a.cfg.Chats = []string{discordCh}
+	now := clk.now()
+	id := a.chatID(thread)
+	st := addonState{
+		Leases:  map[string]lease{id: {Chat: thread, Expires: now.Add(time.Hour)}},
+		Watches: []watch{{ID: "w", Chat: id, Pattern: `\bguess \d+`, Tool: "guess", Until: now.Add(time.Hour)}},
+		Presses: []pressPost{{Chat: thread, Sent: 200, Tool: "press", Expires: now.Add(time.Hour), ChatID: id}},
+	}
+	a.restore(st) // Nest unset: Discord hasn't said yet
+	if len(a.watches[thread.Key()]) != 1 || len(a.presses) != 1 {
+		t.Fatalf("watches %+v presses %+v", a.watches, a.presses)
+	}
+	if a.allows(thread) {
+		t.Fatal("an unknown thread allowed")
+	}
+	h.Nest = func(chat feature.Chat) string {
+		if chat == thread {
+			return discordCh
+		}
+		return ""
+	}
+	if !a.allows(thread) {
+		t.Fatal("the thread, now known, not allowed")
+	}
+
+	for _, chats := range [][]string{{slackCh}, {groupA}} {
+		b, _, _ := passAddon(c)
+		b.cfg.Chats = chats
+		b.restore(st)
+		if len(b.watches) != 0 || len(b.presses) != 0 {
+			t.Errorf("chats %v: restored %+v %+v", chats, b.watches, b.presses)
+		}
+	}
+	other := feature.Chat{GroupID: groupB}
+	oid := a.chatID(other)
+	d, _, _ := passAddon(c)
+	d.cfg.Chats = []string{discordCh}
+	d.restore(addonState{
+		Leases:  map[string]lease{oid: {Chat: other, Expires: now.Add(time.Hour)}},
+		Watches: []watch{{ID: "w", Chat: oid, Pattern: `\bguess \d+`, Tool: "guess", Until: now.Add(time.Hour)}},
+		Presses: []pressPost{{Chat: other, Sent: 200, Tool: "press", Expires: now.Add(time.Hour), ChatID: oid}},
+	})
+	if len(d.watches) != 0 || len(d.presses) != 0 {
+		t.Errorf("an unlisted group's restored %+v %+v", d.watches, d.presses)
+	}
+}

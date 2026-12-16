@@ -92,6 +92,8 @@ type channel struct {
 	overwrites             []overwrite
 }
 
+var _ bot.Nester = (*Client)(nil)
+
 // Within is the channel that chat, a thread, is in, as the gateway said
 // (Host.Within); "" for a channel, a DM, or a thread whose channel it
 // didn't say. It never blocks.

@@ -391,6 +391,22 @@ func (a *addon) allows(chat feature.Chat) bool {
 	return slices.Contains(a.cfg.Chats, "all") || slices.Contains(a.cfg.Chats, chat.GroupID) || slices.Contains(a.cfg.Chats, a.groupOf(chat))
 }
 
+// mayAllow reports whether the addon may be used in chat, or may be once
+// its network says what chat is in: a Discord thread is known to be in a
+// channel only once the gateway has said so, which at startup, when the
+// saved state is restored, it hasn't yet. What is kept on that doubt is
+// checked with allows again when used, so an unlisted thread's watch or
+// button only waits out its time.
+func (a *addon) mayAllow(chat feature.Chat) bool {
+	if a.allows(chat) {
+		return true
+	}
+	if !strings.HasPrefix(chat.GroupID, "discord:") || a.host == nil || a.host.Within(chat) != "" {
+		return false
+	}
+	return slices.ContainsFunc(a.cfg.Chats, discordChannel.MatchString)
+}
+
 // groupOf is the group chat, a group chat, is part of, as the addon
 // block's chats would list it: a Telegram topic's group, a Slack thread's
 // channel, a Discord thread's channel (Host.Within, while Discord has

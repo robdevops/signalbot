@@ -99,7 +99,11 @@ func (a *addon) left(ctx context.Context, e feature.Event) {
 	group := a.groupOf(e.Chat)
 	froms := map[string]bool{} // a topic's entry gave passes too
 	for _, c := range a.cfg.Chats {
-		if g, _, _ := strings.Cut(c, "/"); c != "all" && g == group {
+		if c == "all" {
+			continue
+		}
+		// a Discord thread listed by its own ID is in the channel left
+		if g, _, _ := strings.Cut(c, "/"); g == group || a.host != nil && a.host.Within(feature.Chat{GroupID: c}) == group {
 			froms[a.chatID(feature.Chat{GroupID: c})] = true
 		}
 	}
