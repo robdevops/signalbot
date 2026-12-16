@@ -363,7 +363,19 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	a.mu.Lock()
 	l, ok := a.leases[o.Chat]
 	of := a.offered(o.Chat, now) // a DM pass offered there: its post may go, and give it
+	if of != nil {
+		// Counted at once, under the lock it was found under, so the
+		// offer isn't forgotten (callEnded's grace) while this is built.
+		of.posts++
+	}
 	a.mu.Unlock()
+	if of != nil {
+		defer func() {
+			if why != "" {
+				a.postDone(of) // refused: not sent under it after all
+			}
+		}()
+	}
 	leased := ok && now.Before(l.Expires)
 	if of != nil {
 		l.Chat, leased = of.dm, true // for this post alone: nothing is leased or kept
@@ -396,9 +408,6 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 		return "empty posts"
 	case !again && !a.posts.allow(l.Chat.Key(), now):
 		return "posts over the rate limit"
-	}
-	if of != nil {
-		a.postOffered(of)
 	}
 	a.send(o.Chat, out)
 	return ""
@@ -527,14 +536,17 @@ func (a *addon) mail(id string, out *outgoing) {
 		// A post with a report is tried once, unless it was dropped as the
 		// bot stops: that one is posted after the restart, and reported then.
 		report := out.report != "" && (!dropped || !a.host.Stopping())
+		// A DM pass offered is given by the post sent, before the ops held
+		// for it (buttons) are applied, so they go under the pass; or else,
+		// maybe, by its report's answer.
+		if out.offer != nil && !dropped {
+			a.taken(id, out.offer)
+		}
 		a.sent(a.logFor(p.Chat), out.ops, !dropped, report)
-		// A DM pass offered is given by the post sent; or else, maybe, by
-		// its report's answer.
 		var of *offer
 		switch {
 		case out.offer == nil:
 		case !dropped:
-			a.taken(id, out.offer)
 			a.postDone(out.offer)
 		case report:
 			of = out.offer

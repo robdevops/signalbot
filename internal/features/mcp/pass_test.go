@@ -574,3 +574,33 @@ func TestDMPassLeft(t *testing.T) {
 		t.Fatal("no pass given again")
 	}
 }
+
+// A buttons op held for the first post to a DM a pass is offered in, while
+// that post is being sent, is applied once it is sent, under the pass it
+// gave: the edit is marked Pass, so the DM gate lets it through.
+func TestDMPassHeldButtons(t *testing.T) {
+	ctx := context.Background()
+	c := &pressConn{result: `{"content":[]}`}
+	a, h, _ := passAddon(c)
+	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+	dm := a.chatID(aliceDM)
+	if why := a.apply(ext.Op{ID: "p1", Op: "post", Chat: dm, Text: "Chapter one.", Buttons: [][]ext.Button{startRow}, OnPress: "press"}); why != "" {
+		t.Fatal(why)
+	}
+	done := [][]ext.Button{{{Label: "Read on", Data: "next"}}}
+	if why := a.apply(ext.Op{ID: "b1", Op: "buttons", Chat: dm, Post: "p1", Buttons: done, Text: "Chapter one, edited."}); why != "" {
+		t.Fatalf("buttons op: %s", why)
+	}
+	ps := h.Posts()
+	if len(ps) != 1 {
+		t.Fatalf("the buttons op wasn't held: posts %+v", ps)
+	}
+	ps[0].OnSent([]int64{900}, false)
+	if !a.passHeld(aliceDM) {
+		t.Fatal("no pass")
+	}
+	ps = h.Posts()
+	if len(ps) != 2 || ps[1].Edit != 900 || ps[1].Text != "Chapter one, edited." || !ps[1].Pass {
+		t.Fatalf("the held edit: %+v", ps[len(ps)-1])
+	}
+}

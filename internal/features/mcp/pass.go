@@ -310,13 +310,6 @@ func (a *addon) offering(chat feature.Chat) bool {
 	return a.offers[id] != nil
 }
 
-// postOffered counts a post under o, about to be sent.
-func (a *addon) postOffered(o *offer) {
-	a.mu.Lock()
-	o.posts++
-	a.mu.Unlock()
-}
-
 // taken gives the pass o offered, on the DM whose pseudonym is id: a post
 // under it was sent there, or its report's result says the addon offered
 // the DM link instead. Not if it was forgotten meanwhile, such as when
