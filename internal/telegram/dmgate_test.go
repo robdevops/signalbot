@@ -381,7 +381,7 @@ func TestDMPass(t *testing.T) {
 	if !strings.Contains(logs.String(), "Telegram: a DM from 2222222 ignored: TELEGRAM_DM_USERS doesn't allow it") {
 		t.Errorf("RefuseDM logged %q", logs)
 	}
-	for _, who := range []string{"1087968824", "136817688"} {
+	for _, who := range []string{"1087968824", "136817688", "777000"} {
 		if c.passed(feature.Chat{User: who}) || c.Passable(feature.Chat{User: who}) {
 			t.Errorf("%s may hold a pass", who)
 		}

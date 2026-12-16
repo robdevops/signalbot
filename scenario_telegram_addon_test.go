@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // An addon with dm_from_groups, its chats listing the group by ID, gives
@@ -58,9 +57,11 @@ func TestTelegramAddonDMPass(t *testing.T) {
 	h.waitFor("the addon's answer in Bob's DM", func() bool { return toBob() == 1 })
 	h.send("message", tgFromBob+","+inBobDM+`,"text":"hello, what's the weather?"`)
 	h.send("message", tgFromBob+","+inBobDM+`,"text":"/intro"`)
-	h.waitFor("the DMs handled", func() bool { return strings.Count(h.logText(), "received dm") >= 1 })
-	time.Sleep(200 * time.Millisecond)
-	if n := toBob(); n != 1 {
+	// The DM's messages are handled in order in its slot, so once this one
+	// is answered, the two before it were handled, and refused.
+	h.send("message", tgFromBob+","+inBobDM+`,"text":"/game on"`)
+	h.waitFor("the DMs handled", func() bool { return toBob() >= 2 })
+	if n := toBob(); n != 2 {
 		t.Fatalf("%d sends to Bob", n)
 	}
 	if n := len(h.requests()); n != 0 {

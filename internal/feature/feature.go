@@ -335,8 +335,8 @@ type PassHooks struct {
 	// Passed reports whether chat, a DM, holds a pass now. It runs on a
 	// network's reader goroutine: it must not block or call the network.
 	Passed func(chat Chat) bool
-	// Message sees an addressed message or edit marked Pass, in its chat's
-	// slot. It takes it with an Action that answers or is Done; a zero
+	// Message sees each message or edit marked Pass (the networks hand
+	// one on addressed, as an allowed DM is), in its chat's slot. It takes it with an Action that answers or is Done; a zero
 	// one, or one that would only ask the model (ToolChoice), leaves it
 	// untaken.
 	Message func(ctx context.Context, m Message) Action

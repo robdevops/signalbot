@@ -79,6 +79,46 @@ func (k *keeper) holders(chat feature.Chat) []*addon {
 	return out
 }
 
+// left drops the DM passes that e's group gave each person e says left
+// it (left, or removed, kicked or banned): a pass, though renewed by use
+// in the DM, lasts no longer than its holder's place in the group that
+// gave it, as far as the network tells. Each drop is logged on ctx's log,
+// the group's, naming no one. The lease itself stays, so the addon's
+// posts there go only while the DM gate allows them.
+func (a *addon) left(ctx context.Context, e feature.Event) {
+	if e.Members == nil || len(e.Members.Left) == 0 || e.Chat.GroupID == "" || !a.cfg.DMFromGroups {
+		return
+	}
+	group, _, _ := strings.Cut(e.Chat.GroupID, "/")
+	froms := map[string]bool{} // a topic's entry gave passes too
+	for _, c := range a.cfg.Chats {
+		if g, _, _ := strings.Cut(c, "/"); c != "all" && g == group {
+			froms[a.chatID(feature.Chat{GroupID: c})] = true
+		}
+	}
+	if len(froms) == 0 {
+		return
+	}
+	dropped := 0
+	a.mu.Lock()
+	for _, p := range e.Members.Left {
+		if p.ID == "" {
+			continue
+		}
+		id := a.chatID(feature.Chat{User: p.ID})
+		if l, ok := a.leases[id]; ok && froms[l.Pass] {
+			l.Pass = ""
+			a.leases[id] = l
+			dropped++
+		}
+	}
+	a.mu.Unlock()
+	if dropped > 0 {
+		a.changed()
+		logx.Ctx(ctx).Infof("MCP server %s: %d DM pass(es) taken back: left the group", a.server, dropped)
+	}
+}
+
 // passed reports whether any addon holds a live DM pass on chat. A
 // network asks it on its reader goroutine: it only reads memory.
 func (k *keeper) passed(chat feature.Chat) bool {

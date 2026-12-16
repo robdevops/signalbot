@@ -142,6 +142,7 @@ func passKeeper(t *testing.T, c conn) (a, b *addon, h *featuretest.Host, clk *cl
 	if err := h.OnPassed(feature.PassHooks{Passed: k.passed, Message: k.passMessage, Press: k.passPress, Event: k.passEvent}); err != nil {
 		t.Fatal(err)
 	}
+	h.OnEvent(k.event)
 	return a, b, h, clk
 }
 
@@ -153,8 +154,9 @@ func TestDMPassRouting(t *testing.T) {
 	ctx := context.Background()
 	until := time.Date(2026, 1, 2, 5, 0, 0, 0, time.UTC).Format(time.RFC3339)
 	c := &pressConn{result: `{"content":[{"type":"text","text":"Chapter one."}]}`}
-	a, _, h, _ := passKeeper(t, c)
+	a, b, h, _ := passKeeper(t, c)
 	a.cfg.Watch, a.cfg.watchMax = true, time.Hour
+	b.cfg.Watch, b.cfg.watchMax = true, time.Hour
 	if h.Passed(aliceDM) {
 		t.Fatal("passed before any pass")
 	}
@@ -196,6 +198,24 @@ func TestDMPassRouting(t *testing.T) {
 	}
 	if _, ok := h.PassPress(ctx, feature.Press{Chat: aliceDM, By: feature.Person{ID: "alice-id"}, Sent: 401, Data: "x"}); ok {
 		t.Error("a press under no post of its taken")
+	}
+
+	// Another addon, holding no pass there, gets none of it, even under
+	// its own post or watch in that DM (leased, as if from before).
+	b.lease(aliceDM)
+	b.keepPress(pressPost{Chat: aliceDM, Sent: 500, Tool: "cmd", Single: true})
+	if _, ok := h.PassPress(ctx, feature.Press{Chat: aliceDM, By: feature.Person{ID: "alice-id"}, Sent: 500, Data: "x"}); ok {
+		t.Error("a press under another addon's post taken")
+	}
+	if b.watch(ctx, in(aliceDM, "/other"), ext.Watch{ID: "w", Until: until, Tool: "cmd", Replies: true, Reactions: true}) == nil {
+		t.Fatal("another addon's watch refused")
+	}
+	b.replied(aliceDM, []int64{600})
+	if h.PassEvent(ctx, feature.Event{Chat: aliceDM, By: feature.Person{ID: "alice-id"}, Reaction: &feature.Reaction{Emoji: "👍", Bot: true, Sent: 600}}) {
+		t.Error("a reaction to another addon's message taken")
+	}
+	if got := h.PassMessage(ctx, in(aliceDM, "a reply")); !got.Done {
+		t.Errorf("the holder's reply watch lost the message: %+v", got)
 	}
 }
 
@@ -316,5 +336,44 @@ func TestDMPassRegistered(t *testing.T) {
 	_, log := startAddon(t, `{"mcpServers":{"game":`+addonServer("addon", `{"chats":["all"],"dms":true,"post":true,"dm_from_groups":true}`, direct)+`}}`)
 	if !strings.Contains(log.String(), `MCP server game: dm_from_groups with chats "all" gives no DM pass`) {
 		t.Errorf("log %q", log.String())
+	}
+}
+
+// Leaving the group that gave a pass (left, removed, kicked or banned, as
+// the network reports it) takes the pass back, though the lease stays;
+// leaving another group, or someone else leaving, doesn't.
+func TestDMPassLeft(t *testing.T) {
+	var log logx.Buffer
+	t.Cleanup(logx.SetOutput(&log, &log, true))
+	ctx := context.Background()
+	c := &pressConn{result: `{"content":[]}`}
+	a, _, h, _ := passKeeper(t, c)
+	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+	alice := feature.Person{ID: "alice-id", Name: "Alice"}
+	bob := feature.Person{ID: "bob-id", Name: "Bob"}
+	h.Event(ctx, feature.Event{Chat: inB, Members: &feature.Members{Left: []feature.Person{alice}}})
+	h.Event(ctx, feature.Event{Chat: inA, Members: &feature.Members{Left: []feature.Person{bob}, Joined: []feature.Person{alice}}})
+	if !h.Passed(aliceDM) {
+		t.Fatal("a pass taken back for another group, or another person")
+	}
+	h.Event(ctx, feature.Event{Chat: inA, Members: &feature.Members{Left: []feature.Person{bob, alice}}})
+	if h.Passed(aliceDM) {
+		t.Fatal("a pass held after leaving the group that gave it")
+	}
+	if got := h.PassMessage(ctx, in(aliceDM, "/story")); !got.IsZero() {
+		t.Fatalf("a taken-back pass's command taken: %+v", got)
+	}
+	a.mu.Lock()
+	_, leased := a.leases[a.chatID(aliceDM)]
+	a.mu.Unlock()
+	if !leased {
+		t.Error("the lease went with the pass")
+	}
+	if out := log.String(); !strings.Contains(out, "1 DM pass(es) taken back: left the group") || strings.Contains(out, "alice") {
+		t.Errorf("logged %q", out)
+	}
+	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "") // back in the group, a use gives it again
+	if !h.Passed(aliceDM) {
+		t.Fatal("no pass given again")
 	}
 }

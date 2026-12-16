@@ -602,7 +602,13 @@ func merge(msgs []feature.Message) (feature.Message, string) {
 func (b *Bot) load(ctx context.Context, r Incoming) (feature.Message, bool) {
 	key := r.Chat.Key()
 	l := logx.Ctx(ctx)
-	msg, ok := r.Load(ctx, func(name, id string) { b.chats.Learn(key, name, id) })
+	var names [][2]string // learnt once it is known not to be a pass's, which never reaches the model
+	msg, ok := r.Load(ctx, func(name, id string) { names = append(names, [2]string{name, id}) })
+	if !msg.Pass {
+		for _, n := range names {
+			b.chats.Learn(key, n[0], n[1])
+		}
+	}
 	if !ok || !msg.Addressed {
 		return msg, ok // only one that arrived before the bot's ID was known can be unaddressed
 	}

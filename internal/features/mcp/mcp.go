@@ -187,14 +187,7 @@ func Register(h feature.Host) error {
 				return "", false
 			})
 		}
-		h.OnEvent(func(ctx context.Context, e feature.Event) string {
-			for _, a := range k.addons {
-				if a.reacted(ctx, e) {
-					break
-				}
-			}
-			return ""
-		})
+		h.OnEvent(k.event)
 		if slices.ContainsFunc(k.addons, func(a *addon) bool { return a.cfg.DMFromGroups }) {
 			if err := h.OnPassed(feature.PassHooks{Passed: k.passed, Message: k.passMessage, Press: k.passPress, Event: k.passEvent}); err != nil {
 				logx.Errorf("addons' DM passes are off: %v", err)

@@ -827,8 +827,9 @@ func (c *Client) Reachable(ctx context.Context, chat feature.Chat) bool {
 
 // noPerson are the accounts Telegram writes a group message's sender as
 // when no person is shown, which no bot can DM: GroupAnonymousBot (an
-// anonymous admin) and Channel_Bot (a message sent as a channel).
-var noPerson = map[string]bool{"1087968824": true, "136817688": true}
+// anonymous admin), Channel_Bot (a message sent as a channel) and the
+// service account a linked channel's posts are forwarded as (777000).
+var noPerson = map[string]bool{"1087968824": true, "136817688": true, "777000": true}
 
 // member reports whether user is in group, by getChatMember, logging a
 // failure.
