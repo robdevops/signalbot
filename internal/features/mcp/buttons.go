@@ -173,7 +173,7 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 		log.Debugf("MCP server %s: buttons left as they are: the answer's text was lost in a restart, and the op has none", a.server)
 		return ""
 	}
-	a.host.Post(feature.Post{Chat: p.Chat, Text: text, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
+	a.host.Post(a.passOn(feature.Post{Chat: p.Chat, Text: text, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
 		if dropped || len(sent) == 0 {
 			return
 		}
@@ -189,7 +189,7 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 			}
 		}
 		a.changed()
-	}})
+	}}))
 	return ""
 }
 

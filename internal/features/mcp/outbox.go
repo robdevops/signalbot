@@ -523,7 +523,7 @@ func (a *addon) mail(id string, out *outgoing) {
 		}
 		a.mailNext(id)
 	}
-	a.host.Post(p)
+	a.host.Post(a.passOn(p))
 }
 
 // mailNext mails the next post held for the chat whose pseudonym is id, if

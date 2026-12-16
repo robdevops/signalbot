@@ -195,6 +195,11 @@ func Register(h feature.Host) error {
 			}
 			return ""
 		})
+		if slices.ContainsFunc(k.addons, func(a *addon) bool { return a.cfg.DMFromGroups }) {
+			if err := h.OnPassed(feature.PassHooks{Passed: k.passed, Message: k.passMessage, Press: k.passPress, Event: k.passEvent}); err != nil {
+				logx.Errorf("addons' DM passes are off: %v", err)
+			}
+		}
 		h.Go(k.run)
 	}
 	return nil
@@ -565,6 +570,9 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			a.host, a.changed, a.dirty = h, k.changed, c.(*stdioConn).updated
 			a.networks = len(info.Networks) > 1
 			a.restore(k.doc.Addons[name])
+			if a.cfg.DMFromGroups && slices.Contains(a.cfg.Chats, "all") {
+				logx.Warnf("MCP server %s: dm_from_groups with chats \"all\" gives no DM pass: only people <NETWORK>_DM_USERS lets DM the bot get the DM; list the groups by ID", name)
+			}
 			gt.open(a)
 			k.addons = append(k.addons, a)
 		}
@@ -773,6 +781,9 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		logx.Warnf("MCP server %s: chat command skipped: %v", server, err)
 		return ""
 	}
+	if c.Direct && a != nil {
+		a.cmds[name] = run // what a DM pass lets its holder run
+	}
 	if c.Fallback && c.Direct && a == nil {
 		fallback := func(ctx context.Context, m feature.Message, word, args string) feature.Action {
 			switch {
@@ -803,6 +814,9 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		}
 		h.Describe(alias, "") // the menus list the command once, by its own name
 		aliases = append(aliases, "/"+alias)
+		if c.Direct && a != nil {
+			a.cmds[alias] = run
+		}
 	}
 	if c.Direct && plain != nil && plain.again != nil {
 		plain.again.add(plain, name, c)

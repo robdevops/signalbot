@@ -172,6 +172,9 @@ func (a *addon) restore(s addonState) {
 	}
 	for id, l := range s.Leases { // a lapsed one only names a live watch's chat: posts need it unexpired
 		if now.Before(l.Expires) || watched[id] {
+			if !a.keepPass(l.Pass) { // the permission, or the group, gone: the lease stays, the pass doesn't
+				l.Pass = ""
+			}
 			a.leases[id] = l
 		}
 	}

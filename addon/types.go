@@ -107,9 +107,13 @@ type Context struct {
 	// what the command started where the group isn't disturbed. Post
 	// there with a report (Op.Report): the network may refuse a first DM
 	// (on Telegram until the person has started the bot; on Discord if
-	// they turned off DMs from the server's members). Absent where the
-	// bot may not DM them (its <NETWORK>_DM_USERS), in a DM, for a
-	// message a schedule delivered, and in every other call.
+	// they turned off DMs from the server's members). Someone the bot's
+	// <NETWORK>_DM_USERS doesn't let DM it gets one only in a group the
+	// addon block's chats lists by ID (never "all"): a DM pass, with which
+	// what they send there reaches this addon alone (its direct commands,
+	// buttons and watches), for 24 hours from their last use of it.
+	// Absent where the bot may not DM them, in a DM, for a message a
+	// schedule delivered, and in every other call.
 	DM string `json:"dm,omitempty"`
 	// DMLink is a group direct command's or press's, with dm_from_groups,
 	// whether or not DM is there: a link that opens a DM with the bot,

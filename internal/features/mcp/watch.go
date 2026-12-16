@@ -79,6 +79,11 @@ type claim struct {
 type lease struct {
 	Chat    feature.Chat `json:"chat"`
 	Expires time.Time    `json:"expires"`
+	// Pass, for a DM, is the c_… pseudonym of the group, as the addon
+	// block's chats lists it by ID, whose command or press gave the DM's
+	// person a DM pass for this addon (dm_from_groups), which lasts as the
+	// lease does; "" for none.
+	Pass string `json:"pass,omitempty"`
 }
 
 // match is a message a watch took, for the watch worker.
@@ -116,7 +121,7 @@ func (a *addon) reacted(ctx context.Context, e feature.Event) bool {
 		}
 	}
 	if tool != "" {
-		a.leases[a.chatID(e.Chat)] = lease{e.Chat, now.Add(leaseLife)}
+		a.renewLocked(e.Chat, now)
 	}
 	a.mu.Unlock()
 	if tool == "" {
@@ -139,13 +144,26 @@ const (
 	maxTries = 3
 )
 
-// lease lets the addon post in chat for the next leaseLife.
+// lease lets the addon post in chat for the next leaseLife, keeping its
+// DM pass, if it holds a live one.
 func (a *addon) lease(chat feature.Chat) {
-	id := a.chatID(chat)
+	now := a.now()
 	a.mu.Lock()
-	a.leases[id] = lease{chat, a.now().Add(leaseLife)}
+	a.renewLocked(chat, now)
 	a.mu.Unlock()
 	a.changed()
+}
+
+// renewLocked leases chat for leaseLife from now. A live lease's DM pass
+// is kept, so it lasts leaseLife from the person's last use of the addon;
+// a lapsed one's is gone. a.mu is held.
+func (a *addon) renewLocked(chat feature.Chat, now time.Time) {
+	id := a.chatID(chat)
+	l := lease{Chat: chat, Expires: now.Add(leaseLife)}
+	if old, ok := a.leases[id]; ok && now.Before(old.Expires) {
+		l.Pass = old.Pass
+	}
+	a.leases[id] = l
 }
 
 // watch makes the watch spec asks for in m's chat, after the command,
@@ -335,7 +353,7 @@ func (a *addon) claim(ctx context.Context, m feature.Message) feature.Action {
 	if _, ok := a.claims[c]; !ok {
 		a.claims[c] = claim{c, got.tool, now.Unix(), now.Add(claimLife)}
 	}
-	a.leases[a.chatID(m.Chat)] = lease{m.Chat, now.Add(leaseLife)}
+	a.renewLocked(m.Chat, now)
 	a.mu.Unlock()
 	a.changed()
 	select {
