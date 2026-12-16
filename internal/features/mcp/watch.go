@@ -92,7 +92,10 @@ type match struct {
 	// reaction, for a reaction a watch took: the call's arguments are it,
 	// and msg is the message reacted to, from the reactor.
 	reaction *feature.Reaction
-	log      logx.L // for its chat's lines: the log of the core's work for the message
+	// report, for a post's report: the call's arguments are it, with no
+	// context, and msg names only the post's chat.
+	report *ext.Report
+	log    logx.L // for its chat's lines: the log of the core's work for the message
 }
 
 // reacted passes a reaction to one of the addon's own messages to the
@@ -462,20 +465,24 @@ func (a *addon) work(ctx context.Context) {
 
 // forward calls m's tool with its text and context, and puts the reaction
 // the result asks for on it, and reports whether the call found the server
-// down. Only the call's outcome, time and size are logged.
+// down. A post's report has no context, and its result only a watch, when
+// the post was sent. Only the call's outcome, time and size are logged.
 func (a *addon) forward(ctx context.Context, m match) (down bool) {
-	c := a.context(m.msg, m.at)
-	if m.first != 0 {
-		c.Sent = m.first
+	params := map[string]any{"name": m.tool, "arguments": args(m)}
+	what := "a watch"
+	if m.report == nil {
+		c := a.context(m.msg, m.at)
+		if m.first != 0 {
+			c.Sent = m.first
+		}
+		params["_meta"] = map[string]any{ext.KeyContext: c}
+	} else {
+		what = "a report"
 	}
 	ctx, cancel := context.WithTimeout(ctx, directTimeout)
 	defer cancel()
 	start := time.Now()
-	res, err := a.conn.call(ctx, "tools/call", map[string]any{
-		"name":      m.tool,
-		"arguments": args(m),
-		"_meta":     map[string]any{ext.KeyContext: c},
-	})
+	res, err := a.conn.call(ctx, "tools/call", params)
 	var r toolResult
 	outcome := "ok"
 	switch {
@@ -486,11 +493,11 @@ func (a *addon) forward(ctx context.Context, m match) (down bool) {
 	case r.IsError:
 		outcome = "an error result"
 	}
-	m.log.Infof("MCP server %s: a watch called %s: %s in %dms, %d bytes", a.server, m.tool, outcome, time.Since(start).Milliseconds(), len(res))
-	if outcome == "ok" && r.Meta.Watch != nil {
+	m.log.Infof("MCP server %s: %s called %s: %s in %dms, %d bytes", a.server, what, m.tool, outcome, time.Since(start).Milliseconds(), len(res))
+	if outcome == "ok" && r.Meta.Watch != nil && (m.report == nil || m.report.Sent) {
 		a.watch(logx.With(ctx, m.log), m.msg, *r.Meta.Watch)
 	}
-	if outcome == "ok" && r.Meta.React != "" && m.reaction == nil { // never a reaction to the bot's own message
+	if outcome == "ok" && r.Meta.React != "" && m.reaction == nil && m.report == nil { // never a reaction to the bot's own message
 		msg := feature.Message{Chat: m.msg.Chat, Sender: m.msg.Sender, Timestamp: m.msg.Timestamp, Edited: m.msg.Edited} // without its text
 		if why := a.react(msg, r.Meta.React); why != "" {
 			m.log.Warnf("addon %s: a reaction dropped: %s", a.server, why)
@@ -499,8 +506,12 @@ func (a *addon) forward(ctx context.Context, m match) (down bool) {
 	return errors.Is(err, errNotRunning) || errors.Is(err, errExited)
 }
 
-// args are a watch call's arguments: a message's text, or a reaction.
-func args(m match) map[string]any {
+// args are a watch call's arguments: a message's text, a reaction, or a
+// post's report.
+func args(m match) any {
+	if m.report != nil {
+		return *m.report
+	}
 	if r := m.reaction; r != nil {
 		return map[string]any{"reaction": r.Emoji, "removed": r.Removed}
 	}

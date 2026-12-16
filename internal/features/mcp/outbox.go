@@ -234,13 +234,22 @@ func (a *addon) apply(o ext.Op) (why string) {
 	}
 	switch o.Op {
 	case "post":
-		why = a.post(o, failed)
+		reports := o.Report != "" && a.only[o.Report]
+		if o.Report != "" && !reports {
+			why = "posts with a report that isn't one of its tools for the bot alone"
+		} else {
+			why = a.post(o, failed)
+		}
 		if why != "" {
 			a.mu.Lock()
 			a.remember(o.ID)
 			delete(a.failed, o.ID)
 			delete(a.held, o.ID) // never sent: a later read applies them, to nothing
+			l := a.leases[o.Chat]
 			a.mu.Unlock()
+			if reports {
+				a.report(ext.Report{Op: o.ID, Chat: o.Chat, Reason: ext.ReportRefused}, l.Chat, o.Report)
+			}
 		}
 		return why
 	case "react":
@@ -360,7 +369,7 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 		b64 = append(b64, im.Data)
 	}
 	out := &outgoing{Post: feature.Post{Chat: l.Chat, Label: a.title, Text: txt.Clamp(a.fill(l.Chat, strings.TrimSpace(o.Text)), maxAnswer), Pictures: a.pictures(a.logFor(l.Chat), b64)},
-		ops: []string{o.ID}, replyTo: o.ReplyTo}
+		ops: []string{o.ID}, replyTo: o.ReplyTo, report: o.Report}
 	if o.Audio != nil {
 		clip, err := base64.StdEncoding.DecodeString(o.Audio.Data)
 		if err != nil || o.Audio.MimeType != "audio/mpeg" || len(clip) == 0 || len(clip) > maxPictureBytes {
@@ -383,23 +392,26 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 }
 
 // outgoing is a post of the addon's, the ops it carries, the ID of the
-// post op it replies to, if any, and the tool its buttons' presses call,
-// if it has buttons.
+// post op it replies to, if any, the tool its buttons' presses call, if
+// it has buttons, and its report tool, if it has one.
 type outgoing struct {
 	feature.Post
 	ops     []string
 	replyTo string
 	tool    string
+	report  string
 	typing  bool // not a post: typing shown until the next
 }
 
 // fits reports whether p can join o in one post: their pictures, and
 // their texts whole, so a merge never cuts a post that fit on its own.
 // A reply joins no other post, and none joins it, so it stays a message
-// of its own and a later post a new one; so does a post with buttons.
+// of its own and a later post a new one; so does a post with buttons, and
+// one with a report, which is one op's alone.
 func (o *outgoing) fits(p *outgoing) bool {
-	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" || o.typing || p.typing {
-		return false // a reply, a clip or buttons make a message of its own
+	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" || o.typing || p.typing ||
+		o.report != "" || p.report != "" {
+		return false // a reply, a clip, buttons or a report make a message of its own
 	}
 	if o.Markup.Silent != p.Markup.Silent {
 		return false // a post that notifies is never folded into a silent one, or the reverse
@@ -494,7 +506,17 @@ func (a *addon) mail(id string, out *outgoing) {
 					Text: p.Text, Single: len(sent) == 1, Pics: len(p.Pictures) > 0})
 			}
 		}
-		a.sent(a.logFor(p.Chat), out.ops, !dropped)
+		// A post with a report is tried once, unless it was dropped as the
+		// bot stops: that one is posted after the restart, and reported then.
+		report := out.report != "" && (!dropped || !a.host.Stopping())
+		a.sent(a.logFor(p.Chat), out.ops, !dropped, report)
+		if report {
+			r := ext.Report{Op: out.ops[0], Chat: id, Sent: !dropped}
+			if dropped {
+				r.Reason = ext.ReportFailed
+			}
+			a.report(r, p.Chat, out.report)
+		}
 		a.mailNext(id)
 	}
 	a.host.Post(p)
@@ -577,9 +599,10 @@ func (a *addon) trimPosted() {
 
 // sent records that the post carrying ops was sent, or dropped before it
 // was: a dropped one is read and posted again later, until it has been
-// tried maxPostTries times. The buttons ops held for it are applied once
-// it is sent, and dropped with it once it is given up.
-func (a *addon) sent(log logx.L, ops []string, ok bool) {
+// tried maxPostTries times, or at once if once. The buttons ops held for
+// it are applied once it is sent, and dropped with it once it is given
+// up.
+func (a *addon) sent(log logx.L, ops []string, ok, once bool) {
 	now := a.now()
 	given, retries := 0, map[time.Duration]bool{}
 	var held, gone []ext.Op
@@ -593,10 +616,12 @@ func (a *addon) sent(log logx.L, ops []string, ok bool) {
 			delete(a.failed, id)
 			held = append(held, a.held[id]...)
 			delete(a.held, id)
-		case f.tries+1 >= maxPostTries:
+		case once || f.tries+1 >= maxPostTries:
 			a.remember(id)
 			delete(a.failed, id)
-			given++
+			if !once {
+				given++
+			}
 			gone = append(gone, a.held[id]...)
 			delete(a.held, id)
 		default:
@@ -630,6 +655,19 @@ func (a *addon) sent(log logx.L, ops []string, ok bool) {
 	}
 	if settled {
 		a.signalSettled()
+	}
+}
+
+// report queues the call of a post op's report tool with r, for the watch
+// worker: once, within the rate of chat, the post's chat (zero if the
+// addon has no lease on it). A sent post's report's result may start a
+// watch in chat.
+func (a *addon) report(r ext.Report, chat feature.Chat, tool string) {
+	log := a.logFor(chat)
+	select {
+	case a.matches <- match{msg: feature.Message{Chat: chat}, tool: tool, at: a.now(), report: &r, log: log}:
+	default:
+		log.Warnf("addon %s: watch queue full, a post's report dropped", a.server)
 	}
 }
 

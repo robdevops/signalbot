@@ -67,6 +67,11 @@ type Capability struct {
 	// turn reasoning off (OpenRouter's): a sampling request's _meta may ask
 	// for no reasoning (SampleMeta.Reasoning).
 	NoReasoning bool `json:"noReasoning,omitempty"`
+	// Reports is the bot's: a post op may name a report tool (Op.Report),
+	// called once the post has been sent, or won't be. A bot without it
+	// (older) ignores Op.Report and tries the post as any other, so send
+	// one only to a bot that offers it (Server.Reports).
+	Reports bool `json:"reports,omitempty"`
 }
 
 // Context is the message a call the bot makes came from, in the call's
@@ -146,9 +151,11 @@ type Result struct {
 
 // ResultMeta is what a result asks of the bot besides its content.
 type ResultMeta struct {
-	// Watch, a direct command's, an OnPress call's or a watch's call's:
-	// one with the ID of a live watch in the chat replaces it, keeping the
-	// addon's messages it knows, so a game can keep its watch going.
+	// Watch, a direct command's, an OnPress call's, a watch's call's, or a
+	// sent post's report call's, in that call's chat (a report's: the
+	// post's): one with the ID of a live watch in the chat replaces it,
+	// keeping the addon's messages it knows, so a game can keep its watch
+	// going.
 	Watch *Watch `json:"io.github.robdevops.signalbot/watch,omitempty"`
 	React string `json:"io.github.robdevops.signalbot/react,omitempty"` // a watch's call's only: an emoji for the message it took
 	// Buttons, a direct command's only: at most 5 rows of 5 under the
@@ -225,7 +232,40 @@ type Op struct {
 	// can (Telegram, Discord); elsewhere it notifies as any post. A silent
 	// post and one that isn't are never merged.
 	Silent bool `json:"silent,omitempty"`
+	// Report is a post's: one of the addon's tools for the bot alone,
+	// called once the post has been sent, or won't be, with Report as its
+	// arguments, such as to react to a command once its answer went to
+	// another chat, or say something else when it didn't. A post with a
+	// report is tried once, never again later, and never merged with
+	// another post. Send it only to a bot whose Capability has Reports.
+	Report string `json:"report,omitempty"`
 }
+
+// Report is the arguments of a post's Report tool: the post op's ID, its
+// chat, and whether it was sent. When it wasn't, Reason says why:
+// ReportRefused or ReportFailed; treat any other as not sent. A report
+// call has no context in its _meta, since no one did anything; its
+// result may start a watch in Chat when Sent (ResultMeta.Watch), and
+// is otherwise ignored.
+type Report struct {
+	Op     string `json:"op"`   // the post op's ID
+	Chat   string `json:"chat"` // c_…, the post's chat
+	Sent   bool   `json:"sent"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Report reasons.
+const (
+	// ReportRefused: the bot wouldn't send it, such as with no post
+	// permission, no lease on its chat, over the rate, or empty.
+	ReportRefused = "refused"
+	// ReportFailed: the network didn't take it, such as a first DM to
+	// someone it won't let the bot message (on Telegram, someone who never
+	// started the bot; on Discord, someone who turned off DMs from the
+	// server's members), a chat no longer reachable, a full mailbox, or an
+	// outage.
+	ReportFailed = "failed"
+)
 
 // Audio is a clip in a post, sent to play, with no title of its own: on
 // Telegram a voice message, on Signal an attachment named clip.mp3.

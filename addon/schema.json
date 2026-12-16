@@ -14,7 +14,8 @@
         "watchReplies": {"description": "The bot's: it takes a watch with replies. A bot without it refuses one.", "type": "boolean"},
         "watchReactions": {"description": "The bot's: it takes a watch with reactions.", "type": "boolean"},
         "buttons": {"description": "The bot's: its network shows buttons under a post (Telegram, Discord, Slack); on several networks, any of them. In a chat whose network has none, a result's buttons are left off.", "type": "boolean"},
-        "noReasoning": {"description": "The bot's, offered with sampling where its model's API can turn reasoning off (OpenRouter's): a sampling request's _meta may ask for no reasoning (io.github.robdevops.signalbot/reasoning).", "type": "boolean"}
+        "noReasoning": {"description": "The bot's, offered with sampling where its model's API can turn reasoning off (OpenRouter's): a sampling request's _meta may ask for no reasoning (io.github.robdevops.signalbot/reasoning).", "type": "boolean"},
+        "reports": {"description": "The bot's: a post op may name a report tool (Op's report), called once the post has been sent, or won't be. A bot without it ignores report, so send one only to a bot that offers it.", "type": "boolean"}
       },
       "required": ["version"]
     },
@@ -94,7 +95,7 @@
       "description": "A result's _meta: what it asks of the bot besides its content.",
       "type": "object",
       "properties": {
-        "io.github.robdevops.signalbot/watch": {"description": "A direct command's, an onPress call's of an addon, or a watch's call's. One with the ID of a live watch in the chat replaces it, keeping the addon's messages it knows replies to, so a game can renew its watch as it goes.", "$ref": "#/$defs/Watch"},
+        "io.github.robdevops.signalbot/watch": {"description": "A direct command's, an onPress call's of an addon, a watch's call's, or a report call's for a post that was sent, in that call's chat (a report's: the post's, such as the DM a group command's story goes on in). One with the ID of a live watch in the chat replaces it, keeping the addon's messages it knows replies to, so a game can renew its watch as it goes.", "$ref": "#/$defs/Watch"},
         "io.github.robdevops.signalbot/react": {"description": "A watch's call's only: one emoji, for the message the watch took. Ignored on any other call; to react to a command, queue a react op with its context's ref.", "type": "string", "minLength": 1},
         "io.github.robdevops.signalbot/buttons": {"description": "A direct command's only: rows of buttons under the answer's last message, where the chat's network shows them (the bot's capability has buttons); elsewhere they are left off, so offer a typed command too. Each press calls onPress. Each button's data must be unique within the answer. Buttons that break these rules are left off, and the answer goes out without them.", "type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"$ref": "#/$defs/Button"}}},
         "io.github.robdevops.signalbot/onPress": {"description": "With buttons, and only with them: one of the addon's tools for the bot alone, called with each press, with Press as its arguments and the presser's context in _meta, as a direct command is. Its result's text, if any, is shown to the presser for a moment (at most 200 characters); the call has 5 seconds. The bot remembers the answer's buttons for 7 days, the newest 300 answers, saved so a press still works after a restart; a press under one it forgot calls nothing.", "type": "string", "minLength": 1},
@@ -124,6 +125,18 @@
       },
       "required": ["press"]
     },
+    "Report": {
+      "description": "The arguments of a post's report tool, called once: whether the post was sent. The call has no context in _meta. Its result may have a watch, made in chat when sent is true (so a reply watch starts in a DM only once the DM exists); its content and anything else are ignored.",
+      "type": "object",
+      "properties": {
+        "op": {"description": "The post op's ID.", "type": "string", "minLength": 1},
+        "chat": {"description": "The post's chat.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
+        "sent": {"description": "Whether the post was sent.", "type": "boolean"},
+        "reason": {"description": "When it wasn't: refused, the bot wouldn't send it (no post permission, no lease on the chat, over the rate, empty); failed, the network didn't take it, such as a first DM the network refuses (on Telegram, to someone who never started the bot or blocked it; on Discord, to someone who turned off DMs from the server's members), a chat no longer reachable, a full mailbox or an outage. A later bot may add reasons: treat any other as not sent.", "type": "string", "examples": ["refused", "failed"]}
+      },
+      "required": ["op", "chat", "sent"],
+      "if": {"properties": {"sent": {"const": false}}}, "then": {"required": ["reason"]}
+    },
     "Op": {
       "description": "One thing an addon's outbox asks the bot to do: post in a chat, react to a message, end a watch, or replace the buttons under a direct answer or post. The bot does each ID once, so an op read again, such as after a restart, is skipped.",
       "type": "object",
@@ -141,7 +154,8 @@
         "replyTo": {"description": "A post's: the ID of an earlier post op of the addon's, such as a question, so the post is sent as a reply to it. The bot remembers the ID of each post op it sent (every op of a merged post), with its chat, for 24 hours, the last 256 IDs, and a post op with buttons as long as its presses are kept (7 days); a post whose replyTo it doesn't know, or that was sent in another chat, is sent as an ordinary post. A post with replyTo is never merged with another.", "type": "string", "minLength": 1},
         "post": {"description": "A reaction's, in place of ref: the ID of an earlier post op of the addon's in chat, as replyTo names it, so the bot reacts to its own message, such as with ⏰ when a question's time runs out. A reaction to a post the bot doesn't remember sending in chat, such as one not sent yet, is dropped. Or a buttons op's, in place of watch: the ID of the post op with buttons whose buttons it replaces, such as to mark the choice made.", "type": "string", "minLength": 1},
         "onPress": {"description": "A post's, with buttons and only with them: one of the addon's tools for the bot alone, called with each press as a result's onPress is.", "type": "string", "minLength": 1},
-        "silent": {"description": "A post's: sent without a notification where the network can (Telegram, Discord); elsewhere it notifies as any post. A silent post and one that isn't are never merged.", "type": "boolean"}
+        "silent": {"description": "A post's: sent without a notification where the network can (Telegram, Discord); elsewhere it notifies as any post. A silent post and one that isn't are never merged.", "type": "boolean"},
+        "report": {"description": "A post's: one of the addon's tools for the bot alone, called once the post has been sent, or won't be, with Report as its arguments and no context, such as to react to a command once its answer went to the sender's DM, or to say in the group how to open one when it didn't. A post with report is tried once, never again later, and never merged with another post. A report naming a tool that isn't for the bot alone drops the post, with no report. Only for a bot whose capability has reports; an older bot ignores it.", "type": "string", "minLength": 1}
       },
       "required": ["id", "op"],
       "additionalProperties": false,
@@ -156,6 +170,7 @@
         {"if": {"properties": {"op": {"const": "post"}}, "required": ["buttons"]}, "then": {"required": ["onPress"]}},
         {"if": {"required": ["replyTo"]}, "then": {"properties": {"op": {"const": "post"}}}},
         {"if": {"required": ["silent"]}, "then": {"properties": {"op": {"const": "post"}}}},
+        {"if": {"required": ["report"]}, "then": {"properties": {"op": {"const": "post"}}}},
         {"if": {"required": ["post"]}, "then": {"properties": {"op": {"enum": ["react", "buttons"]}}}}
       ]
     },

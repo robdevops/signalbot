@@ -1315,10 +1315,10 @@ func TestWatchReactions(t *testing.T) {
 	if m.tool != "guess" || m.msg.Sender != "bob-id" || m.msg.Timestamp != 555 {
 		t.Errorf("match %+v", m)
 	}
-	if got := args(m); got["reaction"] != "👍" || got["removed"] != false {
+	if got := args(m).(map[string]any); got["reaction"] != "👍" || got["removed"] != false {
 		t.Errorf("args %v", got)
 	}
-	if !a.reacted(t.Context(), ev(555, true, true)) || args(<-a.matches)["removed"] != true {
+	if !a.reacted(t.Context(), ev(555, true, true)) || args(<-a.matches).(map[string]any)["removed"] != true {
 		t.Error("a reaction taken back")
 	}
 	for _, e := range []feature.Event{ev(556, true, false), ev(555, false, false), {Chat: inB, By: feature.Person{ID: "bob-id"}, Reaction: &feature.Reaction{Emoji: "👍", Bot: true, Sent: 555}}} {
@@ -1330,7 +1330,7 @@ func TestWatchReactions(t *testing.T) {
 	if a.reacted(t.Context(), ev(555, true, false)) {
 		t.Error("taken after the watch ended")
 	}
-	if got := args(match{msg: feature.Message{Text: "hi"}}); got["text"] != "hi" {
+	if got := args(match{msg: feature.Message{Text: "hi"}}).(map[string]any); got["text"] != "hi" {
 		t.Errorf("a message's args %v", got)
 	}
 }
