@@ -201,6 +201,10 @@ func TestAddressing(t *testing.T) {
 		{"chatter", `{"message_id":10,` + fromA + `,` + inGroup + `,"text":"the moon is cheese"}`, "the moon is cheese", "Chatter"},
 		{"a DM", `{"message_id":10,` + fromA + `,` + inDM + `,"text":"hi"}`, "hi", "Incoming"},
 		{"a stranger's DM", `{"message_id":10,"from":{"id":2222222,"first_name":"Bob"},"chat":{"id":2222222,"type":"private"},"text":"hi"}`, "hi", "Incoming"},
+		{"a deep link's start", `{"message_id":10,` + fromA + `,` + inDM + `,"text":"/start story_list","entities":[{"type":"bot_command","offset":0,"length":6}]}`, "/story_list", "Incoming"},
+		{"a plain start", `{"message_id":10,` + fromA + `,` + inDM + `,"text":"/start","entities":[{"type":"bot_command","offset":0,"length":6}]}`, "/start", "Incoming"},
+		{"start in a group", `{"message_id":10,` + fromA + `,` + inGroup + `,"text":"/start story","entities":[{"type":"bot_command","offset":0,"length":6}]}`, "/start story", "Incoming"},
+		{"start with words", `{"message_id":10,` + fromA + `,` + inDM + `,"text":"/start a story","entities":[{"type":"bot_command","offset":0,"length":6}]}`, "/start a story", "Incoming"},
 		{"its own", `{"message_id":10,"from":{"id":777000,"is_bot":true,"first_name":"Botty"},` + inGroup + `,"text":"hi"}`, "", "none"},
 	} {
 		r, ok := c.event(parse(t, `{"update_id":1,"message":`+tc.msg+`}`))
@@ -637,6 +641,10 @@ func TestReachable(t *testing.T) {
 	}
 	if !c.Reachable(ctx, feature.Chat{GroupID: groupS}) {
 		t.Fatal("a group")
+	}
+	// An anonymous admin, or a message sent as a channel: no one to DM.
+	if c.Reachable(ctx, feature.Chat{User: "1087968824"}) || c.Reachable(ctx, feature.Chat{User: "136817688"}) {
+		t.Fatal("an anonymous sender's DM")
 	}
 	member := func(status string) {
 		c.event(parse(t, `{"update_id":1,"my_chat_member":{`+inGroup+`,"from":{"id":2222222,"first_name":"Bob"},"old_chat_member":{"status":"member"},"new_chat_member":{"status":"`+status+`","user":{"id":777000}}}}`))

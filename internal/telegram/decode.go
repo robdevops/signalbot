@@ -380,6 +380,20 @@ func (c *Client) timer(ctx context.Context, chatID int64) time.Duration {
 	return t
 }
 
+// startPayload is a DM's /start with a deep link's payload, as a link
+// https://t.me/<bot>?start=<payload> sends it when Start is pressed.
+var startPayload = regexp.MustCompile(`^/start ([A-Za-z0-9_]{1,64})$`)
+
+// startCommand is text, or, for /start with a payload, the command the
+// payload names, so a link ending ?start=story runs /story when Start is
+// pressed: nothing a person couldn't type themselves.
+func startCommand(text string) string {
+	if m := startPayload.FindStringSubmatch(text); m != nil {
+		return "/" + m[1]
+	}
+	return text
+}
+
 // message is m as the core and features see it, with edited when it is an
 // edit: its text with the bot's own @mention and /command@bot suffix taken
 // out, other people's text mentions as @Name, and its media.
@@ -390,6 +404,9 @@ func (c *Client) message(m *message, edited int64) feature.Message {
 	}
 	ch := chatOf(m)
 	body, mentioned := c.text(text, ents)
+	if ch.GroupID == "" && edited == 0 {
+		body = startCommand(body)
+	}
 	if link := mapLink(m); link != "" {
 		body = strings.TrimSpace(link + "\n" + body)
 	}
@@ -781,7 +798,8 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 // DM of a user TELEGRAM_DM_USERS still allows (asking Telegram whether
 // they are an admin if need be; a failed lookup refuses), or a group it
 // hasn't been removed from. (A user who blocked the bot, or a group that
-// is gone, refuses the send itself.)
+// is gone, refuses the send itself.) Never the DM of an account Telegram
+// shows as a sender where no person is (noPerson).
 func (c *Client) Reachable(ctx context.Context, chat feature.Chat) bool {
 	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -790,13 +808,18 @@ func (c *Client) Reachable(ctx context.Context, chat feature.Chat) bool {
 		return false
 	}
 	if chat.GroupID == "" {
-		return c.dmAllowed(wait, chat.User)
+		return !noPerson[chat.User] && c.dmAllowed(wait, chat.User)
 	}
 	g := c.dest(chat).chat
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return !c.left[g]
 }
+
+// noPerson are the accounts Telegram writes a group message's sender as
+// when no person is shown, which no bot can DM: GroupAnonymousBot (an
+// anonymous admin) and Channel_Bot (a message sent as a channel).
+var noPerson = map[string]bool{"1087968824": true, "136817688": true}
 
 // member reports whether user is in group, by getChatMember, logging a
 // failure.
