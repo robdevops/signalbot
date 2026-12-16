@@ -153,6 +153,10 @@ func (c *Client) events(t string, d json.RawMessage) []bot.Received {
 			c.mu.Unlock()
 			return []bot.Received{bot.GroupChanged{Chat: feature.Chat{GroupID: prefix + ch.ID}}}
 		}
+	case "GUILD_MEMBER_REMOVE":
+		if c.watch.Load() {
+			return c.memberGone(d)
+		}
 	case "INTERACTION_CREATE":
 		if r := c.interaction(d); r != nil {
 			return []bot.Received{r}
@@ -544,6 +548,37 @@ func (c *Client) reacted(d json.RawMessage, removed bool) []bot.Received {
 	}
 	return []bot.Received{bot.Happened{Event: feature.Event{Chat: chatOf(e.GuildID, e.ChannelID, e.UserID), By: by, Pass: pass, Reaction: &feature.Reaction{
 		Emoji: emoji, Removed: removed, Author: author, Bot: byBot, Sent: sent}}}}
+}
+
+// memberGone is someone leaving a server, or removed, kicked or banned
+// from it, which the gateway sends only with the Server Members intent:
+// they left each of its channels, so each one the bot knows, but threads
+// (which are in their channel) and categories, gets an event saying so.
+// Discord tells nothing of someone who only stops seeing a channel.
+func (c *Client) memberGone(d json.RawMessage) []bot.Received {
+	var e struct {
+		GuildID string `json:"guild_id"`
+		User    user   `json:"user"`
+	}
+	if json.Unmarshal(d, &e) != nil || e.GuildID == "" || e.User.ID == "" || e.User.Bot || e.User.ID == c.selfID() {
+		return nil
+	}
+	p := feature.Person{ID: prefix + e.User.ID, Name: nameOf(&e.User, nil)}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p.Name == "" {
+		p.Name = c.people[e.User.ID]
+	}
+	var out []bot.Received
+	for id, ch := range c.channels {
+		if ch.guild == e.GuildID && !isThread(ch.kind) && ch.kind != typeCategory {
+			out = append(out, bot.Happened{Event: feature.Event{Chat: feature.Chat{GroupID: prefix + id}, Members: &feature.Members{Left: []feature.Person{p}}}})
+		}
+	}
+	slices.SortFunc(out, func(a, b bot.Received) int {
+		return strings.Compare(a.(bot.Happened).Event.Chat.GroupID, b.(bot.Happened).Event.Chat.GroupID)
+	})
+	return out
 }
 
 // guild is a guild the bot is in, as the gateway sends at the start and

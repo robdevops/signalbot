@@ -67,6 +67,17 @@ func (b *Bot) Passable(chat feature.Chat) bool {
 	return !ok || p.Passable(chat)
 }
 
+// Within is the group chat is part of, where its network says (Nester).
+func (b *Bot) Within(chat feature.Chat) string {
+	if chat.GroupID == "" {
+		return ""
+	}
+	if n, ok := b.on(chat).(Nester); ok {
+		return n.Within(chat)
+	}
+	return ""
+}
+
 func (b *Bot) Fallback(fn func(context.Context, feature.Message, string, string) feature.Action) error {
 	if b.fallback != nil {
 		return errors.New("a catch-all for unknown commands is already set")

@@ -61,6 +61,13 @@ type DMPasser interface {
 	Passable(chat feature.Chat) bool
 }
 
+// Nester is a Network that shows a part of a group as a chat of its own,
+// with an ID of its own, such as a Discord thread (Host.Within). It never
+// blocks.
+type Nester interface {
+	Within(chat feature.Chat) string
+}
+
 // joined is several networks as one: each chat's calls go to the network
 // that owns it, and Run, Watch and WaitID go to all of them. Its Name,
 // BotName and Prompt are the first network's, and Caps what any of them

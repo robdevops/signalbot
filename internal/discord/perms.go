@@ -30,6 +30,7 @@ const (
 // thread (12) is listed only to someone seen posting in it.
 const (
 	typeText          = 0
+	typeCategory      = 4 // holds channels; no one posts in it
 	typeNews          = 5
 	typeNewsThread    = 10
 	typePublicThread  = 11

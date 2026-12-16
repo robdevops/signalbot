@@ -2157,3 +2157,51 @@ func TestDMLink(t *testing.T) {
 		t.Errorf("after: %q", got)
 	}
 }
+
+// Within is a thread's channel, as the gateway said; "" for a channel, a
+// DM, and a thread known only from a message in it.
+func TestWithin(t *testing.T) {
+	c := connected(newFake(t).client())
+	const threadID, catID = "1300000000000000001", "1300000000000000002"
+	c.events("GUILD_CREATE", json.RawMessage(`{"id":"`+guild+`","name":"Test server","channels":[{"id":"`+chanID+`","name":"general","type":0,"parent_id":"`+catID+`"},`+
+		`{"id":"`+catID+`","name":"Text","type":4}],"threads":[{"id":"`+threadID+`","name":"a story","type":11,"parent_id":"`+chanID+`"}]}`))
+	for chat, want := range map[feature.Chat]string{
+		{GroupID: prefix + threadID}:              group,
+		{GroupID: group}:                          "",
+		{User: prefix + alice}:                    "",
+		{GroupID: prefix + "1300000000000000009"}: "",
+	} {
+		if got := c.Within(chat); got != want {
+			t.Errorf("Within(%+v) = %q", chat, got)
+		}
+	}
+}
+
+// Someone leaving a server, or removed from it, which the gateway tells
+// only with the Server Members intent, left each of its channels: one
+// event each, but for its threads and categories, and only with an event
+// hook. The bot's own removal, a bot's, and another server's channels get
+// none.
+func TestMemberGone(t *testing.T) {
+	c := connected(newFake(t).client())
+	const threadID, catID, otherGuild, otherCh = "1300000000000000001", "1300000000000000002", "1300000000000000003", "1300000000000000004"
+	c.events("GUILD_CREATE", json.RawMessage(`{"id":"`+guild+`","name":"Test server","channels":[{"id":"`+chanID+`","name":"general","type":0},`+
+		`{"id":"`+catID+`","name":"Text","type":4}],"threads":[{"id":"`+threadID+`","name":"a story","type":11,"parent_id":"`+chanID+`"}]}`))
+	c.events("GUILD_CREATE", json.RawMessage(`{"id":"`+otherGuild+`","name":"Other","channels":[{"id":"`+otherCh+`","name":"general","type":0}],"threads":[]}`))
+	gone := func(user string) []bot.Received {
+		return c.events("GUILD_MEMBER_REMOVE", json.RawMessage(`{"guild_id":"`+guild+`","user":`+user+`}`))
+	}
+	if rs := gone(`{"id":"` + alice + `","username":"alice"}`); len(rs) != 0 {
+		t.Fatalf("with no event hook %+v", rs)
+	}
+	c.Watch(bot.Watch{Events: true})
+	e := one(t, gone(`{"id":"`+alice+`","username":"alice","global_name":"Alice"}`)).(bot.Happened).Event
+	if e.Chat != (feature.Chat{GroupID: group}) || e.Members == nil || len(e.Members.Left) != 1 || e.Members.Left[0] != (feature.Person{ID: prefix + alice, Name: "Alice"}) {
+		t.Fatalf("event %+v", e)
+	}
+	for _, u := range []string{`{"id":"` + botID + `","username":"botty","bot":true}`, `{"id":"1300000000000000005","username":"other","bot":true}`} {
+		if rs := gone(u); len(rs) != 0 {
+			t.Errorf("%s: %+v", u, rs)
+		}
+	}
+}

@@ -502,6 +502,13 @@ type Host interface {
 	// person is, whom it can't DM (Telegram's anonymous admins and
 	// channels). It never blocks.
 	Passable(chat Chat) bool
+	// Within is the group that chat, a group chat, is part of, where the
+	// network shows a part of a group as a chat of its own with an ID of
+	// its own: a Discord thread's channel, while the network knows it. It
+	// is "" for any other chat, and for a thread whose channel the network
+	// doesn't know. (A Telegram topic's or a Slack thread's GroupID is its
+	// group's, then "/" and more.) It never blocks.
+	Within(chat Chat) string
 	// Stopping reports whether the bot has begun to stop: a post dropped
 	// now was dropped for that, and is never sent before a restart.
 	Stopping() bool

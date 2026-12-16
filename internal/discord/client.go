@@ -92,6 +92,22 @@ type channel struct {
 	overwrites             []overwrite
 }
 
+// Within is the channel that chat, a thread, is in, as the gateway said
+// (Host.Within); "" for a channel, a DM, or a thread whose channel it
+// didn't say. It never blocks.
+func (c *Client) Within(chat feature.Chat) string {
+	id, ok := strings.CutPrefix(chat.GroupID, prefix)
+	if !ok || id == "" {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ch, ok := c.channels[id]; ok && isThread(ch.kind) && ch.parent != "" {
+		return prefix + ch.parent
+	}
+	return ""
+}
+
 // unknown is the kind of a channel known only from a message in it.
 const unknown = -1
 

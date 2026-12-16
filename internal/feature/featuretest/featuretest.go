@@ -36,6 +36,7 @@ type Host struct {
 	Reach     func(feature.Chat) bool                                                              // what Reachable returns; nil: true
 	Closing   bool                                                                                 // what Stopping returns
 	PassOK    func(feature.Chat) bool                                                              // what Passable returns for a DM; nil: true
+	Nest      func(feature.Chat) string                                                            // what Within returns for a group; nil: ""
 
 	mu        sync.Mutex
 	read      []string
@@ -142,6 +143,14 @@ func (h *Host) OnPassed(hooks feature.PassHooks) error {
 	}
 	h.pass = &hooks
 	return nil
+}
+
+// Within is "" for a DM, else what Nest says.
+func (h *Host) Within(chat feature.Chat) string {
+	if chat.GroupID == "" || h.Nest == nil {
+		return ""
+	}
+	return h.Nest(chat)
 }
 
 // Passable is false for a group, else what PassOK says.

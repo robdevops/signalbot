@@ -307,3 +307,26 @@ func TestPassable(t *testing.T) {
 		t.Error("Passable ignored the network")
 	}
 }
+
+// nestNet is a network that shows a thread as a chat of its own.
+type nestNet struct{ *fakeNet }
+
+func (n nestNet) Within(chat feature.Chat) string {
+	if chat.GroupID == "thread" {
+		return groupID
+	}
+	return ""
+}
+
+// Within is what the network says, for a group; "" for a DM, and on a
+// network that doesn't say.
+func TestWithin(t *testing.T) {
+	h := start(t, options{})
+	if h.b.Within(feature.Chat{GroupID: "thread"}) != "" {
+		t.Error("Within on a network that doesn't say")
+	}
+	n := start(t, options{wrap: func(f *fakeNet) Network { return nestNet{f} }})
+	if n.b.Within(feature.Chat{GroupID: "thread"}) != groupID || n.b.Within(feature.Chat{GroupID: groupID}) != "" || n.b.Within(feature.Chat{User: bobID}) != "" {
+		t.Error("Within ignored the network")
+	}
+}
