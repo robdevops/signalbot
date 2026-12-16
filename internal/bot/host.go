@@ -286,14 +286,14 @@ func once(onSent func(sent []int64, dropped bool)) func(sent []int64, dropped bo
 }
 
 // say sends a post in its chat's slot, if the bot may still post there
-// (or, for one marked Pass, while its DM holds a DM pass), with @Name
-// linked to the chat's known names. With a label, history keeps
-// it as the bot's own entry, "[Label] text", clamped, unless the send
-// fails; without one, nothing.
+// (or, for one marked Pass, while its DM holds a DM pass, or one being
+// given: PassHooks.Sends), with @Name linked to the chat's known names.
+// With a label, history keeps it as the bot's own entry, "[Label] text",
+// clamped, unless the send fails; without one, nothing.
 func (b *Bot) say(ctx context.Context, p feature.Post) {
 	defer p.OnSent(nil, true) // if it is never sent
 	l := logx.Ctx(ctx)
-	if !(p.Pass && b.passed(p.Chat)) && !b.net.Reachable(ctx, p.Chat) { // a pass first: no lookup
+	if !(p.Pass && b.passSends(p.Chat)) && !b.net.Reachable(ctx, p.Chat) { // a pass first: no lookup
 		l.Infof("dropped a post: its chat isn't reachable")
 		return
 	}

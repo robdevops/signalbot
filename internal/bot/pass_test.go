@@ -17,6 +17,7 @@ type passSpies struct {
 	others  []string // what the other hooks saw
 	passed  []string // what the pass's hooks saw
 	holding bool     // Bob holds a pass
+	giving  bool     // a pass is being given Bob: Sends, not Passed
 }
 
 func (s *passSpies) saw(list *[]string, what string) {
@@ -35,6 +36,12 @@ func (s *passSpies) hold(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.holding = on
+}
+
+func (s *passSpies) give(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.giving = on
 }
 
 func (s *passSpies) register(b *Bot) {
@@ -63,6 +70,11 @@ func (s *passSpies) register(b *Bot) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.holding && chat.User == bobID
+		},
+		Sends: func(chat feature.Chat) bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return (s.holding || s.giving) && chat.User == bobID
 		},
 		Message: func(_ context.Context, m feature.Message) feature.Action {
 			s.saw(&s.passed, "message "+m.Text)
@@ -206,7 +218,8 @@ func TestPassPressAndEvent(t *testing.T) {
 }
 
 // A post marked Pass reaches a DM the gate refuses while it holds a pass,
-// and only then; one not marked never does, and a group's ignores it.
+// or one is being given (Sends), and only then; one not marked never
+// does, and a group's ignores it.
 func TestPassPost(t *testing.T) {
 	h, s := startPass(t, options{})
 	bob := feature.Chat{User: bobID}
@@ -224,6 +237,20 @@ func TestPassPost(t *testing.T) {
 	h.b.Post(feature.Post{Chat: feature.Chat{GroupID: "elsewhere"}, Text: "group", Pass: true})
 	h.settle()
 	h.noSend()
+
+	// While a pass is being given (Sends, not Passed), a post marked Pass
+	// goes, but the network still refuses what Bob sends there.
+	s.give(true)
+	h.b.Post(feature.Post{Chat: bob, Text: "first post", Pass: true})
+	if got := h.nextSend(); got.text != "first post" {
+		t.Fatalf("sent %+v", got)
+	}
+	h.net.mu.Lock()
+	w := h.net.watch
+	h.net.mu.Unlock()
+	if w.Passed(bob) {
+		t.Error("the network told a DM holds a pass while one is only being given")
+	}
 }
 
 // Watch.Passed is set only with a pass, and asks it; a second pass, or one

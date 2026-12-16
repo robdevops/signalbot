@@ -19,6 +19,18 @@ func (b *Bot) passed(chat feature.Chat) bool {
 	return chat.GroupID == "" && chat.User != "" && b.pass.Passed != nil && b.pass.Passed(chat)
 }
 
+// passSends reports whether a post marked Pass may go to chat, a DM, now:
+// the pass's Sends, or else Passed. It never blocks.
+func (b *Bot) passSends(chat feature.Chat) bool {
+	if chat.GroupID != "" || chat.User == "" {
+		return false
+	}
+	if b.pass.Sends != nil {
+		return b.pass.Sends(chat)
+	}
+	return b.passed(chat)
+}
+
 // refuseDM has chat's network log a DM no pass hook took, as it logs any
 // DM its gate refused.
 func (b *Bot) refuseDM(chat feature.Chat) {

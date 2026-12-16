@@ -169,6 +169,19 @@ func (h *Host) Passed(chat feature.Chat) bool {
 	return p != nil && chat.GroupID == "" && p.Passed(chat)
 }
 
+// PassSends is what the core asks of a post marked Pass to chat: the DM
+// pass's Sends, or else Passed; false with no pass, or for a group.
+func (h *Host) PassSends(chat feature.Chat) bool {
+	p := h.passHooks()
+	switch {
+	case p == nil || chat.GroupID != "" || chat.User == "":
+		return false
+	case p.Sends != nil:
+		return p.Sends(chat)
+	}
+	return p.Passed(chat)
+}
+
 // PassMessage gives m, marked Pass, to the DM pass's Message hook, as the
 // core does, and returns its Action, without what the core strips (it
 // never asks the model or keeps history for it): zero when untaken or

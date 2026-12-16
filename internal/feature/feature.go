@@ -319,9 +319,9 @@ type Post struct {
 	// Audio and ReplyTo are unused.
 	Edit int64
 	// Pass lets the post go to a DM whose person the DM gate
-	// (<NETWORK>_DM_USERS) refuses, while the DM holds a DM pass
-	// (PassHooks.Passed); otherwise, and in a group, it is checked as any
-	// post is (Reachable).
+	// (<NETWORK>_DM_USERS) refuses, while the DM holds a DM pass, or one
+	// being given (PassHooks.Sends); otherwise, and in a group, it is
+	// checked as any post is (Reachable).
 	Pass bool
 }
 
@@ -335,6 +335,11 @@ type PassHooks struct {
 	// Passed reports whether chat, a DM, holds a pass now. It runs on a
 	// network's reader goroutine: it must not block or call the network.
 	Passed func(chat Chat) bool
+	// Sends, if set, reports whether a post marked Pass may go to chat, a
+	// DM, now: true while Passed is, and also while a pass is being given
+	// there, so the feature's first post can go before its person may
+	// send anything there. nil: Passed. It must not block.
+	Sends func(chat Chat) bool
 	// Message sees each message or edit marked Pass (the networks hand
 	// one on addressed, as an allowed DM is), in its chat's slot. It takes it with an Action that answers or is Done; a zero
 	// one, or one that would only ask the model (ToolChoice), leaves it
