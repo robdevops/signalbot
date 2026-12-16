@@ -227,6 +227,15 @@ func (b *Bot) Deliver(msg feature.Message) {
 	}
 }
 
+// Reachable asks chat's network whether the bot may post there on its own
+// now, as say does before it sends; false while the bot stops.
+func (b *Bot) Reachable(ctx context.Context, chat feature.Chat) bool {
+	return !b.closing.Load() && b.net.Reachable(ctx, chat)
+}
+
+// Stopping reports whether shutdown has begun.
+func (b *Bot) Stopping() bool { return b.closing.Load() }
+
 // Post sends p from the bot, in its chat's mailbox. Its OnSent is called
 // once, whatever happens to it.
 func (b *Bot) Post(p feature.Post) {

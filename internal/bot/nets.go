@@ -41,6 +41,12 @@ type Answerer interface {
 	Answered(chat feature.Chat)
 }
 
+// DMLinker is a Network with a link that opens a DM with the bot, for
+// Net.DMLink: "" until it knows it. It never blocks.
+type DMLinker interface {
+	DMLink() string
+}
+
 // joined is several networks as one: each chat's calls go to the network
 // that owns it, and Run, Watch and WaitID go to all of them. Its Name,
 // BotName and Prompt are the first network's, and Caps what any of them
@@ -198,6 +204,9 @@ func (b *Bot) on(chat feature.Chat) Network {
 func (b *Bot) Net(chat feature.Chat) feature.Net {
 	n := b.on(chat)
 	net := feature.Net{Name: n.Name(), Bot: n.BotName(), Caps: n.Caps(), Intro: b.introOn(n, chat.GroupID == "")}
+	if l, ok := n.(DMLinker); ok {
+		net.DMLink = l.DMLink()
+	}
 	if fits := net.Caps.Fits; fits != nil {
 		net.Fits = func(text string) bool { return fits(text, b.chats.Names(chat.Key())) } // as Send gets them
 	}

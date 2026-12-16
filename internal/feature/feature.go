@@ -277,6 +277,10 @@ type Net struct {
 	// with its names, where the network can say (Caps.Fits); nil: judge
 	// by Caps.Text.
 	Fits func(text string) bool
+	// DMLink is a link that opens a DM with the bot, for telling someone
+	// how to reach it, where the network has one (Telegram's t.me link,
+	// Discord's profile link) and knows it by now; "" elsewhere.
+	DMLink string
 }
 
 // Store is a feature's saved state: one JSON document, written whole and
@@ -440,6 +444,16 @@ type Host interface {
 	// Typing shows the bot typing in chat until stop is called, which may
 	// be called more than once. It does nothing while the bot stops.
 	Typing(chat Chat) (stop func())
+	// Reachable reports whether the bot may post in chat on its own now: a
+	// group it is still in and answers in, or the DM of someone allowed to
+	// DM it (<NETWORK>_DM_USERS), as Post checks before it sends. It asks
+	// the network, which can take up to 10 seconds, so a feature asks only
+	// where it may block, such as in a chat's slot; false while the bot
+	// stops.
+	Reachable(ctx context.Context, chat Chat) bool
+	// Stopping reports whether the bot has begun to stop: a post dropped
+	// now was dropped for that, and is never sent before a restart.
+	Stopping() bool
 	// Groups lists the groups the bot shares with user.
 	Groups(ctx context.Context, user string) ([]Group, error)
 	// Group is the group with ID id as the bot shares it with user, asked

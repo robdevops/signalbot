@@ -2122,3 +2122,14 @@ func TestNamesPruned(t *testing.T) {
 		t.Fatalf("Redact %q", got)
 	}
 }
+
+// The DM link is the bot's profile, once READY has said its ID.
+func TestDMLink(t *testing.T) {
+	c := newFake(t).client()
+	if got := c.DMLink(); got != "" {
+		t.Errorf("before READY: %q", got)
+	}
+	if got := connected(c).DMLink(); got != "https://discord.com/users/"+botID {
+		t.Errorf("after: %q", got)
+	}
+}

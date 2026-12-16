@@ -218,6 +218,16 @@ func (c *Client) WaitID(ctx context.Context) string {
 // Name is the network's name.
 func (c *Client) Name() string { return "telegram" }
 
+// DMLink is the link that opens the bot's chat, https://t.me/<username>,
+// where a person who has never started the bot can start it, so it may
+// DM them; "" until getMe has said its username.
+func (c *Client) DMLink() string {
+	if u := c.usernameOf(); u != "" {
+		return "https://t.me/" + u
+	}
+	return ""
+}
+
 // BotName is the bot's first name, or "telegrambot" until known.
 func (c *Client) BotName() string {
 	if n, _ := c.name.Load().(string); n != "" {

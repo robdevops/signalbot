@@ -288,3 +288,31 @@ func TestHostGroupAndIDs(t *testing.T) {
 		t.Fatalf("IDs %q", got)
 	}
 }
+
+// linkNet is a network with a DM link.
+type linkNet struct{ *stubNet }
+
+func (n linkNet) DMLink() string { return "https://example.com/" + n.prefix }
+
+// Net names a chat's network's DM link, "" where it has none; Reachable
+// asks the chat's network, and is false once the bot stops.
+func TestHostDMLinkAndReachable(t *testing.T) {
+	a := &stubNet{name: "a", prefix: "a", known: make(chan struct{}), idv: "a0"}
+	z := linkNet{&stubNet{name: "z", prefix: "z", known: make(chan struct{}), idv: "z0"}}
+	close(a.known)
+	close(z.known)
+	b := &Bot{net: Join(a, z), cfg: &config.Config{}}
+	if got := b.Net(feature.Chat{User: "z1"}).DMLink; got != "https://example.com/z" {
+		t.Errorf("z's link %q", got)
+	}
+	if got := b.Net(feature.Chat{User: "a1"}).DMLink; got != "" {
+		t.Errorf("a's link %q", got)
+	}
+	if !b.Reachable(t.Context(), feature.Chat{User: "a1"}) || b.Stopping() {
+		t.Fatal("not reachable while running")
+	}
+	b.closing.Store(true)
+	if b.Reachable(t.Context(), feature.Chat{User: "a1"}) || !b.Stopping() {
+		t.Fatal("reachable while stopping")
+	}
+}

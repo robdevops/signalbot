@@ -33,6 +33,8 @@ type Host struct {
 	StoreErr  error                                                                                // if set, Store fails with it, as the core does with no usable state directory
 	Unusable  bool                                                                                 // if set, OfferTools drops a group with tools, as the core does when the API can run none
 	Nets      func(feature.Chat) feature.Net                                                       // what Net returns; nil: Bot's network, name and caps, for every chat
+	Reach     func(feature.Chat) bool                                                              // what Reachable returns; nil: true
+	Closing   bool                                                                                 // what Stopping returns
 
 	mu        sync.Mutex
 	read      []string
@@ -52,6 +54,7 @@ type Host struct {
 	stores    []string
 	charged   []feature.Chat
 	asked     int // Groups calls
+	reached   int // Reachable calls
 	commands  feature.Commands
 	about     map[string]string // what Describe set, by command
 	life      context.Context   // what Go passes; ended by Stop
@@ -222,6 +225,29 @@ func (h *Host) Net(chat feature.Chat) feature.Net {
 		intro = h.Bot.IntroDM
 	}
 	return feature.Net{Name: h.Bot.Network, Bot: h.Bot.Name, Caps: h.Bot.Caps, Intro: intro}
+}
+
+// Reachable returns what Reach does, and counts the calls for Reached.
+func (h *Host) Reachable(_ context.Context, chat feature.Chat) bool {
+	h.mu.Lock()
+	h.reached++
+	reach := h.Reach
+	h.mu.Unlock()
+	return reach == nil || reach(chat)
+}
+
+// Reached is how often Reachable was called.
+func (h *Host) Reached() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.reached
+}
+
+// Stopping returns Closing.
+func (h *Host) Stopping() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.Closing
 }
 
 // Usage returns Use.

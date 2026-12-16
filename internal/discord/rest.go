@@ -187,6 +187,15 @@ func (c *Client) WaitID(ctx context.Context) string {
 // Name is the network's name.
 func (c *Client) Name() string { return "discord" }
 
+// DMLink is the link that opens the bot's profile, with its Message
+// button, https://discord.com/users/<bot ID>; "" until READY.
+func (c *Client) DMLink() string {
+	if id := c.selfID(); id != "" {
+		return "https://discord.com/users/" + id
+	}
+	return ""
+}
+
 // BotName is the bot's display name, or "discordbot" until known.
 func (c *Client) BotName() string {
 	if n, _ := c.name.Load().(string); n != "" {

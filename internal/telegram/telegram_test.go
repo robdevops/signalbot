@@ -1019,3 +1019,14 @@ func TestAnyoneAnswered(t *testing.T) {
 		t.Fatalf("%d member lookups, %d admin lookups, %d leaves", n, a, m)
 	}
 }
+
+// The DM link is the bot's t.me link, once getMe has said its username.
+func TestDMLink(t *testing.T) {
+	c := newFake(t).client()
+	if got := c.DMLink(); got != "" {
+		t.Errorf("before getMe: %q", got)
+	}
+	if got := connected(c).DMLink(); got != "https://t.me/botty_bot" {
+		t.Errorf("after: %q", got)
+	}
+}
