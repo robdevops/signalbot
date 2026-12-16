@@ -35,6 +35,7 @@ type Host struct {
 	Nets      func(feature.Chat) feature.Net                                                       // what Net returns; nil: Bot's network, name and caps, for every chat
 	Reach     func(feature.Chat) bool                                                              // what Reachable returns; nil: true
 	Closing   bool                                                                                 // what Stopping returns
+	PassOK    func(feature.Chat) bool                                                              // what Passable returns for a DM; nil: true
 
 	mu        sync.Mutex
 	read      []string
@@ -43,6 +44,7 @@ type Host struct {
 	turns     []func(context.Context, feature.Message) feature.Additions
 	events    []func(context.Context, feature.Event) string
 	presses   []func(context.Context, feature.Press) (string, bool)
+	pass      *feature.PassHooks
 	groups    []feature.ToolGroup
 	more      []string
 	timers    []*Timer
@@ -126,6 +128,82 @@ func (h *Host) Press(ctx context.Context, p feature.Press) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// OnPassed records the DM pass, as the core does: one, with Passed.
+func (h *Host) OnPassed(hooks feature.PassHooks) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case hooks.Passed == nil:
+		return errors.New("a DM pass needs Passed")
+	case h.pass != nil:
+		return errors.New("a DM pass is already set")
+	}
+	h.pass = &hooks
+	return nil
+}
+
+// Passable is false for a group, else what PassOK says.
+func (h *Host) Passable(chat feature.Chat) bool {
+	if chat.GroupID != "" || chat.User == "" {
+		return false
+	}
+	h.mu.Lock()
+	ok := h.PassOK
+	h.mu.Unlock()
+	return ok == nil || ok(chat)
+}
+
+// passHooks is what OnPassed registered, or nil.
+func (h *Host) passHooks() *feature.PassHooks {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.pass
+}
+
+// Passed is what the DM pass's Passed says of chat, as a network asks it;
+// false with no pass, or for a group.
+func (h *Host) Passed(chat feature.Chat) bool {
+	p := h.passHooks()
+	return p != nil && chat.GroupID == "" && p.Passed(chat)
+}
+
+// PassMessage gives m, marked Pass, to the DM pass's Message hook, as the
+// core does, and returns its Action, without what the core strips (it
+// never asks the model or keeps history for it): zero when untaken or
+// with no pass.
+func (h *Host) PassMessage(ctx context.Context, m feature.Message) feature.Action {
+	p := h.passHooks()
+	if p == nil || p.Message == nil {
+		return feature.Action{}
+	}
+	m.Pass, m.Addressed = true, true
+	a := p.Message(ctx, m)
+	a.ToolChoice, a.Context = "", ""
+	return a
+}
+
+// PassPress gives p, marked Pass, to the DM pass's Press hook, as the core
+// does.
+func (h *Host) PassPress(ctx context.Context, pr feature.Press) (string, bool) {
+	p := h.passHooks()
+	if p == nil || p.Press == nil {
+		return "", false
+	}
+	pr.Pass = true
+	return p.Press(ctx, pr)
+}
+
+// PassEvent gives e, marked Pass, to the DM pass's Event hook, as the core
+// does, and reports whether it took it.
+func (h *Host) PassEvent(ctx context.Context, e feature.Event) bool {
+	p := h.passHooks()
+	if p == nil || p.Event == nil {
+		return false
+	}
+	e.Pass = true
+	return p.Event(ctx, e)
 }
 
 // IntroLine records line; IntroLineDM records it marked " (DM only)".

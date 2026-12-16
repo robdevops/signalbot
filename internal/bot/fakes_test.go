@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,6 +63,22 @@ type fakeNet struct {
 	fits    func(text string, known map[string]string) bool // its Caps.Fits, if set
 	refuses string                                          // an emoji React refuses: nothing is sent
 	fails   string                                          // an emoji whose reaction fails otherwise: nothing is sent
+	gated   string                                          // a user whose DM the DM gate refuses: Reachable says no
+	refused []feature.Chat                                  // RefuseDM's chats, in order
+}
+
+// RefuseDM records a DM the core refused, as a network logs it.
+func (n *fakeNet) RefuseDM(chat feature.Chat) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.refused = append(n.refused, chat)
+}
+
+// refusedDMs is what RefuseDM was told.
+func (n *fakeNet) refusedDMs() []feature.Chat {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Clone(n.refused)
 }
 
 type sent struct {
@@ -164,12 +181,15 @@ func (n *fakeNet) Delivered(ctx context.Context, msg feature.Message) (Ready, bo
 	return r, true
 }
 
-// Reachable is the group, and the DMs of Alice and Bob.
+// Reachable is the group, and the DMs of Alice and Bob, unless gated.
 func (n *fakeNet) Reachable(_ context.Context, chat feature.Chat) bool {
 	if chat.GroupID != "" {
 		return chat.GroupID == groupID
 	}
-	return chat.User == aliceID || chat.User == bobID
+	n.mu.Lock()
+	gated := n.gated
+	n.mu.Unlock()
+	return (chat.User == aliceID || chat.User == bobID) && chat.User != gated
 }
 
 func (n *fakeNet) Name() string    { return "fake" }

@@ -46,6 +46,27 @@ func (b *Bot) Command(name string, fn func(context.Context, feature.Message, str
 	return nil
 }
 
+func (b *Bot) OnPassed(hooks feature.PassHooks) error {
+	switch {
+	case hooks.Passed == nil:
+		return errors.New("a DM pass needs Passed")
+	case b.pass.Passed != nil:
+		return errors.New("a DM pass is already set")
+	}
+	b.pass = hooks
+	return nil
+}
+
+// Passable reports whether chat, a DM, could hold a DM pass: unless its
+// network says it can't (DMPasser).
+func (b *Bot) Passable(chat feature.Chat) bool {
+	if chat.GroupID != "" || chat.User == "" {
+		return false
+	}
+	p, ok := b.on(chat).(DMPasser)
+	return !ok || p.Passable(chat)
+}
+
 func (b *Bot) Fallback(fn func(context.Context, feature.Message, string, string) feature.Action) error {
 	if b.fallback != nil {
 		return errors.New("a catch-all for unknown commands is already set")
@@ -264,14 +285,15 @@ func once(onSent func(sent []int64, dropped bool)) func(sent []int64, dropped bo
 	}
 }
 
-// say sends a post in its chat's slot, if the bot may still post there,
-// with @Name linked to the chat's known names. With a label, history keeps
+// say sends a post in its chat's slot, if the bot may still post there
+// (or, for one marked Pass, while its DM holds a DM pass), with @Name
+// linked to the chat's known names. With a label, history keeps
 // it as the bot's own entry, "[Label] text", clamped, unless the send
 // fails; without one, nothing.
 func (b *Bot) say(ctx context.Context, p feature.Post) {
 	defer p.OnSent(nil, true) // if it is never sent
 	l := logx.Ctx(ctx)
-	if !b.net.Reachable(ctx, p.Chat) {
+	if !(p.Pass && b.passed(p.Chat)) && !b.net.Reachable(ctx, p.Chat) { // a pass first: no lookup
 		l.Infof("dropped a post: its chat isn't reachable")
 		return
 	}

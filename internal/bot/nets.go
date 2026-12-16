@@ -47,6 +47,20 @@ type DMLinker interface {
 	DMLink() string
 }
 
+// DMRefuser is a Network that logs a DM its DM gate refused; the core
+// calls it for a DM a pass let in that no pass hook took, so it is logged
+// as any refused DM is.
+type DMRefuser interface {
+	RefuseDM(chat feature.Chat)
+}
+
+// DMPasser is a Network some of whose DMs can never hold a DM pass, such
+// as Telegram's senders where no person is (Host.Passable). It never
+// blocks.
+type DMPasser interface {
+	Passable(chat feature.Chat) bool
+}
+
 // joined is several networks as one: each chat's calls go to the network
 // that owns it, and Run, Watch and WaitID go to all of them. Its Name,
 // BotName and Prompt are the first network's, and Caps what any of them

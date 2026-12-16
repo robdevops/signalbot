@@ -80,6 +80,11 @@ type Message struct {
 	Pin       bool                               // for Deliver: whatever the bot sends for it, an answer or the text as written, is pinned in its chat where the network can (Caps.Pin)
 	Unpin     []int64                            // for Deliver with Pin: earlier messages of the bot's in the chat, as Pinned gave them, to unpin once the new one is pinned
 	Pinned    func(sent int64, unpinned []int64) // for Deliver with Pin: called by the network, once it pinned the first message it sent for it, with that message and those of Unpin now unpinned
+	// Pass marks a DM, or an edit, from someone the DM gate
+	// (<NETWORK>_DM_USERS) refuses, let in only because their DM holds a
+	// DM pass (PassHooks.Passed): only the OnPassed hooks see it, never
+	// another hook, the model or history. The network sets it.
+	Pass bool
 }
 
 // Quote is the message another one replies to, as the replier's app sent it.
@@ -110,6 +115,7 @@ type Event struct {
 	By       Person    // who reacted, or who changed the group; ID "" if unknown, or if several did
 	Reaction *Reaction // a reaction to a message
 	Members  *Members  // a change in a group's members
+	Pass     bool      // a reaction in a DM let in only by a DM pass: only the OnPassed hooks see it
 }
 
 // Person is someone in a chat.
@@ -312,6 +318,34 @@ type Post struct {
 	// refused is sent, with none. History keeps nothing of it, and Label,
 	// Audio and ReplyTo are unused.
 	Edit int64
+	// Pass lets the post go to a DM whose person the DM gate
+	// (<NETWORK>_DM_USERS) refuses, while the DM holds a DM pass
+	// (PassHooks.Passed); otherwise, and in a group, it is checked as any
+	// post is (Reachable).
+	Pass bool
+}
+
+// PassHooks are a DM pass: what lets someone the DM gate
+// (<NETWORK>_DM_USERS) refuses reach the bot in their DM, and the hooks
+// that alone see what they send there. Something they send that no hook
+// takes is dropped, as any refused DM is. A feature gives passes for its
+// own narrow use, such as an addon used in a group going on in the
+// person's DM, and keeps them short-lived.
+type PassHooks struct {
+	// Passed reports whether chat, a DM, holds a pass now. It runs on a
+	// network's reader goroutine: it must not block or call the network.
+	Passed func(chat Chat) bool
+	// Message sees an addressed message or edit marked Pass, in its chat's
+	// slot. It takes it with an Action that answers or is Done; a zero
+	// one, or one that would only ask the model (ToolChoice), leaves it
+	// untaken.
+	Message func(ctx context.Context, m Message) Action
+	// Press sees a press marked Pass, in its chat's slot; ok as for
+	// OnPress.
+	Press func(ctx context.Context, p Press) (answer string, ok bool)
+	// Event sees a reaction marked Pass, in its chat's slot, and reports
+	// whether it took it. Nothing is ever sent for it.
+	Event func(ctx context.Context, e Event) (taken bool)
 }
 
 // Markup is what a post carries besides its content, on a network that
@@ -346,6 +380,7 @@ type Press struct {
 	By   Person // who pressed it
 	Sent int64  // the message the button is under, as an OnSent named it
 	Data string // the button's Data
+	Pass bool   // a press in a DM let in only by a DM pass: only the OnPassed hooks see it
 }
 
 // Group is a group chat, as Groups lists it for a user: Admin if they are
@@ -449,8 +484,19 @@ type Host interface {
 	// DM it (<NETWORK>_DM_USERS), as Post checks before it sends. It asks
 	// the network, which can take up to 10 seconds, so a feature asks only
 	// where it may block, such as in a chat's slot; false while the bot
-	// stops.
+	// stops. A DM pass never makes it true.
 	Reachable(ctx context.Context, chat Chat) bool
+	// OnPassed registers the DM pass: a network lets in a DM its DM gate
+	// refuses while hooks.Passed says the DM holds one, marked Pass, and
+	// only hooks see it. What no hook takes is dropped, logged as the
+	// network logs a refused DM, and kept nowhere. One per host: a second
+	// fails, as does one without Passed.
+	OnPassed(hooks PassHooks) error
+	// Passable reports whether chat, a DM, could ever hold a DM pass:
+	// false for a group, and for a sender the network shows where no
+	// person is, whom it can't DM (Telegram's anonymous admins and
+	// channels). It never blocks.
+	Passable(chat Chat) bool
 	// Stopping reports whether the bot has begun to stop: a post dropped
 	// now was dropped for that, and is never sent before a restart.
 	Stopping() bool
