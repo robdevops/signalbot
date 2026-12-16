@@ -54,28 +54,29 @@ type Client struct {
 	resumeURL string
 	seq       atomic.Int64 // the last event's sequence number; 0 for none
 
-	mu        sync.Mutex
-	people    map[string]string                 // user ID to name, as last seen
-	chats     map[string]map[string]string      // channel ID to the IDs and names seen there
-	seenIn    map[string]map[string]bool        // user ID to the channels they were seen in
-	channels  map[string]channel                // the guild channels the bot is in
-	guilds    map[string]*guildInfo             // the guilds the bot is in, by ID: their owner and roles
-	members   map[string]memberInfo             // a guild member's roles, by guild and user ID, for Groups
-	lists     map[string]*memberList            // a guild's member list, by its ID, for Delivered
-	left      map[string]bool                   // channels the bot can no longer post in
-	dms       map[string]string                 // user ID to their DM channel's ID
-	dmUsers   map[string]string                 // a DM channel's ID to its user's ID
-	authors   map[int64]string                  // a recent message's ID to its sender, the bot's own too
-	authorQ   []int64                           // authors' keys, oldest first
-	asked     map[string]map[int64]*interaction // slash commands waiting for their reply, by chat key and ID
-	answering map[string]int64                  // the message the core is answering, by chat key
-	botRoles  map[string]string                 // a guild's ID to the bot's own role there
-	hooks     map[int64]*interaction            // a slash command's reply, by its message ID, for an edit
-	verdicts  map[string]verdict                // whether a user is an admin or a mod, by user ID, for DMs
-	forgets   uint64                            // how many times the verdicts were forgotten
-	joined    map[string]bool                   // the guilds the bot is in, from the first READY on; nil before
-	startup   []string                          // the first READY's guilds, in its order, until the startup line; nil after
-	arrived   map[string]string                 // the line's label of each of startup's guilds whose GUILD_CREATE came
+	mu         sync.Mutex
+	people     map[string]string                 // user ID to name, as last seen
+	chats      map[string]map[string]string      // channel ID to the IDs and names seen there
+	seenIn     map[string]map[string]bool        // user ID to the channels they were seen in
+	channels   map[string]channel                // the guild channels the bot is in
+	guilds     map[string]*guildInfo             // the guilds the bot is in, by ID: their owner and roles
+	members    map[string]memberInfo             // a guild member's roles, by guild and user ID, for Groups
+	lists      map[string]*memberList            // a guild's member list, by its ID, for Delivered
+	left       map[string]bool                   // channels the bot can no longer post in
+	dms        map[string]string                 // user ID to their DM channel's ID
+	dmUsers    map[string]string                 // a DM channel's ID to its user's ID
+	authors    map[int64]string                  // a recent message's ID to its sender, the bot's own too
+	authorQ    []int64                           // authors' keys, oldest first
+	asked      map[string]map[int64]*interaction // slash commands waiting for their reply, by chat key and ID
+	answering  map[string]int64                  // the message the core is answering, by chat key
+	unanswered map[string]*interaction           // a slash command answered with nothing, by unansweredKey, while its token works
+	botRoles   map[string]string                 // a guild's ID to the bot's own role there
+	hooks      map[int64]*interaction            // a slash command's reply, by its message ID, for an edit
+	verdicts   map[string]verdict                // whether a user is an admin or a mod, by user ID, for DMs
+	forgets    uint64                            // how many times the verdicts were forgotten
+	joined     map[string]bool                   // the guilds the bot is in, from the first READY on; nil before
+	startup    []string                          // the first READY's guilds, in its order, until the startup line; nil after
+	arrived    map[string]string                 // the line's label of each of startup's guilds whose GUILD_CREATE came
 
 	test *config.Test // nil in production
 }
@@ -128,7 +129,7 @@ func newClient(base, token string, test *config.Test) *Client {
 		people: map[string]string{}, chats: map[string]map[string]string{}, seenIn: map[string]map[string]bool{},
 		channels: map[string]channel{}, guilds: map[string]*guildInfo{}, members: map[string]memberInfo{}, lists: map[string]*memberList{}, left: map[string]bool{}, dms: map[string]string{}, dmUsers: map[string]string{},
 		authors: map[int64]string{}, asked: map[string]map[int64]*interaction{},
-		answering: map[string]int64{}, botRoles: map[string]string{}, hooks: map[int64]*interaction{},
+		answering: map[string]int64{}, unanswered: map[string]*interaction{}, botRoles: map[string]string{}, hooks: map[int64]*interaction{},
 		dm: allow.Parse(""), verdicts: map[string]verdict{}, test: test,
 		refused: allow.Refused{Setting: "DISCORD_DM_USERS", L: log}}
 }

@@ -3,7 +3,9 @@ package discord
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -227,7 +229,9 @@ func (c *Client) Answering(ch feature.Chat, msg int64) {
 }
 
 // Answered notes that the core is done answering in chat: a slash
-// command it answered with nothing has its "thinking…" taken away now.
+// command it answered with nothing has its "thinking…" taken away now,
+// and is kept while its token works, so a reaction to it later, such as
+// one a feature sends once it has answered somewhere else, can still show.
 func (c *Client) Answered(ch feature.Chat) {
 	key := ch.Key()
 	c.mu.Lock()
@@ -235,8 +239,52 @@ func (c *Client) Answered(ch feature.Chat) {
 	delete(c.answering, key)
 	c.mu.Unlock()
 	if ix != nil {
-		go c.unthink(ix)
+		go func() {
+			c.unthink(ix) // first, so a reaction never fills the "thinking…" this then deletes
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			maps.DeleteFunc(c.unanswered, func(_ string, old *interaction) bool { return time.Since(old.at) > tokenLife })
+			if len(c.unanswered) < maxUnanswered {
+				c.unanswered[unansweredKey(key, ix.id)] = ix
+			}
+		}()
 	}
+}
+
+// maxUnanswered caps the slash commands kept, answered with nothing, for
+// a reaction later.
+const maxUnanswered = 1000
+
+// unansweredKey is a slash command's key in Client.unanswered: its chat's
+// key and its ID.
+func unansweredKey(chat string, id int64) string { return chat + "\x00" + strconv.FormatInt(id, 10) }
+
+// takeUnanswered is the slash command msgID in chat that the core answered
+// with nothing, now taken, or nil: there is none, or its token no longer
+// works.
+func (c *Client) takeUnanswered(ch feature.Chat, msgID int64) *interaction {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	k := unansweredKey(ch.Key(), msgID)
+	ix := c.unanswered[k]
+	delete(c.unanswered, k)
+	if ix == nil || time.Since(ix.at) > tokenLife {
+		return nil
+	}
+	return ix
+}
+
+// reactLate shows emoji as a reaction to a slash command answered with
+// nothing: a slash command has no message of its own to react to, so it
+// goes as a small follow-up, without a notification.
+func (c *Client) reactLate(ix *interaction, emoji string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := c.call(ctx, http.MethodPost, "/webhooks/"+ix.app+"/"+ix.token, map[string]any{"content": emoji, "flags": 4096}, nil); err != nil {
+		log.Errorf("reaction failed: %v", err)
+		return false
+	}
+	return true
 }
 
 // unthink deletes a slash command's "thinking…".

@@ -1444,6 +1444,30 @@ func TestSlashCommand(t *testing.T) {
 	c.Answering(m.Chat, m.Timestamp)
 	c.Answered(m.Chat)
 	f.waitCalls("DELETE /webhooks/app1/tok1250000000000000005/messages/@original", 1)
+	// A reaction to it later, such as once a feature answered in the
+	// sender's DM, goes as a silent follow-up, once.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		c.mu.Lock()
+		kept := len(c.unanswered) == 1
+		c.mu.Unlock()
+		if kept {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("not kept for a reaction")
+		}
+	}
+	if on, refused := c.React(m.Chat, m, "📩"); !on || refused {
+		t.Fatalf("a late reaction: %v, %v", on, refused)
+	}
+	if o := f.waitCalls("POST /webhooks/app1/tok1250000000000000005", 1)[0]; o.Body["content"] != "📩" || o.Body["flags"] != float64(4096) {
+		t.Fatalf("late reaction %+v", o)
+	}
+	c.React(m.Chat, m, "📩")
+	f.waitCalls("PUT /channels/"+dmChan+"/messages/1250000000000000005/reactions/📩/@me", 1)
+	if n := len(f.callsTo("POST /webhooks/app1/tok1250000000000000005")); n != 1 {
+		t.Fatalf("%d follow-ups", n)
+	}
 }
 
 // A slash command or press run outside the bot's own DM with the user and
