@@ -195,7 +195,7 @@ func TestPostReportQueueFull(t *testing.T) {
 	for range cap(a.matches) {
 		a.matches <- match{}
 	}
-	a.report(ext.Report{Op: "p1", Sent: true}, inDM, "press")
+	a.report(ext.Report{Op: "p1", Sent: true}, inDM, "press", nil)
 	if !strings.Contains(log.String(), "watch queue full, a post's report dropped") {
 		t.Fatalf("log: %s", log.String())
 	}

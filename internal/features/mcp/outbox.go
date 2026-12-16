@@ -252,7 +252,7 @@ func (a *addon) apply(o ext.Op) (why string) {
 				if chatPseudonym.MatchString(o.Chat) {
 					r.Chat = o.Chat // else not one the bot gives, such as a typo: left out
 				}
-				a.report(r, l.Chat, o.Report)
+				a.report(r, l.Chat, o.Report, nil)
 			}
 		}
 		return why
@@ -355,17 +355,23 @@ func (a *addon) waitsToPost(id string) bool {
 	return id != "" && failed && !a.sending[id]
 }
 
-// post posts o in its chat, if the addon may. One posted again, after it
-// was dropped, isn't counted against the rate again.
+// post posts o in its chat, if the addon may: one it holds a lease on, or
+// a DM a pass is offered in (offered). One posted again, after it was
+// dropped, isn't counted against the rate again.
 func (a *addon) post(o ext.Op, again bool) (why string) {
 	now := a.now()
 	a.mu.Lock()
 	l, ok := a.leases[o.Chat]
+	of := a.offered(o.Chat, now) // a DM pass offered there: its post may go, and give it
 	a.mu.Unlock()
+	leased := ok && now.Before(l.Expires)
+	if of != nil {
+		l.Chat, leased = of.dm, true // for this post alone: nothing is leased or kept
+	}
 	switch {
 	case !a.cfg.Post:
 		return "posts not allowed"
-	case !ok || !now.Before(l.Expires) || !a.allows(l.Chat):
+	case !leased || !a.allows(l.Chat):
 		return "for a chat without a lease"
 	}
 	var b64 []string
@@ -373,7 +379,7 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 		b64 = append(b64, im.Data)
 	}
 	out := &outgoing{Post: feature.Post{Chat: l.Chat, Label: a.title, Text: txt.Clamp(a.fill(l.Chat, strings.TrimSpace(o.Text)), maxAnswer), Pictures: a.pictures(a.logFor(l.Chat), b64)},
-		ops: []string{o.ID}, replyTo: o.ReplyTo, report: o.Report}
+		ops: []string{o.ID}, replyTo: o.ReplyTo, report: o.Report, offer: of}
 	if o.Audio != nil {
 		clip, err := base64.StdEncoding.DecodeString(o.Audio.Data)
 		if err != nil || o.Audio.MimeType != "audio/mpeg" || len(clip) == 0 || len(clip) > maxPictureBytes {
@@ -391,31 +397,36 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	case !again && !a.posts.allow(l.Chat.Key(), now):
 		return "posts over the rate limit"
 	}
+	if of != nil {
+		a.postOffered(of)
+	}
 	a.send(o.Chat, out)
 	return ""
 }
 
 // outgoing is a post of the addon's, the ops it carries, the ID of the
 // post op it replies to, if any, the tool its buttons' presses call, if
-// it has buttons, and its report tool, if it has one.
+// it has buttons, its report tool, if it has one, and the DM pass it may
+// give, if one is offered in its chat.
 type outgoing struct {
 	feature.Post
 	ops     []string
 	replyTo string
 	tool    string
 	report  string
-	typing  bool // not a post: typing shown until the next
+	typing  bool   // not a post: typing shown until the next
+	offer   *offer // the DM pass offered in its DM, which its sending, or its report, may give
 }
 
 // fits reports whether p can join o in one post: their pictures, and
 // their texts whole, so a merge never cuts a post that fit on its own.
 // A reply joins no other post, and none joins it, so it stays a message
-// of its own and a later post a new one; so does a post with buttons, and
-// one with a report, which is one op's alone.
+// of its own and a later post a new one; so does a post with buttons, one
+// with a report, which is one op's alone, and one under a DM pass offered.
 func (o *outgoing) fits(p *outgoing) bool {
 	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" || o.typing || p.typing ||
-		o.report != "" || p.report != "" {
-		return false // a reply, a clip, buttons or a report make a message of its own
+		o.report != "" || p.report != "" || o.offer != nil || p.offer != nil {
+		return false // a reply, a clip, buttons, a report or a DM pass offered make a message of its own
 	}
 	if o.Markup.Silent != p.Markup.Silent {
 		return false // a post that notifies is never folded into a silent one, or the reverse
@@ -493,6 +504,9 @@ func (a *addon) mail(id string, out *outgoing) {
 		a.mu.Unlock()
 		if pending {
 			a.postpone(out.ops, retry)
+			if out.offer != nil {
+				a.postDone(out.offer) // read again later, under the offer if still open
+			}
 			a.mailNext(id)
 			return
 		}
@@ -514,16 +528,33 @@ func (a *addon) mail(id string, out *outgoing) {
 		// bot stops: that one is posted after the restart, and reported then.
 		report := out.report != "" && (!dropped || !a.host.Stopping())
 		a.sent(a.logFor(p.Chat), out.ops, !dropped, report)
+		// A DM pass offered is given by the post sent; or else, maybe, by
+		// its report's answer.
+		var of *offer
+		switch {
+		case out.offer == nil:
+		case !dropped:
+			a.taken(id, out.offer)
+			a.postDone(out.offer)
+		case report:
+			of = out.offer
+		default:
+			a.postDone(out.offer)
+		}
 		if report {
 			r := ext.Report{Op: out.ops[0], Chat: id, Sent: !dropped}
 			if dropped {
 				r.Reason = ext.ReportFailed
 			}
-			a.report(r, p.Chat, out.report)
+			a.report(r, p.Chat, out.report, of)
 		}
 		a.mailNext(id)
 	}
-	a.host.Post(a.passOn(p))
+	p = a.passOn(p)
+	if out.offer != nil {
+		p.Pass = true // to a DM a pass is offered in (PassHooks.Sends)
+	}
+	a.host.Post(p)
 }
 
 // mailNext mails the next post held for the chat whose pseudonym is id, if
@@ -665,13 +696,17 @@ func (a *addon) sent(log logx.L, ops []string, ok, once bool) {
 // report queues the call of a post op's report tool with r, for the watch
 // worker: once, within the rate of chat, the post's chat (zero if the
 // addon has no lease on it). A sent post's report's result may start a
-// watch in chat.
-func (a *addon) report(r ext.Report, chat feature.Chat, tool string) {
+// watch in chat; a failed post's under of, a DM pass offered in its DM,
+// may give the pass.
+func (a *addon) report(r ext.Report, chat feature.Chat, tool string, of *offer) {
 	log := a.logFor(chat)
 	select {
-	case a.matches <- match{msg: feature.Message{Chat: chat}, tool: tool, at: a.now(), report: &r, log: log}:
+	case a.matches <- match{msg: feature.Message{Chat: chat}, tool: tool, at: a.now(), report: &r, offer: of, log: log}:
 	default:
 		log.Warnf("addon %s: watch queue full, a post's report dropped", a.server)
+		if of != nil {
+			a.postDone(of)
+		}
 	}
 }
 

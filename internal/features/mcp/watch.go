@@ -100,6 +100,7 @@ type match struct {
 	// report, for a post's report: the call's arguments are it, with no
 	// context, and msg names only the post's chat.
 	report *ext.Report
+	offer  *offer // a failed DM post's report's: the DM pass offered there, which its answer may give
 	log    logx.L // for its chat's lines: the log of the core's work for the message
 }
 
@@ -481,6 +482,9 @@ func (a *addon) work(ctx context.Context) {
 					queue, down = slices.Insert(queue, 0, m), a.up
 				} else {
 					m.log.Warnf("addon %s: a matched message dropped: the server was down for %d calls", a.server, maxTries)
+					if m.offer != nil {
+						a.postDone(m.offer)
+					}
 				}
 			}
 			continue
@@ -502,7 +506,8 @@ func (a *addon) work(ctx context.Context) {
 // forward calls m's tool with its text and context, and puts the reaction
 // the result asks for on it, and reports whether the call found the server
 // down. A post's report has no context, and its result only a watch, when
-// the post was sent. Only the call's outcome, time and size are logged.
+// the post was sent, and, when a DM post failed under a DM pass offered,
+// LinkOffered, which gives the pass. Only the call's outcome, time and size are logged.
 func (a *addon) forward(ctx context.Context, m match) (down bool) {
 	params := map[string]any{"name": m.tool, "arguments": args(m)}
 	what := "a watch"
@@ -530,6 +535,10 @@ func (a *addon) forward(ctx context.Context, m match) (down bool) {
 		outcome = "an error result"
 	}
 	m.log.Infof("MCP server %s: %s called %s: %s in %dms, %d bytes", a.server, what, m.tool, outcome, time.Since(start).Milliseconds(), len(res))
+	down = errors.Is(err, errNotRunning) || errors.Is(err, errExited)
+	if m.offer != nil && !down { // answered, or never will be
+		a.reported(m.offer, *m.report, outcome == "ok" && r.Meta.LinkOffered)
+	}
 	if outcome == "ok" && r.Meta.Watch != nil && (m.report == nil || m.report.Sent) {
 		a.watch(logx.With(ctx, m.log), m.msg, *r.Meta.Watch)
 	}
@@ -539,7 +548,7 @@ func (a *addon) forward(ctx context.Context, m match) (down bool) {
 			m.log.Warnf("addon %s: a reaction dropped: %s", a.server, why)
 		}
 	}
-	return errors.Is(err, errNotRunning) || errors.Is(err, errExited)
+	return down
 }
 
 // args are a watch call's arguments: a message's text, a reaction, or a

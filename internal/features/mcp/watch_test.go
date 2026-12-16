@@ -32,7 +32,9 @@ import (
 // records what it was sent, in GAME_LOG, and asks for a 📍 unless the text
 // says nopin; queue adds the ops in its args ({"ops": […], "notify": n}) and
 // says so n times (once if unset); epoch makes every earlier cursor
-// unknown, as a restart would; crash exits. A read returns at most three
+// unknown, as a restart would; crash exits; dmplay, given a context with a
+// DM, queues a post there with dmreport as its report, which answers that
+// it offered the DM link. A read returns at most three
 // ops a page, from the cursor if it knows it, else from the start, and logs
 // how many reads were in flight, then how many ops it returned.
 type fakeOutbox struct {
@@ -76,6 +78,19 @@ func (b *fakeOutbox) call(name string, args map[string]string, meta json.RawMess
 			b.notify()
 		}
 		return text("queued")
+	case "dmplay":
+		var m map[string]ext.Context
+		json.Unmarshal(meta, &m)
+		if dm := m[ext.KeyContext].DM; dm != "" {
+			b.mu.Lock()
+			op, _ := json.Marshal(ext.Op{ID: "dm" + strconv.Itoa(len(b.ops)), Op: "post", Chat: dm, Text: "Chapter one.", Report: "dmreport"})
+			b.ops = append(b.ops, op)
+			b.mu.Unlock()
+			b.notify()
+		}
+		return `"result":{"content":[]}`
+	case "dmreport":
+		return `"result":{"content":[],"_meta":{"io.github.robdevops.signalbot/linkOffered":true}}`
 	case "epoch":
 		b.mu.Lock()
 		b.nonce += "a"

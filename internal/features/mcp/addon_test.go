@@ -41,28 +41,30 @@ var (
 // addonTools is what the fake addon lists: who each tool is for, by its
 // _meta.
 var addonTools = map[string]string{
-	"play":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"lobby":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"pressed": `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"both":    `{"io.github.robdevops.signalbot/visibility":["model","bot"]}`,
-	"plain":   ``,
-	"app":     `{"ui":{"visibility":["app"]}}`,
-	"app_too": `{"ui":{"visibility":["model","app"]},"io.github.robdevops.signalbot/visibility":["model","bot"]}`,
-	"context": `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"pics":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"big":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"fail":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"rpcfail": `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"hang":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"huge":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"env":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"empty":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"spawn":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"round":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"guess":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"queue":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"epoch":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"crash":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"play":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"lobby":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"pressed":  `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"both":     `{"io.github.robdevops.signalbot/visibility":["model","bot"]}`,
+	"plain":    ``,
+	"app":      `{"ui":{"visibility":["app"]}}`,
+	"app_too":  `{"ui":{"visibility":["model","app"]},"io.github.robdevops.signalbot/visibility":["model","bot"]}`,
+	"context":  `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"pics":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"big":      `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"fail":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"rpcfail":  `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"hang":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"huge":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"env":      `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"empty":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"spawn":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"round":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"guess":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"dmplay":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"dmreport": `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"queue":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"epoch":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"crash":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
 }
 
 // TestAddonProcess is not a real test: run as a subprocess with the
@@ -177,7 +179,7 @@ func TestAddonProcess(t *testing.T) {
 					var meta map[string]ext.Context
 					json.Unmarshal(p.Meta, &meta)
 					reply(id, text(p.Arguments["press"]+" by {"+meta[ext.KeyContext].Sender+"}"))
-				case "round", "guess", "queue", "epoch", "crash":
+				case "round", "guess", "queue", "epoch", "crash", "dmplay", "dmreport":
 					reply(id, box.call(p.Name, p.Arguments, p.Meta))
 				case "spawn":
 					cmd := exec.Command(os.Args[0], "-test.run=^TestAddonProcess$", "sleep")
@@ -425,7 +427,7 @@ func TestDirect(t *testing.T) {
 	}
 	for _, want := range []string{
 		"<5>game MCP: app_too, both, plain\n",
-		"<5>game MCP: an addon, with tools for the bot: app_too, big, both, context, crash, empty, env, epoch, fail, guess, hang, huge, lobby, pics, play, pressed, queue, round, rpcfail, spawn\n",
+		"<5>game MCP: an addon, with tools for the bot: app_too, big, both, context, crash, dmplay, dmreport, empty, env, epoch, fail, guess, hang, huge, lobby, pics, play, pressed, queue, round, rpcfail, spawn\n",
 		`<4>MCP server game: chat command /app names tool "app", which the bot may not call; skipped`,
 		`<4>MCP server game: chat command /plain names tool "plain", which the bot may not call; skipped`,
 	} {

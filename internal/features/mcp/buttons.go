@@ -232,8 +232,9 @@ func (a *addon) press(ctx context.Context, p feature.Press) (answer string, ok b
 	}
 	a.lease(p.Chat)
 	dctx, dcancel := context.WithTimeout(ctx, pressDMWait)
-	dm := a.dmFrom(dctx, p.Chat, p.By.ID) // before its time starts
+	dm, done := a.dmFrom(dctx, p.Chat, p.By.ID) // before its time starts
 	dcancel()
+	defer done() // the call's end, for a DM pass offered
 	ctx, cancel := context.WithTimeout(ctx, pressTimeout)
 	defer cancel()
 	start := time.Now()

@@ -60,7 +60,9 @@ func (a *addon) direct(ctx context.Context, m feature.Message, name string, c ch
 	a.lease(m.Chat)
 	var dm ext.Context
 	if !m.Delivered {
-		dm = a.dmFrom(ctx, m.Chat, m.Sender)
+		var done func()
+		dm, done = a.dmFrom(ctx, m.Chat, m.Sender)
+		defer done() // the call's end, for a DM pass offered
 	}
 	timeout := cmp.Or(c.timeout, directTimeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -125,33 +127,38 @@ func (a *addon) direct(ctx context.Context, m feature.Message, name string, c ch
 
 // dmFrom is, with the addon block's dm_from_groups, in a group, the DM
 // link of the group's network and, where the addon may go on in sender's
-// DM, the pseudonym of that DM, leased to the addon so it may post there:
-// only DM and DMLink are set. It may if the bot may DM them now
-// (<NETWORK>_DM_USERS, asked of the network, which may take up to 10s);
-// else, if the addon block's chats lists the group by ID (never "all"),
-// the lease carries a DM pass for this addon (give). Nothing in a DM or
-// without the permission.
-func (a *addon) dmFrom(ctx context.Context, chat feature.Chat, sender string) ext.Context {
+// DM, the pseudonym of that DM: only DM and DMLink are set; and what to
+// call once the call it is for ends. The addon may if the bot may DM them
+// now (<NETWORK>_DM_USERS, asked of the network, which may take up to
+// 10s): the DM is leased to it. Else, if the addon block's chats lists the
+// group by ID (never "all"), with a DM pass for this addon: one they hold
+// is renewed (give); otherwise one is offered (offerPass), given only if
+// the addon uses the DM for this call. Nothing in a DM or without the
+// permission.
+func (a *addon) dmFrom(ctx context.Context, chat feature.Chat, sender string) (ext.Context, func()) {
 	var c ext.Context
+	done := func() {}
 	if !a.cfg.DMFromGroups || chat.GroupID == "" || sender == "" || a.host == nil {
-		return c
+		return c, done
 	}
 	c.DMLink = a.host.Net(chat).DMLink
 	dm := feature.Chat{User: sender}
 	if !a.allows(dm) {
-		return c
+		return c, done
 	}
 	from, listed := a.listed(chat)
 	switch {
 	case a.host.Reachable(ctx, dm): // the DM gate lets them: no pass needed
 		a.lease(dm)
+	case listed && a.host.Passable(dm) && a.passHeld(dm):
+		a.give(logx.Ctx(ctx), dm, from)
 	case listed && a.host.Passable(dm):
-		a.give(ctx, dm, from)
+		done = a.offerPass(logx.Ctx(ctx), dm, from)
 	default: // a group "all" lets in, or a sender the bot can't DM
-		return c
+		return c, done
 	}
 	c.DM = a.chatID(dm)
-	return c
+	return c, done
 }
 
 // action is what a direct call's result says in chat: its text, with

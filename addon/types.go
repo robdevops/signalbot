@@ -43,6 +43,9 @@ const (
 	// KeyScheduled is in a plain server's direct call's _meta, true, when
 	// a schedule made the call rather than a person typing the command.
 	KeyScheduled = Vendor + "scheduled"
+	// KeyLinkOffered is a report call's result's _meta key
+	// (ResultMeta.LinkOffered).
+	KeyLinkOffered = Vendor + "linkOffered"
 	// KeyFallback is in a plain server's direct call's _meta, true, when the
 	// call is the bot's catch-all for a /word no command takes (a chat
 	// command's "fallback"): the word is first in the text, and an empty
@@ -109,9 +112,17 @@ type Context struct {
 	// (on Telegram until the person has started the bot; on Discord if
 	// they turned off DMs from the server's members). Someone the bot's
 	// <NETWORK>_DM_USERS doesn't let DM it gets one only in a group the
-	// addon block's chats lists by ID (never "all"): a DM pass, with which
-	// what they send there reaches this addon alone (its direct commands,
-	// buttons and watches), for 24 hours from their last use of it.
+	// addon block's chats lists by ID (never "all"), and then it is
+	// offered, not yet leased: a DM pass, with which what they send there
+	// reaches this addon alone (its direct commands, buttons and
+	// watches), for 24 hours from their last use of it, is given only if
+	// the addon uses the DM: a post op to DM, read from the outbox while
+	// the call runs or within 15 seconds after it, is sent there, or it
+	// isn't sent and the post's report call's result says the addon
+	// offered them DMLink instead (ResultMeta.LinkOffered). Otherwise
+	// nothing of it is kept, and a later post there is dropped. So post
+	// there with a report, during the call. Once they hold a pass, each
+	// use renews it, and DM is leased as for anyone else.
 	// Absent where the bot may not DM them, in a DM, for a message a
 	// schedule delivered, and in every other call.
 	DM string `json:"dm,omitempty"`
@@ -203,6 +214,15 @@ type ResultMeta struct {
 	// a moment (at most 200 characters), the post left as it was; such as
 	// why the press can't be done. An addon's press says so in its text.
 	Toast string `json:"io.github.robdevops.signalbot/toast,omitempty"`
+	// LinkOffered, a report call's only, for a post to a group context's
+	// DM (Context.DM) that the network didn't take (Report.Reason
+	// ReportFailed): true when the addon, instead, has offered the person
+	// a way into that DM: the context's DMLink, or, on a network with
+	// none, words saying how to open it, such as in a post to the group.
+	// For someone the bot's <NETWORK>_DM_USERS doesn't let DM it, this is
+	// what gives the DM pass the DM was for, as a post sent to the DM
+	// does; with neither, no pass is given. Ignored on any other call.
+	LinkOffered bool `json:"io.github.robdevops.signalbot/linkOffered,omitempty"`
 }
 
 // Button is a button under a direct command's answer.
@@ -277,8 +297,9 @@ type Op struct {
 // chat, and whether it was sent. When it wasn't, Reason says why:
 // ReportRefused or ReportFailed; treat any other as not sent. A report
 // call has no context in its _meta, since no one did anything; its
-// result may start a watch in Chat when Sent (ResultMeta.Watch), and
-// is otherwise ignored.
+// result may start a watch in Chat when Sent (ResultMeta.Watch), may say,
+// when a DM failed, that the addon offered the DM link instead
+// (ResultMeta.LinkOffered), and is otherwise ignored.
 type Report struct {
 	Op string `json:"op"` // the post op's ID
 	// Chat is c_…, the post's chat: always there when Sent; absent on a

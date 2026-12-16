@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +34,7 @@ func (c *clock) add(d time.Duration) {
 func passAddon(c conn) (*addon, *featuretest.Host, *clock) {
 	a, h := dmAddon(c, func(chat feature.Chat) bool { return chat.GroupID != "" })
 	a.cfg.Chats = []string{groupA}
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
 	clk := &clock{t: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
 	a.now = clk.now
 	return a, h, clk
@@ -45,21 +47,48 @@ var (
 
 var storyCmd = chatCommand{Tool: "cmd", Direct: true}
 
+// take has a, which offered a DM pass on dm (or holds one), post there,
+// and the post sent, as an addon going on in someone's DM does.
+func take(t *testing.T, a *addon, h *featuretest.Host, dm feature.Chat) {
+	t.Helper()
+	n := len(h.Posts())
+	if why := a.apply(ext.Op{ID: "dm" + strconv.Itoa(n), Op: "post", Chat: a.chatID(dm), Text: "Chapter one."}); why != "" {
+		t.Fatalf("a post to the DM: %s", why)
+	}
+	ps := h.Posts()
+	if len(ps) != n+1 || ps[n].Chat != dm || !ps[n].Pass {
+		t.Fatalf("posts %+v", ps)
+	}
+	ps[n].OnSent([]int64{int64(900 + n)}, false)
+}
+
+// stateJSON is the addon's state as mcp.json keeps it.
+func stateJSON(a *addon) string {
+	b, _ := json.Marshal(a.state())
+	return string(b)
+}
+
 // A direct command or press in a group the addon block's chats lists by
-// ID (a topic of it too) gives a sender the DM gate refuses a DM pass for
-// the addon: dm in the context, and the lease on their DM marked with the
-// group. Someone the gate allows gets dm and no pass; a group "all" lets
-// in, a sender who can't hold one, and a delivered message give neither.
+// ID (a topic of it too) offers a sender the DM gate refuses a DM pass for
+// the addon: dm in the context, and nothing kept, until the addon's post
+// to that DM is sent: then the lease on their DM, marked with the group,
+// is the pass. Someone the gate allows gets dm and no pass; a group "all"
+// lets in, a sender who can't hold one, and a delivered message give
+// neither.
 func TestDMPassGiven(t *testing.T) {
 	var log logx.Buffer
 	t.Cleanup(logx.SetOutput(&log, &log, true))
 	ctx := context.Background()
 	c := &pressConn{result: `{"content":[]}`}
-	a, _, _ := passAddon(c)
+	a, h, _ := passAddon(c)
 	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
 	if cc := lastContext(t, c); cc.DM != a.chatID(aliceDM) || cc.DMLink == "" {
 		t.Fatalf("context %+v", cc)
 	}
+	if a.passHeld(aliceDM) || h.Passed(aliceDM) || strings.Contains(stateJSON(a), "alice") || strings.Contains(log.String(), "DM pass") {
+		t.Fatalf("a pass before the DM was used: saved %s, log %q", stateJSON(a), log.String())
+	}
+	take(t, a, h, aliceDM)
 	if !a.passHeld(aliceDM) || a.leases[a.chatID(aliceDM)].Pass != a.chatID(inA) {
 		t.Fatalf("lease %+v", a.leases[a.chatID(aliceDM)])
 	}
@@ -71,8 +100,12 @@ func TestDMPassGiven(t *testing.T) {
 	topic := said(feature.Chat{GroupID: groupA + "/7"}, "bob-id", 5, "/story")
 	topic.Addressed = true
 	a.direct(ctx, topic, "story", storyCmd, "")
-	if cc := lastContext(t, c); cc.DM != a.chatID(bobDM) || !a.passHeld(bobDM) {
+	if cc := lastContext(t, c); cc.DM != a.chatID(bobDM) {
 		t.Fatalf("a topic's: %+v", cc)
+	}
+	take(t, a, h, bobDM)
+	if !a.passHeld(bobDM) {
+		t.Fatal("no pass from a topic")
 	}
 
 	// The gate allows them: dm, but no pass.
@@ -87,7 +120,7 @@ func TestDMPassGiven(t *testing.T) {
 	all, _, _ := passAddon(c)
 	all.cfg.Chats = []string{"all"}
 	all.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
-	if cc := lastContext(t, c); cc.DM != "" || all.passHeld(aliceDM) {
+	if cc := lastContext(t, c); cc.DM != "" || all.offering(aliceDM) {
 		t.Fatalf(`with "all": %+v`, cc)
 	}
 
@@ -95,7 +128,7 @@ func TestDMPassGiven(t *testing.T) {
 	np, nh, _ := passAddon(c)
 	nh.PassOK = func(feature.Chat) bool { return false }
 	np.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
-	if cc := lastContext(t, c); cc.DM != "" || np.passHeld(aliceDM) {
+	if cc := lastContext(t, c); cc.DM != "" || np.offering(aliceDM) {
 		t.Fatalf("an unpassable sender: %+v", cc)
 	}
 
@@ -104,13 +137,13 @@ func TestDMPassGiven(t *testing.T) {
 	sched := in(inA, "/story")
 	sched.Delivered = true
 	d.direct(ctx, sched, "story", storyCmd, "")
-	if cc := lastContext(t, c); cc.DM != "" || d.passHeld(aliceDM) {
+	if cc := lastContext(t, c); cc.DM != "" || d.offering(aliceDM) {
 		t.Fatalf("delivered: %+v", cc)
 	}
 
-	// A press in the listed group gives the presser one.
+	// A press in the listed group offers the presser one.
 	pc := &pressConn{result: lobby("press", startRow...)}
-	p, _, _ := passAddon(pc)
+	p, ph, _ := passAddon(pc)
 	act := p.direct(ctx, in(inA, "/geo"), "geo", storyCmd, "")
 	act.OnSent([]int64{100}, false)
 	pc.mu.Lock()
@@ -119,8 +152,129 @@ func TestDMPassGiven(t *testing.T) {
 	if _, ok := p.press(ctx, feature.Press{Chat: inA, By: feature.Person{ID: "bob-id", Name: "Bob"}, Sent: 100, Data: "start:g1"}); !ok {
 		t.Fatal("press not taken")
 	}
-	if cc := lastContext(t, pc); cc.DM != p.chatID(bobDM) || !p.passHeld(bobDM) {
+	if cc := lastContext(t, pc); cc.DM != p.chatID(bobDM) || p.passHeld(bobDM) {
 		t.Fatalf("a press's: %+v", cc)
+	}
+	take(t, p, ph, bobDM)
+	if !p.passHeld(bobDM) {
+		t.Fatal("no pass from a press")
+	}
+}
+
+// A use that never touches the DM gives no pass and keeps nothing: once
+// passGrace has passed after the call, the offer is gone, unlogged, and a
+// post to that DM is refused. Nor does a post there that fails, with no
+// report or a report whose answer doesn't say the link was offered, or a
+// post refused before it was tried. A failed one whose report's answer
+// says so gives it.
+func TestDMPassNotTaken(t *testing.T) {
+	defer func(g time.Duration) { passGrace = g }(passGrace)
+	passGrace = 30 * time.Millisecond
+	var log logx.Buffer
+	t.Cleanup(logx.SetOutput(&log, &log, true))
+	ctx := context.Background()
+	c := &pressConn{result: `{"content":[]}`}
+	a, h, _ := passAddon(c)
+	k := &keeper{addons: []*addon{a}}
+	if err := h.OnPassed(feature.PassHooks{Passed: k.passed, Sends: k.sends}); err != nil {
+		t.Fatal(err)
+	}
+	run, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { a.work(run); close(done) }()
+	t.Cleanup(func() { stop(); <-done })
+
+	// Unused: forgotten after the grace.
+	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+	if !h.PassSends(aliceDM) || h.Passed(aliceDM) {
+		t.Fatal("an offer should let a post through, and nothing in")
+	}
+	eventually(t, "the offer forgotten", func() bool { return !a.offering(aliceDM) })
+	if why := a.apply(ext.Op{ID: "late", Op: "post", Chat: a.chatID(aliceDM), Text: "Too late."}); why != "for a chat without a lease" {
+		t.Fatalf("a post after the grace: %q", why)
+	}
+	if h.PassSends(aliceDM) || a.passHeld(aliceDM) || strings.Contains(stateJSON(a), "alice") || strings.Contains(stateJSON(a), `"pass"`) {
+		t.Fatalf("kept: %s", stateJSON(a))
+	}
+
+	// Failed, with no report: no pass.
+	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+	if why := a.apply(ext.Op{ID: "f1", Op: "post", Chat: a.chatID(aliceDM), Text: "Chapter one."}); why != "" {
+		t.Fatal(why)
+	}
+	ps := h.Posts()
+	ps[len(ps)-1].OnSent(nil, true)
+	eventually(t, "the offer forgotten", func() bool { return !a.offering(aliceDM) })
+	if a.passHeld(aliceDM) {
+		t.Fatal("a failed post gave a pass")
+	}
+
+	// Failed, reported, the answer without linkOffered: no pass.
+	report := func(id string, linkOffered bool) {
+		t.Helper()
+		res, _ := json.Marshal(ext.Result{Content: []ext.Content{}, Meta: &ext.ResultMeta{LinkOffered: linkOffered}})
+		c.mu.Lock()
+		c.result = `{"content":[]}`
+		c.mu.Unlock()
+		a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+		c.mu.Lock()
+		c.result = string(res)
+		c.mu.Unlock()
+		if why := a.apply(ext.Op{ID: id, Op: "post", Chat: a.chatID(aliceDM), Text: "Chapter one.", Report: "press"}); why != "" {
+			t.Fatal(why)
+		}
+		ps := h.Posts()
+		ps[len(ps)-1].OnSent(nil, true)
+		eventually(t, "the report answered and the offer done", func() bool { return !a.offering(aliceDM) || a.passHeld(aliceDM) })
+	}
+	report("f2", false)
+	if a.passHeld(aliceDM) {
+		t.Fatal("a report without linkOffered gave a pass")
+	}
+
+	// Refused before it was tried (over the rate): its report's
+	// linkOffered gives nothing.
+	a.posts = newLimiter(rateConfig{PerMinute: 1, Burst: 1})
+	a.posts.allow(aliceDM.Key(), a.now())
+	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+	res, _ := json.Marshal(ext.Result{Content: []ext.Content{}, Meta: &ext.ResultMeta{LinkOffered: true}})
+	c.mu.Lock()
+	c.result = string(res)
+	c.mu.Unlock()
+	if why := a.apply(ext.Op{ID: "r1", Op: "post", Chat: a.chatID(aliceDM), Text: "Chapter one.", Report: "press"}); why != "posts over the rate limit" {
+		t.Fatalf("over the rate: %q", why)
+	}
+	eventually(t, "the offer forgotten", func() bool { return !a.offering(aliceDM) })
+	if a.passHeld(aliceDM) || strings.Contains(stateJSON(a), `"pass"`) || strings.Contains(log.String(), "DM pass given") {
+		t.Fatalf("a refused post gave a pass: %s", stateJSON(a))
+	}
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+
+	// Failed, and the report's answer says the link was offered: given.
+	report("f3", true)
+	if !a.passHeld(aliceDM) || !strings.Contains(stateJSON(a), `"pass":"`+a.chatID(inA)+`"`) || !strings.Contains(log.String(), "MCP server game: a DM pass given, for 24h") {
+		t.Fatalf("no pass for a link offered: %s", stateJSON(a))
+	}
+	if strings.Contains(log.String(), "alice") {
+		t.Errorf("logged %q", log.String())
+	}
+}
+
+// Leaving the group before the addon uses the DM: the offer is gone, and
+// its post's sending gives nothing.
+func TestDMPassOfferLeft(t *testing.T) {
+	ctx := context.Background()
+	c := &pressConn{result: `{"content":[]}`}
+	a, _, h, _ := passKeeper(t, c)
+	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+	if why := a.apply(ext.Op{ID: "p1", Op: "post", Chat: a.chatID(aliceDM), Text: "Chapter one."}); why != "" {
+		t.Fatal(why)
+	}
+	h.Event(ctx, feature.Event{Chat: inA, Members: &feature.Members{Left: []feature.Person{{ID: "alice-id", Name: "Alice"}}}})
+	ps := h.Posts()
+	ps[len(ps)-1].OnSent([]int64{5}, false)
+	if a.passHeld(aliceDM) || h.Passed(aliceDM) {
+		t.Fatal("a pass given after its person left")
 	}
 }
 
@@ -139,7 +293,7 @@ func passKeeper(t *testing.T, c conn) (a, b *addon, h *featuretest.Host, clk *cl
 	command(h, "game", "plainer", chatCommand{Tool: "cmd"}, map[string]string{"cmd": "game__cmd"}, a, nil, has, feature.Markup{})
 	command(h, "other", "other", chatCommand{Tool: "cmd", Direct: true}, nil, b, nil, has, feature.Markup{})
 	k := &keeper{addons: []*addon{a, b}}
-	if err := h.OnPassed(feature.PassHooks{Passed: k.passed, Message: k.passMessage, Press: k.passPress, Event: k.passEvent}); err != nil {
+	if err := h.OnPassed(feature.PassHooks{Passed: k.passed, Sends: k.sends, Message: k.passMessage, Press: k.passPress, Event: k.passEvent}); err != nil {
 		t.Fatal(err)
 	}
 	h.OnEvent(k.event)
@@ -161,6 +315,7 @@ func TestDMPassRouting(t *testing.T) {
 		t.Fatal("passed before any pass")
 	}
 	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+	take(t, a, h, aliceDM)
 	if !h.Passed(aliceDM) || h.Passed(bobDM) || h.Passed(inA) {
 		t.Fatal("Passed wrong")
 	}
@@ -227,6 +382,7 @@ func TestDMPassRenewed(t *testing.T) {
 	c := &pressConn{result: `{"content":[]}`}
 	a, _, h, clk := passKeeper(t, c)
 	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+	take(t, a, h, aliceDM)
 	clk.add(23 * time.Hour)
 	h.PassMessage(ctx, in(aliceDM, "/story")) // renews
 	clk.add(23 * time.Hour)
@@ -258,15 +414,15 @@ func TestDMPassPosts(t *testing.T) {
 	ctx := context.Background()
 	c := &pressConn{result: `{"content":[]}`}
 	a, h, _ := passAddon(c)
-	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
 	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+	take(t, a, h, aliceDM)
 	a.lease(bobDM) // as the gate allows Bob
 	for i, dm := range []feature.Chat{aliceDM, bobDM} {
 		if why := a.apply(ext.Op{ID: "p" + string(rune('1'+i)), Op: "post", Chat: a.chatID(dm), Text: "Chapter one."}); why != "" {
 			t.Fatal(why)
 		}
 	}
-	ps := h.Posts()
+	ps := h.Posts()[1:]
 	if len(ps) != 2 || !ps[0].Pass || ps[0].Chat != aliceDM || ps[1].Pass {
 		t.Fatalf("posts %+v", ps)
 	}
@@ -278,8 +434,9 @@ func TestDMPassPosts(t *testing.T) {
 func TestDMPassSaved(t *testing.T) {
 	ctx := context.Background()
 	c := &pressConn{result: `{"content":[]}`}
-	a, _, clk := passAddon(c)
+	a, h, clk := passAddon(c)
 	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+	take(t, a, h, aliceDM)
 	s := a.state()
 	b, _ := json.Marshal(s)
 	if !strings.Contains(string(b), `"pass":"`+a.chatID(inA)+`"`) || strings.Contains(string(b), "alice-id\",\"pass") {
@@ -311,18 +468,46 @@ func TestDMPassSaved(t *testing.T) {
 	}
 }
 
-// End to end: an addon whose block lists a group by ID gives a pass for
-// its group command, and in the DM only its direct commands run; one with
-// chats "all" is warned of at startup.
+// End to end: an addon whose block lists a group by ID offers a pass for
+// its group command, given once its post to the DM is sent, or failed and
+// its report's answer says it offered the DM link; in the DM only its
+// direct commands run. One with chats "all" is warned of at startup.
 func TestDMPassRegistered(t *testing.T) {
 	block := `{"chats":["` + groupA + `"],"dms":true,"post":true,"dm_from_groups":true}`
-	h, _ := startAddon(t, `{"mcpServers":{"game":`+addonServer("addon", block, direct)+`}}`, func(h *featuretest.Host) {
+	cmds := strings.TrimSuffix(direct, "}") + `,"story":{"tool":"dmplay","direct":true}}`
+	h, _ := startAddon(t, `{"mcpServers":{"game":`+addonServer("addon", block, cmds)+`}}`, func(h *featuretest.Host) {
 		h.Reach = func(chat feature.Chat) bool { return chat.GroupID != "" }
 	})
 	ctx := logx.With(context.Background(), logx.For("telegram"))
+	toDM := func(dm feature.Chat, n int) feature.Post {
+		t.Helper()
+		var last feature.Post
+		eventually(t, "the post to the DM", func() bool {
+			m := 0
+			for _, p := range h.Posts() {
+				if p.Chat == dm {
+					m, last = m+1, p
+				}
+			}
+			return m == n
+		})
+		if !last.Pass || !h.PassSends(dm) {
+			t.Fatalf("a post under an offer: %+v", last)
+		}
+		return last
+	}
+
 	h.Message(ctx, in(inA, "/play 3m"))
+	if h.Passed(aliceDM) {
+		t.Fatal("a pass for a use that never touched the DM")
+	}
+	h.Message(ctx, in(inA, "/story"))
+	if h.Passed(aliceDM) {
+		t.Fatal("a pass before the DM post went")
+	}
+	toDM(aliceDM, 1).OnSent([]int64{10}, false)
 	if !h.Passed(aliceDM) {
-		t.Fatal("no pass")
+		t.Fatal("no pass for a post sent")
 	}
 	if got := h.PassMessage(ctx, in(aliceDM, "/play 3m")); got.Answer != "you said 3m\n@Alice plays" {
 		t.Errorf("a direct command: %+v", got)
@@ -332,6 +517,13 @@ func TestDMPassRegistered(t *testing.T) {
 			t.Errorf("%s taken: %+v", text, got)
 		}
 	}
+
+	// Bob's DM fails, and the addon offers him the link instead.
+	bob := in(inA, "/story")
+	bob.Sender, bob.Name = "bob-id", "Bob"
+	h.Message(ctx, bob)
+	toDM(bobDM, 1).OnSent(nil, true)
+	eventually(t, "Bob's pass", func() bool { return h.Passed(bobDM) })
 
 	_, log := startAddon(t, `{"mcpServers":{"game":`+addonServer("addon", `{"chats":["all"],"dms":true,"post":true,"dm_from_groups":true}`, direct)+`}}`)
 	if !strings.Contains(log.String(), `MCP server game: dm_from_groups with chats "all" gives no DM pass`) {
@@ -349,6 +541,7 @@ func TestDMPassLeft(t *testing.T) {
 	c := &pressConn{result: `{"content":[]}`}
 	a, _, h, _ := passKeeper(t, c)
 	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
+	take(t, a, h, aliceDM)
 	alice := feature.Person{ID: "alice-id", Name: "Alice"}
 	bob := feature.Person{ID: "bob-id", Name: "Bob"}
 	h.Event(ctx, feature.Event{Chat: inB, Members: &feature.Members{Left: []feature.Person{alice}}})
@@ -372,7 +565,11 @@ func TestDMPassLeft(t *testing.T) {
 	if out := log.String(); !strings.Contains(out, "1 DM pass(es) taken back: left the group") || strings.Contains(out, "alice") {
 		t.Errorf("logged %q", out)
 	}
-	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "") // back in the group, a use gives it again
+	a.direct(ctx, in(inA, "/story"), "story", storyCmd, "") // back in the group, a use offers it again
+	if h.Passed(aliceDM) {
+		t.Fatal("given again before the DM was used")
+	}
+	take(t, a, h, aliceDM)
 	if !h.Passed(aliceDM) {
 		t.Fatal("no pass given again")
 	}

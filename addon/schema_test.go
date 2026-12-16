@@ -140,7 +140,7 @@ func TestSchemaMatchesTypes(t *testing.T) {
 		}
 	}
 	// The _meta keys are the package's.
-	for key, def := range map[string]string{KeyVisibility: "ToolMeta", KeyWatch: "ResultMeta", KeyReact: "ResultMeta", KeyButtons: "ResultMeta", KeyOnPress: "ResultMeta", KeyChat: "SampleMeta", KeyReasoning: "SampleMeta"} {
+	for key, def := range map[string]string{KeyVisibility: "ToolMeta", KeyWatch: "ResultMeta", KeyReact: "ResultMeta", KeyButtons: "ResultMeta", KeyOnPress: "ResultMeta", KeyLinkOffered: "ResultMeta", KeyChat: "SampleMeta", KeyReasoning: "SampleMeta"} {
 		if _, ok := d[def].(map[string]any)["properties"].(map[string]any)[key]; !ok {
 			t.Errorf("$defs/%s lacks %s", def, key)
 		}
@@ -449,6 +449,7 @@ func TestSchemaSamples(t *testing.T) {
 		{"Op", Op{ID: "14", Op: "post", Chat: chatID, Text: "Chapter one.", Report: "dm_report"}},
 		{"Report", Report{Op: "14", Chat: chatID, Sent: true}},
 		{"Report", Report{Op: "14", Chat: chatID, Reason: ReportFailed}},
+		{"Result", Result{Content: []Content{}, Meta: &ResultMeta{LinkOffered: true}}},
 		{"Report", Report{Op: "14", Chat: chatID, Reason: ReportRefused}},
 		{"Report", Report{Op: "14", Reason: ReportRefused}},
 		{"Capability", Capability{Version: Version, Network: "telegram", Reports: true, DMFromGroups: true}},

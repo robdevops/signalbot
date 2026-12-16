@@ -46,6 +46,7 @@ type tgCall struct {
 	Method string
 	Params map[string]any
 	Files  []string
+	ID     int // the message_id a send was given
 }
 
 // tgHarness is a running bot on Telegram and its fakes.
@@ -60,6 +61,9 @@ type tgHarness struct {
 	reqs    []tgModel // every chat completions request
 	logs    bytes.Buffer
 	bot     *bot.Bot // the host features post through
+	// noDM are the users whose DM Telegram refuses the bot's sends to,
+	// as for someone who never started the bot, by chat_id.
+	noDM map[string]bool
 }
 
 // tgModel is one chat completions request: each message's role and text,
@@ -200,7 +204,15 @@ func (h *tgHarness) serveAPI(w http.ResponseWriter, r *http.Request) {
 		result = `{"file_id":"f","file_path":"photos/1.png","file_size":100}`
 	case "sendMessage", "sendPhoto":
 		h.mu.Lock()
+		if to := fmt.Sprint(call.Params["chat_id"]); h.noDM[to] {
+			h.calls = append(h.calls, call)
+			h.mu.Unlock()
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"ok":false,"error_code":403,"description":"Forbidden: bot can't initiate conversation with a user"}`)
+			return
+		}
 		h.nextID++
+		call.ID = h.nextID
 		result = fmt.Sprintf(`{"message_id":%d}`, h.nextID)
 		h.mu.Unlock()
 	}

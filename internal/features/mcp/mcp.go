@@ -189,7 +189,7 @@ func Register(h feature.Host) error {
 		}
 		h.OnEvent(k.event)
 		if slices.ContainsFunc(k.addons, func(a *addon) bool { return a.cfg.DMFromGroups }) {
-			if err := h.OnPassed(feature.PassHooks{Passed: k.passed, Message: k.passMessage, Press: k.passPress, Event: k.passEvent}); err != nil {
+			if err := h.OnPassed(feature.PassHooks{Passed: k.passed, Sends: k.sends, Message: k.passMessage, Press: k.passPress, Event: k.passEvent}); err != nil {
 				logx.Errorf("addons' DM passes are off: %v", err)
 			}
 		}
@@ -996,5 +996,7 @@ type toolResult struct {
 		React   string         `json:"io.github.robdevops.signalbot/react"`   // an emoji to put on the message
 		Buttons [][]ext.Button `json:"io.github.robdevops.signalbot/buttons"` // a direct command's, under its answer
 		OnPress string         `json:"io.github.robdevops.signalbot/onPress"` // the tool their presses call
+		// LinkOffered, a failed DM post's report's: the addon offered the DM link instead
+		LinkOffered bool `json:"io.github.robdevops.signalbot/linkOffered"`
 	} `json:"_meta"`
 }
