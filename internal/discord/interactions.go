@@ -33,8 +33,10 @@ const tokenLife = 14 * time.Minute
 // reply to it replaces. In a DM, DISCORD_DM_USERS decides: a press,
 // handed on at once, counts only from someone listed or with a fresh
 // verdict, as no lookup can wait on the reader; a slash command whose
-// sender must be looked up is decided in its slot. A slash command
-// refused loses its "thinking…", with nothing said. One run outside the
+// sender must be looked up is decided in its slot. A press or slash
+// command from someone refused whose DM holds a DM pass is handed on
+// marked Pass. A slash command refused loses its "thinking…", with
+// nothing said. One run outside the
 // bot's own DM with the user and the servers it is in, as User Install
 // lets one be (in a DM between other people, or a server without the
 // bot), is acknowledged and dropped the same way, so its answer never goes
@@ -75,15 +77,16 @@ func (c *Client) interaction(d json.RawMessage) bot.Received {
 		return nil
 	}
 	elsewhere := e.Context != nil && *e.Context == 2 || e.GuildID != "" && !c.inGuild(e.GuildID)
-	dmOK, known := true, true
+	dmOK, known, pass := true, true, false
 	if elsewhere {
 		log.Debugf("an interaction outside the bot's DMs and servers ignored")
 		dmOK = false
 	} else if e.GuildID == "" {
 		dmOK, known = c.dmDecided(who.ID)
+		pass = known && !dmOK && c.passed(who.ID)
 	}
 	switch {
-	case dmOK || !known:
+	case dmOK || !known || pass:
 	case e.Type == 2 && e.Data.Name != "": // a slash command refused: its "thinking…" taken away, nothing said
 		if !elsewhere {
 			c.refuseDM(who.ID)
@@ -109,7 +112,7 @@ func (c *Client) interaction(d json.RawMessage) bot.Received {
 	switch {
 	case e.Type == 3 && e.Message != nil && e.Data.CustomID != "" && known: // a button
 		go c.respond(ix, e.ID, 6)
-		return bot.Pressed{Press: feature.Press{Chat: ch, By: by, Sent: snowflake(e.Message.ID), Data: e.Data.CustomID}, Answer: func(text string) {
+		return bot.Pressed{Press: feature.Press{Chat: ch, By: by, Sent: snowflake(e.Message.ID), Data: e.Data.CustomID, Pass: pass}, Answer: func(text string) {
 			if text = strings.TrimSpace(text); text != "" {
 				go c.followUp(ix, text)
 			}
@@ -123,14 +126,17 @@ func (c *Client) interaction(d json.RawMessage) bot.Received {
 			}
 		}
 		c.await(ch, ix)
-		msg := feature.Message{Chat: ch, Sender: by.ID, Name: by.Name, Text: text, Timestamp: ix.id, Addressed: true}
+		msg := feature.Message{Chat: ch, Sender: by.ID, Name: by.Name, Text: text, Timestamp: ix.id, Addressed: true, Pass: pass}
 		return bot.Incoming{Chat: ch, Load: func(ctx context.Context, learn func(name, id string)) (feature.Message, bool) {
 			if !known && !c.mayDM(ctx, who.ID) { // a lookup, so in the slot
-				c.refuseDM(who.ID)
-				if taken, _ := c.takeID(ch, ix.id); taken != nil {
-					go c.unthink(taken)
+				if !c.passed(who.ID) {
+					c.refuseDM(who.ID)
+					if taken, _ := c.takeID(ch, ix.id); taken != nil {
+						go c.unthink(taken)
+					}
+					return feature.Message{}, false
 				}
-				return feature.Message{}, false
+				msg.Pass = true
 			}
 			if ch.GroupID != "" && by.Name != "" {
 				learn(by.Name, by.ID)

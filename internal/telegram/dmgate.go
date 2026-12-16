@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"time"
+
+	"github.com/robdevops/signalbot/internal/feature"
 )
 
 // keepFor is how long a group's administrators, and whether someone may DM
@@ -47,6 +49,24 @@ func (c *Client) dmKnown(user string) (ok, known bool) {
 	}
 	return false, false
 }
+
+// passed reports whether ch, the DM of someone TELEGRAM_DM_USERS refuses,
+// holds a DM pass now (Watch.Passed): what they send there is then handed
+// on marked Pass, for the pass's holder alone. Never for a sender where no
+// person is. It never blocks.
+func (c *Client) passed(ch feature.Chat) bool {
+	p := c.pass.Load()
+	return ch.GroupID == "" && ch.User != "" && !noPerson[ch.User] && p != nil && (*p)(ch)
+}
+
+// RefuseDM logs a DM the core refused, as no DM pass's hook took it, as
+// the gate logs one: by its sender's ID, once per sender.
+func (c *Client) RefuseDM(ch feature.Chat) { c.refused.Log(ch.User) }
+
+// Passable reports whether ch, a DM, could hold a DM pass: never one with
+// a sender Telegram shows where no person is (noPerson), whom the bot
+// can't DM.
+func (c *Client) Passable(ch feature.Chat) bool { return ch.GroupID == "" && !noPerson[ch.User] }
 
 // dmFresh reports whether user may DM the bot, decided without asking
 // Telegram, for the reader goroutine: listed, or an admin by a verdict

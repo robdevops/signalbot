@@ -127,11 +127,24 @@ func (c *Client) dmAllowed(ctx context.Context, user string, fresh bool) bool {
 // ID alone, once per sender.
 func (c *Client) refuse(user string) { c.refused.Log(prefix + user) }
 
+// RefuseDM logs a DM the core refused, as no DM pass's hook took it, as
+// the gate logs one.
+func (c *Client) RefuseDM(chat feature.Chat) { c.refused.Log(chat.User) }
+
+// passed reports whether the DM of user, whom SLACK_DM_USERS refuses,
+// holds a DM pass now (Watch.Passed): what they send there is then handed
+// on marked Pass, for the pass's holder alone. It never blocks.
+func (c *Client) passed(user string) bool {
+	p := c.pass.Load()
+	return user != "" && p != nil && (*p)(feature.Chat{User: prefix + user})
+}
+
 // dmReader reports whether the reader should hand on a DM message or slash
-// command from user: not if dmQuick knows they may not, which is logged;
-// if it can't tell, the message's Load asks users.info in its slot.
+// command from user: not if dmQuick knows they may not, which is logged,
+// unless their DM holds a DM pass (Load marks it); if it can't tell, the
+// message's Load asks users.info in its slot.
 func (c *Client) dmReader(user string) bool {
-	if ok, known := c.dmQuick(user); known && !ok {
+	if ok, known := c.dmQuick(user); known && !ok && !c.passed(user) {
 		c.refuse(user)
 		return false
 	}
@@ -141,14 +154,32 @@ func (c *Client) dmReader(user string) bool {
 // dmGate is how the reader decides DM traffic it hands on without a slot
 // to wait in, a reaction or a press: from user in chat, a DM's allowed
 // only if dmQuick knows they may, so an admin whose verdict has gone stale
-// is refused until their next DM message asks users.info again.
-func (c *Client) dmGate(chat feature.Chat, user string) bool {
+// is refused until their next DM message asks users.info again; or, with
+// pass, if their DM holds a DM pass.
+func (c *Client) dmGate(chat feature.Chat, user string) (ok, pass bool) {
 	if chat.GroupID != "" {
-		return true
+		return true, false
 	}
 	if ok, _ := c.dmQuick(user); ok {
-		return true
+		return true, false
+	}
+	if c.passed(user) {
+		return true, true
 	}
 	c.refuse(user)
-	return false
+	return false, false
+}
+
+// dmLoad decides, in a DM message's or slash command's slot, whether user
+// may DM the bot (asking users.info if need be): ok, or, with pass, they
+// may not but their DM holds a DM pass. A refusal is logged.
+func (c *Client) dmLoad(ctx context.Context, user string) (ok, pass bool) {
+	if c.dmAllowed(ctx, user, false) {
+		return true, false
+	}
+	if c.passed(user) {
+		return true, true
+	}
+	c.refuse(user)
+	return false, false
 }

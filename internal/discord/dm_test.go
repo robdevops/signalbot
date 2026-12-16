@@ -339,3 +339,60 @@ func TestReachableDM(t *testing.T) {
 		t.Fatalf("log %q", l)
 	}
 }
+
+// A DM, reaction, press or slash command from someone DISCORD_DM_USERS
+// refuses, whose DM holds a DM pass (Watch.Passed), is handed on marked
+// Pass, decided on the reader or in the slot; without it, refused as ever.
+func TestDMPass(t *testing.T) {
+	logs := captureLogs(t)
+	f := newFake(t)
+	c := groupsClient(f)
+	c.dm = allow.Parse("none")
+	holding := true
+	c.Watch(bot.Watch{Events: true, Passed: func(ch feature.Chat) bool { return holding && ch == feature.Chat{User: prefix + bob} }})
+	if m := load(t, one(t, c.events("MESSAGE_CREATE", dmFrom(bob, "/story")))); !m.Pass || !m.Addressed || m.Chat.User != prefix+bob {
+		t.Fatalf("a passed DM %+v", m)
+	}
+	react := func() []bot.Received {
+		return c.events("MESSAGE_REACTION_ADD", json.RawMessage(`{"user_id":"`+bob+`",`+inDM+`,"message_id":"1200000000000000101","emoji":{"id":null,"name":"👍"}}`))
+	}
+	ix := func(n, kind, data string) []bot.Received {
+		return c.events("INTERACTION_CREATE", json.RawMessage(`{"id":"125000000000000000`+n+`","application_id":"app1","type":`+kind+`,"token":"t`+n+`",`+inDM+
+			`,"user":{"id":"`+bob+`","username":"bob"},"message":{"id":"1200000000000000004"},"data":`+data+`}`))
+	}
+	press := func(n string) []bot.Received { return ix(n, "3", `{"custom_id":"a","component_type":2}`) }
+	slash := func(n string) []bot.Received { return ix(n, "2", `{"name":"story","type":1}`) }
+	if e, ok := one(t, react()).(bot.Happened); !ok || !e.Event.Pass {
+		t.Fatalf("a passed reaction %+v", e)
+	}
+	if p, ok := one(t, press("1")).(bot.Pressed); !ok || !p.Press.Pass {
+		t.Fatalf("a passed press %+v", p)
+	}
+	if m := load(t, one(t, slash("2"))); !m.Pass || m.Text != "/story" {
+		t.Fatalf("a passed slash command %+v", m)
+	}
+	if strings.Contains(logs.String(), "a DM from") {
+		t.Fatalf("logged %q", logs)
+	}
+	c.RefuseDM(feature.Chat{User: prefix + bob})
+	if !strings.Contains(logs.String(), "Discord: a DM from "+prefix+bob+" ignored: DISCORD_DM_USERS doesn't allow it") {
+		t.Fatalf("RefuseDM logged %q", logs)
+	}
+	holding = false
+	if rs := c.events("MESSAGE_CREATE", dmFrom(bob, "/story")); len(rs) != 0 {
+		t.Fatalf("a DM with no pass %+v", rs)
+	}
+	if rs := react(); len(rs) != 0 {
+		t.Fatalf("a reaction with no pass %+v", rs)
+	}
+	if rs := press("3"); len(rs) != 0 {
+		t.Fatalf("a press with no pass %+v", rs)
+	}
+
+	// Decided in the slot: Alice is neither admin nor mod.
+	c.dm = allow.Parse("")
+	c.Watch(bot.Watch{Passed: func(ch feature.Chat) bool { return ch == feature.Chat{User: prefix + alice} }})
+	if m := load(t, one(t, c.events("MESSAGE_CREATE", dmFrom(alice, "/story")))); !m.Pass {
+		t.Fatalf("a DM passed in the slot %+v", m)
+	}
+}

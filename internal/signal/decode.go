@@ -254,19 +254,21 @@ func (c *Client) event(env *envelope) (bot.Received, bool) {
 	}
 	// In a DM, whether its sender may DM the bot, decided here only if that
 	// needs no lookup: listed, or lately found a group admin. An edit and
-	// a reaction are decided here, so they count only such a sender.
+	// a reaction are decided here, so they count only such a sender, or,
+	// marked Pass, one refused whose DM holds a DM pass.
 	dm, known := true, true
 	if chat.GroupID == "" {
 		dm, known = c.dmQuick(env.ids()...)
 	}
-	if env.edited != 0 && !dm {
+	pass := known && !dm && c.passed(chat)
+	if env.edited != 0 && !dm && !pass {
 		// An edit from someone the bot doesn't answer, such as one removed
 		// from SIGNAL_DM_USERS since: not answered or kept, but the
 		// original goes. From someone never allowed there is nothing to go.
 		return bot.Deleted{Chat: chat, Sender: env.sender(), Sent: env.Timestamp, At: env.edited}, true
 	}
 	if r := d.Reaction; r != nil {
-		return c.reacted(env, chat, r, dm)
+		return c.reacted(env, chat, r, dm, pass)
 	}
 	if env.edited == 0 && dm { // so a reply can fetch them; an edit keeps the original's
 		c.recent.add(chat.Key(), env.sender(), env.Timestamp, d.Attachments)
@@ -283,7 +285,7 @@ func (c *Client) event(env *envelope) (bot.Received, bool) {
 	if !known { // a DM with nothing to answer, whoever sent it
 		return nil, false
 	}
-	switch addressed, other := c.judge(env, self, dm); {
+	switch addressed, other := c.judge(env, self, dm || pass); {
 	case addressed:
 		return bot.Incoming{Chat: chat, Load: load}, true
 	case other:
@@ -327,17 +329,18 @@ func (c *Client) synced(env *envelope) (bot.Received, bool) {
 }
 
 // reacted is a reaction as the core gets it: never the bot's own, nor one
-// in a DM unless dm (its sender may DM the bot, known without a lookup),
-// nor before the bot's ID is known.
-func (c *Client) reacted(env *envelope, chat feature.Chat, r *reaction, dm bool) (bot.Received, bool) {
+// in a DM unless dm (its sender may DM the bot, known without a lookup)
+// or pass (they may not, but their DM holds a DM pass: marked Pass), nor
+// before the bot's ID is known.
+func (c *Client) reacted(env *envelope, chat feature.Chat, r *reaction, dm, pass bool) (bot.Received, bool) {
 	self := c.self()
-	if self == "" || fromSelf(env, self) || !dm || r.Emoji == "" {
+	if self == "" || fromSelf(env, self) || !dm && !pass || r.Emoji == "" {
 		return nil, false
 	}
 	e := feature.Event{Chat: chat, By: c.person(env.SourceUUID, env.Source, env.SourceNumber, env.SourceName), Reaction: &feature.Reaction{
 		Emoji: txt.Clamp(r.Emoji, 16), Removed: r.IsRemove, Author: cmp.Or(r.TargetAuthorUUID, r.TargetAuthor, r.TargetAuthorNumber),
 		Bot: is(self, r.TargetAuthorUUID, r.TargetAuthor, r.TargetAuthorNumber), Sent: r.TargetSentTimestamp,
-	}}
+	}, Pass: pass && !dm}
 	return bot.Happened{Event: e}, true
 }
 
@@ -348,7 +351,8 @@ func (c *Client) person(uuid, source, number, sent string) feature.Person {
 }
 
 // judge decides whether env is addressed, or another group message, for
-// the hooks, dm saying whether a DM's sender may DM the bot; it is neither
+// the hooks, dm saying whether a DM's sender may DM the bot (or holds a DM
+// pass); it is neither
 // when it is the bot's own, or a DM from someone not allowed, which is
 // logged by ID only.
 func (c *Client) judge(env *envelope, self string, dm bool) (addressed, other bool) {
@@ -368,7 +372,8 @@ func (c *Client) judge(env *envelope, self string, dm bool) (addressed, other bo
 
 // load completes env in its slot, waiting up to 10s for the bot's ID, and
 // in a DM deciding whether its sender may DM the bot, which may ask
-// signal-cli whether they are a group admin; for an addressed message it
+// signal-cli whether they are a group admin, and if not, whether their DM
+// holds a DM pass, which marks it Pass; for an addressed message it
 // loads the names and sticker labels it needs, and passes learn each name
 // it shows the model.
 func (c *Client) load(ctx context.Context, env *envelope, learn func(name, id string)) (feature.Message, bool) {
@@ -380,14 +385,16 @@ func (c *Client) load(ctx context.Context, env *envelope, learn func(name, id st
 	}
 	group := env.chat().GroupID != ""
 	dm := group || fromSelf(env, self) || c.dmAllowed(ctx, env.ids()...)
-	if addressed, other := c.judge(env, self, dm); !addressed {
+	pass := !dm && c.passed(env.chat())
+	if addressed, other := c.judge(env, self, dm || pass); !addressed {
 		return c.message(env, self, dm), other
 	}
-	if !group && env.edited == 0 { // as the reader does for a sender it knows may DM
+	if !group && env.edited == 0 && dm { // as the reader does for a sender it knows may DM
 		c.recent.add(env.chat().Key(), env.sender(), env.Timestamp, env.DataMessage.Attachments)
 	}
 	c.loadNames(ctx, env)
-	msg := c.message(env, self, dm)
+	msg := c.message(env, self, dm || pass)
+	msg.Pass = pass
 	c.people(env, self, learn)
 	for i := range msg.Media {
 		if m := &msg.Media[i]; m.Sticker {

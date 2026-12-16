@@ -164,31 +164,38 @@ func (c *Client) events(t string, d json.RawMessage) []bot.Received {
 // received is a message, or with edited an edit of one, as the core gets
 // it; nil for the bot's own, another bot's, those that aren't a person's
 // message or reply, and a DM DISCORD_DM_USERS refuses, which is logged
-// by its sender's ID. A DM whose sender must be looked up is decided in
-// its slot, by Load.
+// by its sender's ID, unless its DM holds a DM pass: then it is marked
+// Pass. A DM whose sender must be looked up is decided in its slot, by
+// Load.
 func (c *Client) received(m *message, edited int64) bot.Received {
 	self := c.selfID()
 	if m.Author == nil || m.Author.Bot || m.WebhookID != "" || m.Type != 0 && m.Type != 19 || self == "" || m.Author.ID == self {
 		return nil
 	}
-	uid, known := m.Author.ID, true
+	uid, known, pass := m.Author.ID, true, false
 	if m.GuildID == "" { // a DM: one refused now isn't kept, not even its channel
 		var ok bool
 		if ok, known = c.dmDecided(uid); known && !ok {
-			c.refuseDM(uid)
-			return nil
+			if pass = c.passed(uid); !pass {
+				c.refuseDM(uid)
+				return nil
+			}
 		}
 	}
 	c.seen(m)
 	msg := c.message(m, edited)
+	msg.Pass = pass
 	switch {
 	case msg.Text == "" && len(msg.Media) == 0:
 		return nil
 	case msg.Addressed:
 		return bot.Incoming{Chat: msg.Chat, Load: func(ctx context.Context, learn func(name, id string)) (feature.Message, bool) {
 			if !known && !c.mayDM(ctx, uid) { // a lookup, so in the slot
-				c.refuseDM(uid)
-				return feature.Message{}, false
+				if !c.passed(uid) {
+					c.refuseDM(uid)
+					return feature.Message{}, false
+				}
+				msg.Pass = true
 			}
 			if msg.Chat.GroupID != "" {
 				if msg.Name != "" {
@@ -486,7 +493,8 @@ func (c *Client) deleted(d json.RawMessage) []bot.Received {
 // reacted is a reaction put on a message or taken off, as the core gets
 // it, but the bot's own, and one in a DM from someone who may not DM the
 // bot, as far as can be told without a lookup (listed, or a fresh
-// verdict). A server's own emoji, which has an ID, is :name:, its name
+// verdict), unless their DM holds a DM pass: then it is marked Pass. A
+// server's own emoji, which has an ID, is :name:, its name
 // made safe.
 func (c *Client) reacted(d json.RawMessage, removed bool) []bot.Received {
 	var e struct {
@@ -504,9 +512,12 @@ func (c *Client) reacted(d json.RawMessage, removed bool) []bot.Received {
 	if json.Unmarshal(d, &e) != nil || e.UserID == "" || e.UserID == c.selfID() || e.Emoji.Name == "" {
 		return nil
 	}
+	pass := false
 	if e.GuildID == "" {
 		if ok, _ := c.dmDecided(e.UserID); !ok { // on the reader: no lookup
-			return nil
+			if pass = c.passed(e.UserID); !pass {
+				return nil
+			}
 		}
 	}
 	emoji := txt.Clamp(e.Emoji.Name, 16)
@@ -531,7 +542,7 @@ func (c *Client) reacted(d json.RawMessage, removed bool) []bot.Received {
 		by.Name = c.people[e.UserID]
 		c.mu.Unlock()
 	}
-	return []bot.Received{bot.Happened{Event: feature.Event{Chat: chatOf(e.GuildID, e.ChannelID, e.UserID), By: by, Reaction: &feature.Reaction{
+	return []bot.Received{bot.Happened{Event: feature.Event{Chat: chatOf(e.GuildID, e.ChannelID, e.UserID), By: by, Pass: pass, Reaction: &feature.Reaction{
 		Emoji: emoji, Removed: removed, Author: author, Bot: byBot, Sent: sent}}}}
 }
 

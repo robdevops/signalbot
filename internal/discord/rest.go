@@ -223,6 +223,9 @@ func (c *Client) Caps() feature.Caps {
 func (c *Client) Watch(w bot.Watch) {
 	c.watch.Store(w.Events)
 	c.commands.Store(&w.Commands)
+	if w.Passed != nil {
+		c.pass.Store(&w.Passed)
+	}
 }
 
 // Owns reports whether chat is a Discord chat, by its ID's prefix, so a bot

@@ -44,6 +44,9 @@ func (c *Client) Watch(w bot.Watch) {
 		commands[cmd.Name] = true
 	}
 	c.commands.Store(&commands)
+	if w.Passed != nil {
+		c.pass.Store(&w.Passed)
+	}
 }
 
 // start loads the groups' members once the bot's ID is known, so the first

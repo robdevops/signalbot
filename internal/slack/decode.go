@@ -231,13 +231,16 @@ func (c *Client) received(e, m *event, edited int64) (bot.Received, bool) {
 	case msg.Addressed || m.ThreadTS != "" && m.ThreadTS != m.TS && c.sentByBot(e.Channel, m.ThreadTS):
 		msg.Addressed = true
 		return bot.Incoming{Chat: ch, Load: func(ctx context.Context, learn func(name, id string)) (feature.Message, bool) {
-			if dm && !c.dmAllowed(ctx, m.User, false) {
-				c.refuse(m.User)
-				return feature.Message{}, false
+			pass := false
+			if dm {
+				var ok bool
+				if ok, pass = c.dmLoad(ctx, m.User); !ok {
+					return feature.Message{}, false
+				}
 			}
 			c.names(ctx, append([]string{m.User}, mentions(m.Text)...))
 			full := c.message(ch, m, edited) // with the names just fetched
-			full.Addressed = true
+			full.Addressed, full.Pass = true, pass
 			if ch.GroupID != "" {
 				for _, id := range append([]string{m.User}, mentions(m.Text)...) {
 					if n := c.nameOf(id); n != "" && id != self {
@@ -366,7 +369,11 @@ func (c *Client) reacted(e *event) (bot.Received, bool) {
 		return nil, false
 	}
 	ch := c.chatIn(e.Item.Channel, "", c.threadOf(e.Item.Channel, e.Item.TS), e.Item.TS, e.User)
-	if ch == (feature.Chat{}) || !c.dmGate(ch, e.User) {
+	if ch == (feature.Chat{}) {
+		return nil, false
+	}
+	ok, pass := c.dmGate(ch, e.User)
+	if !ok {
 		return nil, false
 	}
 	byBot := e.ItemUser != "" && e.ItemUser == c.selfID()
@@ -374,7 +381,7 @@ func (c *Client) reacted(e *event) (bot.Received, bool) {
 	if e.ItemUser != "" {
 		author = prefix + e.ItemUser
 	}
-	return bot.Happened{Event: feature.Event{Chat: ch, By: c.person(e.User), Reaction: &feature.Reaction{
+	return bot.Happened{Event: feature.Event{Chat: ch, By: c.person(e.User), Pass: pass, Reaction: &feature.Reaction{
 		Emoji: emoji, Removed: e.Type == "reaction_removed", Author: author, Bot: byBot, Sent: tsInt(e.Item.TS)}}}, true
 }
 
@@ -439,7 +446,11 @@ func (c *Client) pressed(a *action) []bot.Received {
 		msgTS, thread = cmp.Or(a.Message.TS, msgTS), cmp.Or(a.Message.ThreadTS, thread)
 	}
 	ch := c.chatIn(a.Channel.ID, "", thread, msgTS, a.User.ID)
-	if ch == (feature.Chat{}) || msgTS == "" || !c.dmGate(ch, a.User.ID) {
+	if ch == (feature.Chat{}) || msgTS == "" {
+		return nil
+	}
+	ok, pass := c.dmGate(ch, a.User.ID)
+	if !ok {
 		return nil
 	}
 	if c.nameOf(a.User.ID) == "" {
@@ -454,7 +465,7 @@ func (c *Client) pressed(a *action) []bot.Received {
 			go c.ephemeral(channel, thread, user, text)
 		}
 	}
-	return []bot.Received{bot.Pressed{Press: feature.Press{Chat: ch, By: c.person(user), Sent: tsInt(msgTS), Data: a.Actions[0].Value}, Answer: answer}}
+	return []bot.Received{bot.Pressed{Press: feature.Press{Chat: ch, By: c.person(user), Sent: tsInt(msgTS), Data: a.Actions[0].Value, Pass: pass}, Answer: answer}}
 }
 
 // command is a slash command as the core gets it: a message "/name args"
@@ -480,16 +491,19 @@ func (c *Client) command(s *slash) []bot.Received {
 	text, _ := c.plain(strings.TrimSpace("/" + strings.ToLower(name) + " " + s.Text))
 	user := s.UserID
 	return []bot.Received{bot.Incoming{Chat: ch, Load: func(ctx context.Context, learn func(name, id string)) (feature.Message, bool) {
-		if dm && !c.dmAllowed(ctx, user, false) {
-			c.refuse(user)
-			return feature.Message{}, false
+		pass := false
+		if dm {
+			var ok bool
+			if ok, pass = c.dmLoad(ctx, user); !ok {
+				return feature.Message{}, false
+			}
 		}
 		c.names(ctx, []string{user})
 		n := c.nameOf(user)
 		if ch.GroupID != "" && n != "" {
 			learn(n, prefix+user)
 		}
-		return feature.Message{Chat: ch, Sender: prefix + user, Name: n, Text: text, Addressed: true}, true
+		return feature.Message{Chat: ch, Sender: prefix + user, Name: n, Text: text, Addressed: true, Pass: pass}, true
 	}}}
 }
 

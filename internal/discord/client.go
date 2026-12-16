@@ -13,6 +13,7 @@ import (
 
 	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/config"
+	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/allow"
 	"github.com/robdevops/signalbot/internal/kit/httpx"
 	"github.com/robdevops/signalbot/internal/kit/logx"
@@ -43,12 +44,13 @@ type Client struct {
 	app        atomic.Value // string: its application's ID
 	known      chan struct{}
 	once       sync.Once
-	watch      atomic.Bool                   // the core has an event hook
-	commands   atomic.Pointer[[]bot.Command] // the commands features registered, for Discord's slash commands
-	checked    atomic.Bool                   // the application's settings were checked
-	listed     atomic.Bool                   // the slash commands were sent
-	membersOff atomic.Bool                   // Discord refused the Server Members intent: not asked for again
-	listWarned atomic.Bool                   // a member list's read failed, which is warned of once
+	watch      atomic.Bool                             // the core has an event hook
+	commands   atomic.Pointer[[]bot.Command]           // the commands features registered, for Discord's slash commands
+	pass       atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
+	checked    atomic.Bool                             // the application's settings were checked
+	listed     atomic.Bool                             // the slash commands were sent
+	membersOff atomic.Bool                             // Discord refused the Server Members intent: not asked for again
+	listWarned atomic.Bool                             // a member list's read failed, which is warned of once
 
 	session   string // the gateway session to resume, and where; the reader goroutine's
 	resumeURL string

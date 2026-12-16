@@ -61,8 +61,9 @@ type Client struct {
 	refused  allow.Refused // DMs SLACK_DM_USERS refuses, warned of once per sender
 	verdicts verdicts      // whether people are workspace admins, as users.info lately said
 
-	watch    atomic.Bool                   // the core has an event hook
-	commands atomic.Pointer[[]bot.Command] // the commands features registered, for the app manifest
+	watch    atomic.Bool                             // the core has an event hook
+	commands atomic.Pointer[[]bot.Command]           // the commands features registered, for the app manifest
+	pass     atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
 
 	mu      sync.Mutex
 	people  map[string]string          // user ID to display name, as last seen
@@ -297,6 +298,9 @@ func (c *Client) Owns(chat feature.Chat) bool {
 func (c *Client) Watch(w bot.Watch) {
 	c.watch.Store(w.Events)
 	c.commands.Store(&w.Commands)
+	if w.Passed != nil {
+		c.pass.Store(&w.Passed)
+	}
 }
 
 // Run learns who the bot is, lists the channels it is in that are shared

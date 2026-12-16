@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/robdevops/signalbot/internal/kit/txt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -24,10 +23,12 @@ import (
 
 	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/config"
+	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/allow"
 	"github.com/robdevops/signalbot/internal/kit/httpx"
 	"github.com/robdevops/signalbot/internal/kit/logx"
 	"github.com/robdevops/signalbot/internal/kit/state"
+	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
 // log is the network's log: its every line starts with "Telegram: ".
@@ -52,8 +53,9 @@ type Client struct {
 	name     atomic.Value // string: its first name
 	known    chan struct{}
 	once     sync.Once
-	watch    atomic.Bool                   // the core has an event hook
-	commands atomic.Pointer[[]bot.Command] // the commands features registered, for Telegram's "/" menu
+	watch    atomic.Bool                             // the core has an event hook
+	commands atomic.Pointer[[]bot.Command]           // the commands features registered, for Telegram's "/" menu
+	pass     atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
 
 	mu     sync.Mutex
 	people map[string]string            // user ID to name, as last seen
@@ -247,6 +249,9 @@ func (c *Client) Prompt() string {
 func (c *Client) Watch(w bot.Watch) {
 	c.watch.Store(w.Events)
 	c.commands.Store(&w.Commands)
+	if w.Passed != nil {
+		c.pass.Store(&w.Passed)
+	}
 }
 
 // Run learns who the bot is, then long-polls getUpdates and hands each

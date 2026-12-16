@@ -560,3 +560,76 @@ func TestSyncedDeletesAndEdits(t *testing.T) {
 		}
 	}
 }
+
+// A DM from someone SIGNAL_DM_USERS refuses, whose DM holds a DM pass
+// (Watch.Passed), is handed on marked Pass, as an allowed DM is, and so
+// are their edits and reactions there; without the pass it is refused as
+// ever. Someone allowed is never marked, and the core's refusal of a
+// passed DM is logged as the gate's.
+func TestDMPass(t *testing.T) {
+	logs := captureLogs(t)
+	c := newClient("x", only(aliceID), nil)
+	c.names.refreshedAt = time.Now() // so loading names doesn't try the socket
+	connected(c)
+	holding := true
+	c.Watch(bot.Watch{Passed: func(ch feature.Chat) bool { return holding && ch == feature.Chat{User: bobID} }})
+	load := func(env string) (feature.Message, bool) {
+		t.Helper()
+		r, ok := c.event(parse(t, env))
+		in, isIn := r.(bot.Incoming)
+		if !ok || !isIn {
+			t.Fatalf("%s: %+v %v", env, r, ok)
+		}
+		return in.Load(context.Background(), func(string, string) {})
+	}
+	if m, ok := load(`{` + fromBob + `,"timestamp":100,"dataMessage":{"timestamp":100,"message":"/story"}}`); !ok || !m.Pass || !m.Addressed || m.Text != "/story" {
+		t.Errorf("a passed DM loaded as %+v %v", m, ok)
+	}
+	if m, ok := load(`{` + fromBob + `,"timestamp":200,"editMessage":{"targetSentTimestamp":100,"dataMessage":{"timestamp":200,"message":"/story 2"}}}`); !ok || !m.Pass || m.Edited != 200 {
+		t.Errorf("a passed edit loaded as %+v %v", m, ok)
+	}
+	if m, ok := load(`{"sourceUuid":"` + aliceID + `","dataMessage":{"message":"hi"}}`); !ok || m.Pass {
+		t.Errorf("an allowed DM loaded as %+v %v", m, ok)
+	}
+	react := `{` + fromBob + `,"dataMessage":{"reaction":{"emoji":"👍","targetAuthorUuid":"` + botID + `","targetSentTimestamp":5}}}`
+	if r, ok := c.event(parse(t, react)); !ok || !r.(bot.Happened).Event.Pass || !r.(bot.Happened).Event.Reaction.Bot {
+		t.Errorf("a passed reaction: %+v %v", r, ok)
+	}
+	if out := logs.String(); out != "" {
+		t.Errorf("logged %q", out)
+	}
+	c.RefuseDM(feature.Chat{User: bobID})
+	if out := logs.String(); !strings.Contains(out, "a DM from "+bobID+" ignored: SIGNAL_DM_USERS doesn't allow it") {
+		t.Errorf("RefuseDM logged %q", out)
+	}
+
+	holding = false
+	if r, ok := c.event(parse(t, `{`+fromBob+`,"dataMessage":{"message":"/story"}}`)); ok {
+		t.Errorf("a DM with no pass reached the core: %+v", r)
+	}
+	if r, ok := c.event(parse(t, react)); ok {
+		t.Errorf("a reaction with no pass reached the core: %+v", r)
+	}
+	edit := `{` + fromBob + `,"timestamp":300,"editMessage":{"targetSentTimestamp":100,"dataMessage":{"timestamp":300,"message":"x"}}}`
+	if r, ok := c.event(parse(t, edit)); !ok || r != (bot.Deleted{Chat: feature.Chat{User: bobID}, Sender: bobID, Sent: 100, At: 300}) {
+		t.Errorf("an edit with no pass: %+v %v", r, ok)
+	}
+}
+
+// A DM whose sender only a lookup can decide waits in its slot; refused
+// there, a DM pass still lets it in, marked.
+func TestDMPassInTheSlot(t *testing.T) {
+	captureLogs(t)
+	c := newClient("x", allow.Parse("admins"), nil) // the lookup fails: no admin
+	c.names.refreshedAt = time.Now()
+	connected(c)
+	c.Watch(bot.Watch{Passed: func(ch feature.Chat) bool { return ch == feature.Chat{User: bobID} }})
+	r, ok := c.event(parse(t, `{`+fromBob+`,"dataMessage":{"message":"/story"}}`))
+	in, isIn := r.(bot.Incoming)
+	if !ok || !isIn {
+		t.Fatalf("%+v %v", r, ok)
+	}
+	if m, ok := in.Load(context.Background(), func(string, string) {}); !ok || !m.Pass || !m.Addressed {
+		t.Errorf("loaded as %+v %v", m, ok)
+	}
+}
