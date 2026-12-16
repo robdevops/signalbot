@@ -266,6 +266,9 @@ var encoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPaddin
 // placeholder is a {u_…} an addon writes for a person's name.
 var placeholder = regexp.MustCompile(`\{u_[a-z2-7]{26}\}`)
 
+// chatPseudonym is a chat pseudonym's shape, c_….
+var chatPseudonym = regexp.MustCompile(`^c_[a-z2-7]{26}$`)
+
 // Kept for: a ref, and a sender's last-seen name.
 const (
 	refLife  = 24 * time.Hour

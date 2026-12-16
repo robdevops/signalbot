@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	ext "github.com/robdevops/signalbot/addon"
 	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/feature/featuretest"
+	"github.com/robdevops/signalbot/internal/kit/logx"
 )
 
 // dmAddon is buttonAddon with dm_from_groups, allowed to post, on a
@@ -129,6 +131,77 @@ func TestInitializeDMFromGroups(t *testing.T) {
 		}
 		if got := strings.Contains(ic.params, `"dmFromGroups":true`); got != c.want {
 			t.Errorf("%+v: %s", c.self, ic.params)
+		}
+	}
+}
+
+// A watch's or reaction's call in a group carries no DM and no DM link,
+// even for the person whose command started the watch.
+func TestDMNotInWatchCalls(t *testing.T) {
+	until := time.Now().Add(time.Hour).Format(time.RFC3339)
+	r := ext.Text("Who did it?")
+	r.Meta = &ext.ResultMeta{Watch: &ext.Watch{ID: "w", Until: until, Tool: "cmd", Replies: true, Reactions: true}}
+	res, _ := json.Marshal(r)
+	c := &pressConn{result: string(res)}
+	a, _ := dmAddon(c, func(feature.Chat) bool { return true })
+	a.cfg.Watch, a.cfg.watchMax = true, time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.work(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	act := a.direct(ctx, said(inA, "alice-id", 99, "/story"), "story", chatCommand{Tool: "cmd", Direct: true}, "")
+	if cc := lastContext(t, c); cc.DM == "" {
+		t.Fatalf("the command's context %+v", cc)
+	}
+	act.OnSent([]int64{100}, false)
+	if !a.claim(ctx, replyTo(said(inA, "alice-id", 101, "Open the door."), 100)).Done {
+		t.Fatal("the reply wasn't taken")
+	}
+	eventually(t, "the watch's call", func() bool { c.mu.Lock(); defer c.mu.Unlock(); return len(c.calls) == 2 })
+	if cc := lastContext(t, c); cc.DM != "" || cc.DMLink != "" {
+		t.Errorf("a watch's call: %+v", cc)
+	}
+	if !a.reacted(ctx, feature.Event{Chat: inA, By: feature.Person{ID: "alice-id"}, Reaction: &feature.Reaction{Emoji: "👍", Bot: true, Sent: 100}}) {
+		t.Fatal("the reaction wasn't taken")
+	}
+	eventually(t, "the reaction's call", func() bool { c.mu.Lock(); defer c.mu.Unlock(); return len(c.calls) == 3 })
+	if cc := lastContext(t, c); cc.DM != "" || cc.DMLink != "" {
+		t.Errorf("a reaction's call: %+v", cc)
+	}
+}
+
+// A sent post's report in a group starts its watch in that group.
+func TestPostReportWatchInGroup(t *testing.T) {
+	until := time.Now().Add(time.Hour).Format(time.RFC3339)
+	res, _ := json.Marshal(ext.Result{Content: []ext.Content{}, Meta: &ext.ResultMeta{Watch: &ext.Watch{ID: "q", Until: until, Tool: "cmd", Replies: true}}})
+	a, calls := reportAddon(t, &pressConn{result: string(res)})
+	h := a.host.(interface{ Posts() []feature.Post })
+	a.lease(inA)
+	if why := a.apply(ext.Op{ID: "p1", Op: "post", Chat: a.chatID(inA), Text: "Who did it?", Report: "press"}); why != "" {
+		t.Fatal(why)
+	}
+	h.Posts()[0].OnSent([]int64{200}, false)
+	eventually(t, "the report", func() bool { return len(calls()) == 1 })
+	eventually(t, "the watch", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return len(a.watches[inA.Key()]) == 1 })
+}
+
+// A report that finds the watch queue full is dropped, with a warning: it
+// is told at most once, as the docs tell addon authors.
+func TestPostReportQueueFull(t *testing.T) {
+	var log logx.Buffer
+	t.Cleanup(logx.SetOutput(&log, &log, true))
+	a, _ := buttonAddon(&pressConn{result: `{"content":[]}`}, false)
+	for range cap(a.matches) {
+		a.matches <- match{}
+	}
+	a.report(ext.Report{Op: "p1", Sent: true}, inDM, "press")
+	if !strings.Contains(log.String(), "watch queue full, a post's report dropped") {
+		t.Fatalf("log: %s", log.String())
+	}
+	for range cap(a.matches) {
+		if m := <-a.matches; m.report != nil {
+			t.Fatal("the report was queued")
 		}
 	}
 }

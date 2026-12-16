@@ -112,11 +112,20 @@ func TestPostReport(t *testing.T) {
 	if r, _ := reported(t, calls()[3]); r != (ext.Report{Op: "p3", Chat: a.chatID(inB), Reason: ext.ReportRefused}) {
 		t.Fatalf("report %+v", r)
 	}
+	// A chat that isn't a pseudonym at all is left out of the report, as
+	// the schema has it.
+	if why := a.apply(ext.Op{ID: "p3b", Op: "post", Chat: "c_typo", Text: "Hi.", Report: "press"}); why != "for a chat without a lease" {
+		t.Fatalf("a typo: %q", why)
+	}
+	eventually(t, "the typo's report", func() bool { return len(calls()) == 5 })
+	if r, _ := reported(t, calls()[4]); r != (ext.Report{Op: "p3b", Reason: ext.ReportRefused}) {
+		t.Fatalf("report %+v", r)
+	}
 	if why := a.apply(ext.Op{ID: "p4", Op: "post", Chat: dm, Text: " ", Report: "press"}); why != "empty posts" {
 		t.Fatalf("empty: %q", why)
 	}
-	eventually(t, "the empty post's report", func() bool { return len(calls()) == 5 })
-	if r, _ := reported(t, calls()[4]); r.Sent || r.Reason != ext.ReportRefused {
+	eventually(t, "the empty post's report", func() bool { return len(calls()) == 6 })
+	if r, _ := reported(t, calls()[5]); r.Sent || r.Reason != ext.ReportRefused {
 		t.Fatalf("report %+v", r)
 	}
 
@@ -128,7 +137,7 @@ func TestPostReport(t *testing.T) {
 		}
 	}
 	time.Sleep(50 * time.Millisecond)
-	if len(calls()) != 5 || len(h.Posts()) != 2 {
+	if len(calls()) != 6 || len(h.Posts()) != 2 {
 		t.Fatalf("%d calls, %d posts", len(calls()), len(h.Posts()))
 	}
 }

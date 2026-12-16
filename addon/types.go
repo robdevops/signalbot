@@ -74,8 +74,8 @@ type Capability struct {
 	Reports bool `json:"reports,omitempty"`
 	// DMFromGroups is the bot's, offered only to an addon whose block has
 	// dm_from_groups: a group direct command's or press's context may
-	// carry the sender's DM (Context.DM), and a group context the
-	// network's DM link (Context.DMLink).
+	// carry the sender's DM (Context.DM) and the network's DM link
+	// (Context.DMLink).
 	DMFromGroups bool `json:"dmFromGroups,omitempty"`
 }
 
@@ -111,12 +111,16 @@ type Context struct {
 	// bot may not DM them (its <NETWORK>_DM_USERS), in a DM, for a
 	// message a schedule delivered, and in every other call.
 	DM string `json:"dm,omitempty"`
-	// DMLink is a group context's, with dm_from_groups: a link that opens
-	// a DM with the bot, where the network has one (Telegram's
-	// https://t.me/<bot>, Discord's https://discord.com/users/<bot id>,
-	// the bot's profile); "" elsewhere (Signal, Slack), where the addon
-	// says it in words. For telling someone how to reach the bot when a
-	// DM couldn't be sent, or DM is absent.
+	// DMLink is a group direct command's or press's, with dm_from_groups,
+	// whether or not DM is there: a link that opens a DM with the bot,
+	// where the network has one; "" elsewhere (Signal, Slack), where the
+	// addon says it in words. For telling someone how to reach the bot
+	// when a DM couldn't be sent, or DM is absent. On Telegram it is
+	// https://t.me/<bot>, which opens the bot's chat with its Start
+	// button; add ?start=<command> (letters, digits and _, as Telegram
+	// allows) and pressing Start sends /<command> there, so the person
+	// needn't type it. On Discord it is https://discord.com/users/<bot
+	// id>, the bot's profile, with its Message button.
 	DMLink string `json:"dmLink,omitempty"`
 }
 
@@ -272,8 +276,10 @@ type Op struct {
 // result may start a watch in Chat when Sent (ResultMeta.Watch), and
 // is otherwise ignored.
 type Report struct {
-	Op     string `json:"op"`   // the post op's ID
-	Chat   string `json:"chat"` // c_…, the post's chat
+	Op string `json:"op"` // the post op's ID
+	// Chat is c_…, the post's chat: always there when Sent; absent on a
+	// refused post whose chat isn't a pseudonym at all, such as a typo.
+	Chat   string `json:"chat,omitempty"`
 	Sent   bool   `json:"sent"`
 	Reason string `json:"reason,omitempty"`
 }

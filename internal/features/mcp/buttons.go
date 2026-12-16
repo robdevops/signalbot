@@ -25,6 +25,11 @@ const (
 // spins; tests shorten it. maxToast caps the answer shown, in characters.
 var pressTimeout = 5 * time.Second
 
+// pressDMWait bounds the check, before a press's call, of whether the bot
+// may DM the presser (dm_from_groups), which a network may take 10s over,
+// as the button spins meanwhile: a check that runs out gives no DM.
+const pressDMWait = 2 * time.Second
+
 const maxToast = 200
 
 // pressPost is a direct answer or post of the addon's with buttons: the
@@ -226,7 +231,9 @@ func (a *addon) press(ctx context.Context, p feature.Press) (answer string, ok b
 		return a.title + " is busy, try again in a moment.", true
 	}
 	a.lease(p.Chat)
-	dm := a.dmFrom(ctx, p.Chat, p.By.ID) // before its time starts
+	dctx, dcancel := context.WithTimeout(ctx, pressDMWait)
+	dm := a.dmFrom(dctx, p.Chat, p.By.ID) // before its time starts
+	dcancel()
 	ctx, cancel := context.WithTimeout(ctx, pressTimeout)
 	defer cancel()
 	start := time.Now()

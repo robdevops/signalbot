@@ -248,7 +248,11 @@ func (a *addon) apply(o ext.Op) (why string) {
 			l := a.leases[o.Chat]
 			a.mu.Unlock()
 			if reports {
-				a.report(ext.Report{Op: o.ID, Chat: o.Chat, Reason: ext.ReportRefused}, l.Chat, o.Report)
+				r := ext.Report{Op: o.ID, Reason: ext.ReportRefused}
+				if chatPseudonym.MatchString(o.Chat) {
+					r.Chat = o.Chat // else not one the bot gives, such as a typo: left out
+				}
+				a.report(r, l.Chat, o.Report)
 			}
 		}
 		return why
