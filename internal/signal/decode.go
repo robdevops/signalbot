@@ -255,12 +255,14 @@ func (c *Client) event(env *envelope) (bot.Received, bool) {
 	// In a DM, whether its sender may DM the bot, decided here only if that
 	// needs no lookup: listed, or lately found a group admin. An edit and
 	// a reaction are decided here, so they count only such a sender, or,
-	// marked Pass, one refused whose DM holds a DM pass.
+	// marked Pass, one whose DM holds a DM pass and who isn't known to be
+	// allowed: with no lookup to wait on, someone allowed whose admin check
+	// has lapsed is marked too, which only narrows what reaches the bot.
 	dm, known := true, true
 	if chat.GroupID == "" {
 		dm, known = c.dmQuick(env.ids()...)
 	}
-	pass := known && !dm && c.passed(chat)
+	pass := !dm && c.passed(chat)
 	if env.edited != 0 && !dm && !pass {
 		// An edit from someone the bot doesn't answer, such as one removed
 		// from SIGNAL_DM_USERS since: not answered or kept, but the
@@ -282,7 +284,7 @@ func (c *Client) event(env *envelope) (bot.Received, bool) {
 		// in the message's slot, where Load may wait on signal-cli.
 		return bot.Incoming{Chat: chat, Load: load}, true
 	}
-	if !known { // a DM with nothing to answer, whoever sent it
+	if !known && !pass { // a DM with nothing to answer, whoever sent it
 		return nil, false
 	}
 	switch addressed, other := c.judge(env, self, dm || pass); {
@@ -395,7 +397,9 @@ func (c *Client) load(ctx context.Context, env *envelope, learn func(name, id st
 	c.loadNames(ctx, env)
 	msg := c.message(env, self, dm || pass)
 	msg.Pass = pass
-	c.people(env, self, learn)
+	if !pass { // a pass's message never reaches the model, so no name is learnt for it
+		c.people(env, self, learn)
+	}
 	for i := range msg.Media {
 		if m := &msg.Media[i]; m.Sticker {
 			m.Label = c.stickerLabel(ctx, stickerOf(m.ID))

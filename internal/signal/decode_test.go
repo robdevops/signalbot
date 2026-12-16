@@ -633,3 +633,40 @@ func TestDMPassInTheSlot(t *testing.T) {
 		t.Errorf("loaded as %+v %v", m, ok)
 	}
 }
+
+// With the default roles-based gate, a sender with no admin check cached
+// is undecided on the reader; a reaction or an edit in a DM holding a DM
+// pass still reaches the core, marked Pass, and with no pass is dropped
+// as before.
+func TestDMPassUndecided(t *testing.T) {
+	captureLogs(t)
+	c := newClient("x", allow.Parse("admins mods"), nil)
+	c.names.refreshedAt = time.Now()
+	connected(c)
+	holding := true
+	c.Watch(bot.Watch{Passed: func(ch feature.Chat) bool { return holding && ch == feature.Chat{User: bobID} }})
+	if _, known := c.dmQuick(bobID); known {
+		t.Fatal("bob's admin check is cached")
+	}
+	react := `{` + fromBob + `,"dataMessage":{"reaction":{"emoji":"👍","targetAuthorUuid":"` + botID + `","targetSentTimestamp":5}}}`
+	if r, ok := c.event(parse(t, react)); !ok || !r.(bot.Happened).Event.Pass {
+		t.Errorf("a passed reaction, undecided: %+v %v", r, ok)
+	}
+	edit := `{` + fromBob + `,"timestamp":300,"editMessage":{"targetSentTimestamp":100,"dataMessage":{"timestamp":300,"message":"/story 2"}}}`
+	r, ok := c.event(parse(t, edit))
+	in, isIn := r.(bot.Incoming)
+	if !ok || !isIn {
+		t.Fatalf("a passed edit, undecided: %+v %v", r, ok)
+	}
+	if m, ok := in.Load(context.Background(), func(string, string) {}); !ok || !m.Pass || m.Edited != 300 {
+		t.Errorf("a passed edit loaded as %+v %v", m, ok)
+	}
+
+	holding = false
+	if r, ok := c.event(parse(t, react)); ok {
+		t.Errorf("a reaction with no pass, undecided: %+v", r)
+	}
+	if r, ok := c.event(parse(t, edit)); !ok || r != (bot.Deleted{Chat: feature.Chat{User: bobID}, Sender: bobID, Sent: 100, At: 300}) {
+		t.Errorf("an edit with no pass, undecided: %+v %v", r, ok)
+	}
+}
