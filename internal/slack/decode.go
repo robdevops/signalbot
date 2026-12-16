@@ -601,6 +601,7 @@ func (c *Client) userInfo(ctx context.Context, user string) (info, error) {
 			Profile struct {
 				DisplayName string `json:"display_name"`
 				RealName    string `json:"real_name"`
+				AppID       string `json:"api_app_id"` // a bot user's app
 			} `json:"profile"`
 		} `json:"user"`
 	}
@@ -612,7 +613,7 @@ func (c *Client) userInfo(ctx context.Context, user string) (info, error) {
 	team, ent, known := c.teamOf()
 	ours := known && !u.IsStranger && (u.TeamID == "" || team == "" || u.TeamID == team || ent != "" && u.Enterprise.ID == ent)
 	in := info{name: txt.SafeName(cmp.Or(u.Profile.DisplayName, u.Profile.RealName, u.RealName, u.Name)),
-		admin: ours && (u.IsAdmin || u.IsOwner || u.IsPrimaryOwner)}
+		admin: ours && (u.IsAdmin || u.IsOwner || u.IsPrimaryOwner), app: u.Profile.AppID}
 	if known { // until auth.test says whose workspace it is, no one is its admin, and nothing is kept
 		c.verdicts.put(user, in.admin, asked)
 	}
@@ -622,8 +623,12 @@ func (c *Client) userInfo(ctx context.Context, user string) (info, error) {
 // info is a user as users.info says.
 type info struct {
 	name  string
-	admin bool // an owner or admin of the bot's workspace
+	admin bool   // an owner or admin of the bot's workspace
+	app   string // a bot user's app ID
 }
+
+// appID is the shape of a Slack app's ID.
+var appID = regexp.MustCompile(`^A[A-Z0-9]{6,30}$`)
 
 // seen notes that user posted in channel, for Groups, Delivered's members
 // and Redact.

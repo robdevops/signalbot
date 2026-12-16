@@ -1270,3 +1270,27 @@ func parse(md string) mdstyle.Text { return mdstyle.Parse(md, true) }
 
 // anyone lets anyone DM the bot, as the tests but those of SLACK_DM_USERS do.
 var anyone = allow.Parse("all")
+
+// DMLink opens the bot's App Home, whose Messages tab is its DM, once
+// auth.test has said the workspace and users.info the bot's app; until
+// then, or with an app ID that doesn't look like one, it is "".
+func TestDMLink(t *testing.T) {
+	f := newFake(t)
+	f.results["auth.test"] = `"user_id":"` + botID + `","user":"botty","team_id":"T0TEAM0001"`
+	c := f.client(t)
+	if c.DMLink() != "" {
+		t.Fatal("a link before hello")
+	}
+	f.infos = map[string]string{botID: `"user":{"name":"botty","profile":{"display_name":"Botty","api_app_id":"A0APP00001"}}`}
+	if err := c.hello(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.DMLink(); got != "https://slack.com/app_redirect?app=A0APP00001&team=T0TEAM0001" {
+		t.Fatalf("DMLink %q", got)
+	}
+	c = f.client(t)
+	f.infos = map[string]string{botID: `"user":{"name":"botty","profile":{"api_app_id":"x&y=1"}}`}
+	if c.hello(context.Background()); c.DMLink() != "" {
+		t.Fatalf("an odd app ID: %q", c.DMLink())
+	}
+}

@@ -56,6 +56,7 @@ type Client struct {
 	once   sync.Once
 	hellos atomic.Int64 // Socket Mode connections made
 	team   atomic.Value // [2]string: the bot's workspace and any Enterprise Grid org, as auth.test says
+	app    atomic.Value // string: the bot's app ID, as users.info says for the bot
 
 	dm       allow.Policy  // SLACK_DM_USERS: who may DM the bot
 	refused  allow.Refused // DMs SLACK_DM_USERS refuses, warned of once per sender
@@ -265,6 +266,18 @@ func (c *Client) WaitID(ctx context.Context) string {
 // Name is the network's name.
 func (c *Client) Name() string { return "slack" }
 
+// DMLink is the link that opens the bot's DM, its App Home's Messages
+// tab, https://slack.com/app_redirect?app=<app ID>&team=<workspace ID>;
+// "" until auth.test and users.info have said both.
+func (c *Client) DMLink() string {
+	team, _, _ := c.teamOf()
+	app, _ := c.app.Load().(string)
+	if team == "" || app == "" {
+		return ""
+	}
+	return "https://slack.com/app_redirect?" + url.Values{"app": {app}, "team": {team}}.Encode()
+}
+
 // BotName is the bot's display name, or "signalbot" until known.
 func (c *Client) BotName() string {
 	n, _ := c.name.Load().(string)
@@ -385,8 +398,11 @@ func (c *Client) hello(ctx context.Context) error {
 	u, err := c.userInfo(ctx, me.UserID)
 	if err != nil {
 		log.Debugf("users.info for the bot failed: %v", err)
-	} else if u.name != "" {
-		name = u.name
+	} else {
+		if u.name != "" {
+			name = u.name
+		}
+		c.noteApp(u.app)
 	}
 	c.handle.Store(me.User)
 	c.name.Store(name)
@@ -413,8 +429,17 @@ func (c *Client) rename(ctx context.Context) {
 	if u.name != "" {
 		c.name.Store(u.name)
 	}
+	c.noteApp(u.app)
 	c.named.Store(true)
 	c.writeManifest()
+}
+
+// noteApp keeps app, the bot's app ID as users.info said, for DMLink, if
+// it looks like one.
+func (c *Client) noteApp(app string) {
+	if appID.MatchString(app) {
+		c.app.Store(app)
+	}
 }
 
 // envelope is one Socket Mode message.
