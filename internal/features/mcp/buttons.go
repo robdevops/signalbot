@@ -226,11 +226,13 @@ func (a *addon) press(ctx context.Context, p feature.Press) (answer string, ok b
 		return a.title + " is busy, try again in a moment.", true
 	}
 	a.lease(p.Chat)
+	dm := a.dmFrom(ctx, p.Chat, p.By.ID) // before its time starts
 	ctx, cancel := context.WithTimeout(ctx, pressTimeout)
 	defer cancel()
 	start := time.Now()
 	cc := a.context(feature.Message{Chat: p.Chat, Sender: p.By.ID, Name: p.By.Name, Timestamp: p.Sent, Bot: true, Addressed: true}, now)
 	cc.Deadline = start.Add(pressTimeout).Unix()
+	cc.DM, cc.DMLink = dm.DM, dm.DMLink
 	res, err := a.conn.call(ctx, "tools/call", map[string]any{
 		"name":      post.Tool,
 		"arguments": ext.Press{Press: p.Data},

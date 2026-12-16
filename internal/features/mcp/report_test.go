@@ -68,16 +68,26 @@ func TestPostReport(t *testing.T) {
 		t.Fatalf("report %+v, meta %v", r, meta)
 	}
 	eventually(t, "the watch", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return len(a.watches[inDM.Key()]) == 1 })
+	c.mu.Lock()
+	c.result = `{"content":[]}`
+	c.mu.Unlock()
+	if !a.claim(t.Context(), said(inDM, "alice-id", 1001, "Open the door.")).Done {
+		t.Fatal("a DM message not taken by the report's watch")
+	}
+	eventually(t, "the watch's call", func() bool { return len(calls()) == 2 && calls()[1]["name"] == "cmd" })
 
 	// Failed: reported once, never posted again, and its result's watch
 	// ignored.
 	a.unwatch(dm, "story")
+	c.mu.Lock()
+	c.result = string(res)
+	c.mu.Unlock()
 	if why := a.apply(ext.Op{ID: "p2", Op: "post", Chat: dm, Text: "Chapter one.", Report: "press"}); why != "" {
 		t.Fatal(why)
 	}
 	h.Posts()[1].OnSent(nil, true)
-	eventually(t, "the failed report", func() bool { return len(calls()) == 2 })
-	if r, _ := reported(t, calls()[1]); r != (ext.Report{Op: "p2", Chat: dm, Reason: ext.ReportFailed}) {
+	eventually(t, "the failed report", func() bool { return len(calls()) == 3 })
+	if r, _ := reported(t, calls()[2]); r != (ext.Report{Op: "p2", Chat: dm, Reason: ext.ReportFailed}) {
 		t.Fatalf("report %+v", r)
 	}
 	a.mu.Lock()
@@ -98,15 +108,15 @@ func TestPostReport(t *testing.T) {
 	if why := a.apply(ext.Op{ID: "p3", Op: "post", Chat: a.chatID(inB), Text: "Hi.", Report: "press"}); why != "for a chat without a lease" {
 		t.Fatalf("without a lease: %q", why)
 	}
-	eventually(t, "the refused report", func() bool { return len(calls()) == 3 })
-	if r, _ := reported(t, calls()[2]); r != (ext.Report{Op: "p3", Chat: a.chatID(inB), Reason: ext.ReportRefused}) {
+	eventually(t, "the refused report", func() bool { return len(calls()) == 4 })
+	if r, _ := reported(t, calls()[3]); r != (ext.Report{Op: "p3", Chat: a.chatID(inB), Reason: ext.ReportRefused}) {
 		t.Fatalf("report %+v", r)
 	}
 	if why := a.apply(ext.Op{ID: "p4", Op: "post", Chat: dm, Text: " ", Report: "press"}); why != "empty posts" {
 		t.Fatalf("empty: %q", why)
 	}
-	eventually(t, "the empty post's report", func() bool { return len(calls()) == 4 })
-	if r, _ := reported(t, calls()[3]); r.Sent || r.Reason != ext.ReportRefused {
+	eventually(t, "the empty post's report", func() bool { return len(calls()) == 5 })
+	if r, _ := reported(t, calls()[4]); r.Sent || r.Reason != ext.ReportRefused {
 		t.Fatalf("report %+v", r)
 	}
 
@@ -118,7 +128,7 @@ func TestPostReport(t *testing.T) {
 		}
 	}
 	time.Sleep(50 * time.Millisecond)
-	if len(calls()) != 4 || len(h.Posts()) != 2 {
+	if len(calls()) != 5 || len(h.Posts()) != 2 {
 		t.Fatalf("%d calls, %d posts", len(calls()), len(h.Posts()))
 	}
 }

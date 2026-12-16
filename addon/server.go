@@ -61,6 +61,7 @@ type Server struct {
 	buttons      bool // the bot's network shows buttons under a post
 	noReasoning  bool // the bot takes SampleMeta.Reasoning
 	reports      bool // the bot takes Op.Report
+	dmFromGroups bool // a group context may carry the sender's DM
 	subscribed   bool
 	outbox       []held                 // ops the bot hasn't read past, oldest first
 	seq          int64                  // the last op's sequence number
@@ -228,6 +229,16 @@ func (s *Server) Reports() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reports
+}
+
+// DMFromGroups reports whether the bot said in initialize that a group
+// direct command's or press's context may carry the sender's DM
+// (Context.DM) and a group context the network's DM link
+// (Context.DMLink): only with the addon block's dm_from_groups.
+func (s *Server) DMFromGroups() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dmFromGroups
 }
 
 // BotError is the bot's error answer to a request of the addon's, such as
@@ -725,6 +736,7 @@ func (s *Server) methods() map[string]handler {
 			s.buttons = addon.Buttons
 			s.noReasoning = addon.NoReasoning
 			s.reports = addon.Reports
+			s.dmFromGroups = addon.DMFromGroups
 			s.sampling = p.Capabilities.Sampling != nil
 			s.mu.Unlock()
 			r := initializeResult{ProtocolVersion: Protocol, ServerInfo: serverInfo{Name: s.cfg.Name, Title: s.cfg.Title, Version: s.cfg.Version}}

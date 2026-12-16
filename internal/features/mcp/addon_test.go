@@ -293,20 +293,22 @@ func TestAddonLoad(t *testing.T) {
 		t.Fatalf("ask: %+v", a)
 	}
 	for bad, want := range map[string]string{
-		`{"mcpServers":{"geo":{"url":"https://x","addon":{}}}}`:                                             `: MCP server "geo": an addon needs a command: addons run only as local servers`,
-		`{"mcpServers":{"geo":{"command":"x","env":{"A":"b"},"addon":{}}}}`:                                 `: MCP server "geo": an addon server takes no env block: put its settings in the bot's environment, starting with GEO_, and it gets them`,
-		`{"mcpServers":{"model":{"command":"x","addon":{}}}}`:                                               `: MCP server "model": an addon's settings start with MODEL_, as the bot's own MODEL_API_KEY does; rename the server`,
-		`{"mcpServers":{"Daily":{"command":"x","addon":{}}}}`:                                               `: MCP server "Daily": an addon's settings start with DAILY_, as the bot's own DAILY_BUDGET does; rename the server`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"chat":["all"]}}}}`:                                   `: MCP server "geo": addon: unknown setting "chat" (settings are chats, dms, post, react, watch, watch_max, names, global_ids, rate, model)`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"perMinute":1}}}}}`:                           `: MCP server "geo": addon rate: unknown setting "perMinute" (settings are per_minute, burst)`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["Family"]}}}}`:                               `: MCP server "geo": addon chats: "Family" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or use "all"`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all","` + groupA + `"]}}}}`:                 `: MCP server "geo": addon chats: "all" goes alone`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"watch_max":"49h"}}}}`:                                `: MCP server "geo": addon watch_max: "49h" isn't a time from 1s to 48h, such as 1h or 30m`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"burst":-1}}}}}`:                              `: MCP server "geo": addon rate: per_minute and burst can't be below 0`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"perHour":1}}}}}`:                            `: MCP server "geo": addon model: unknown setting "perHour" (settings are per_hour, max_tokens)`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"per_hour":-1}}}}}`:                          `: MCP server "geo": addon model: per_hour and max_tokens can't be below 0`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"max_tokens":40000}}}}}`:                     `: MCP server "geo": addon model: max_tokens can't be over 32000`,
-		`{"mcpServers":{"geo":{"command":"x","chat_commands":{"g":{"tool":"g","drect":true}},"addon":{}}}}`: `: MCP server "geo": chat command "g": unknown setting "drect" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed, fallback)`,
+		`{"mcpServers":{"geo":{"url":"https://x","addon":{}}}}`:                                              `: MCP server "geo": an addon needs a command: addons run only as local servers`,
+		`{"mcpServers":{"geo":{"command":"x","env":{"A":"b"},"addon":{}}}}`:                                  `: MCP server "geo": an addon server takes no env block: put its settings in the bot's environment, starting with GEO_, and it gets them`,
+		`{"mcpServers":{"model":{"command":"x","addon":{}}}}`:                                                `: MCP server "model": an addon's settings start with MODEL_, as the bot's own MODEL_API_KEY does; rename the server`,
+		`{"mcpServers":{"Daily":{"command":"x","addon":{}}}}`:                                                `: MCP server "Daily": an addon's settings start with DAILY_, as the bot's own DAILY_BUDGET does; rename the server`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chat":["all"]}}}}`:                                    `: MCP server "geo": addon: unknown setting "chat" (settings are chats, dms, post, react, watch, watch_max, names, global_ids, dm_from_groups, rate, model)`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all"],"post":true,"dm_from_groups":true}}}}`: `: MCP server "geo": addon dm_from_groups: it needs "dms": true, as what it starts goes on in the person's DM`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all"],"dms":true,"dm_from_groups":true}}}}`:  `: MCP server "geo": addon dm_from_groups: it needs "post": true, as it reaches the person's DM by posting there`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"perMinute":1}}}}}`:                            `: MCP server "geo": addon rate: unknown setting "perMinute" (settings are per_minute, burst)`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["Family"]}}}}`:                                `: MCP server "geo": addon chats: "Family" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or use "all"`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all","` + groupA + `"]}}}}`:                  `: MCP server "geo": addon chats: "all" goes alone`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"watch_max":"49h"}}}}`:                                 `: MCP server "geo": addon watch_max: "49h" isn't a time from 1s to 48h, such as 1h or 30m`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"burst":-1}}}}}`:                               `: MCP server "geo": addon rate: per_minute and burst can't be below 0`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"perHour":1}}}}}`:                             `: MCP server "geo": addon model: unknown setting "perHour" (settings are per_hour, max_tokens)`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"per_hour":-1}}}}}`:                           `: MCP server "geo": addon model: per_hour and max_tokens can't be below 0`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"max_tokens":40000}}}}}`:                      `: MCP server "geo": addon model: max_tokens can't be over 32000`,
+		`{"mcpServers":{"geo":{"command":"x","chat_commands":{"g":{"tool":"g","drect":true}},"addon":{}}}}`:  `: MCP server "geo": chat command "g": unknown setting "drect" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed, fallback)`,
 	} {
 		p := writeConfig(t, bad)
 		if _, err := load(p); err == nil || err.Error() != p+want {

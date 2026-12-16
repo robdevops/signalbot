@@ -58,12 +58,17 @@ func (a *addon) direct(ctx context.Context, m feature.Message, name string, c ch
 		return feature.Action{Answer: a.title + " is busy, try again in a moment."}
 	}
 	a.lease(m.Chat)
+	var dm ext.Context
+	if !m.Delivered {
+		dm = a.dmFrom(ctx, m.Chat, m.Sender)
+	}
 	timeout := cmp.Or(c.timeout, directTimeout)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
 	cc := a.context(m, a.now())
 	cc.Deadline = start.Add(timeout).Unix() // rounded down, so never late
+	cc.DM, cc.DMLink = dm.DM, dm.DMLink
 	res, err := a.conn.call(ctx, "tools/call", map[string]any{
 		"name":      c.Tool,
 		"arguments": map[string]string{"args": args},
@@ -116,6 +121,26 @@ func (a *addon) direct(ctx context.Context, m feature.Message, name string, c ch
 		act.Done = true // nothing to say: still the addon's, not the model's
 	}
 	return act
+}
+
+// dmFrom is, with the addon block's dm_from_groups, in a group, the DM
+// link of the group's network and, if the bot may DM sender there now
+// (<NETWORK>_DM_USERS, asked of the network, which may take up to 10s),
+// the pseudonym of their DM with it, leased to the addon so it may post
+// there: only DM and DMLink are set. Nothing in a DM or without the
+// permission.
+func (a *addon) dmFrom(ctx context.Context, chat feature.Chat, sender string) ext.Context {
+	var c ext.Context
+	if !a.cfg.DMFromGroups || chat.GroupID == "" || sender == "" || a.host == nil {
+		return c
+	}
+	c.DMLink = a.host.Net(chat).DMLink
+	dm := feature.Chat{User: sender}
+	if a.allows(dm) && a.host.Reachable(ctx, dm) {
+		a.lease(dm)
+		c.DM = a.chatID(dm)
+	}
+	return c
 }
 
 // action is what a direct call's result says in chat: its text, with

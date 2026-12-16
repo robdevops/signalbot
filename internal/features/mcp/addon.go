@@ -26,16 +26,19 @@ import (
 
 // addonConfig is a server's "addon" block: what an addon may do, and where.
 type addonConfig struct {
-	Chats     []string     `json:"chats"` // group IDs, or "all"
-	DMs       bool         `json:"dms"`
-	Post      bool         `json:"post"`
-	React     bool         `json:"react"`
-	Watch     bool         `json:"watch"`
-	WatchMax  string       `json:"watch_max"` // how long a watch may last: 1h by default, 48h at most
-	Names     bool         `json:"names"`     // the context carries the sender's display name
-	GlobalIDs bool         `json:"global_ids"`
-	Rate      rateConfig   `json:"rate"`
-	Model     *modelConfig `json:"model"` // nil: it may not ask the bot's model
+	Chats     []string `json:"chats"` // group IDs, or "all"
+	DMs       bool     `json:"dms"`
+	Post      bool     `json:"post"`
+	React     bool     `json:"react"`
+	Watch     bool     `json:"watch"`
+	WatchMax  string   `json:"watch_max"` // how long a watch may last: 1h by default, 48h at most
+	Names     bool     `json:"names"`     // the context carries the sender's display name
+	GlobalIDs bool     `json:"global_ids"`
+	// DMFromGroups: a group command's or press's context carries the
+	// sender's DM, leased, so the addon may go on there
+	DMFromGroups bool         `json:"dm_from_groups"`
+	Rate         rateConfig   `json:"rate"`
+	Model        *modelConfig `json:"model"` // nil: it may not ask the bot's model
 
 	watchMax time.Duration // WatchMax, read
 }
@@ -63,7 +66,7 @@ type rateConfig struct {
 // addonSettings are the keys an addon block may have, rateSettings its
 // rate's and modelSettings its model's.
 var (
-	addonSettings = []string{"chats", "dms", "post", "react", "watch", "watch_max", "names", "global_ids", "rate", "model"}
+	addonSettings = []string{"chats", "dms", "post", "react", "watch", "watch_max", "names", "global_ids", "dm_from_groups", "rate", "model"}
 	rateSettings  = []string{"per_minute", "burst"}
 	modelSettings = []string{"per_hour", "max_tokens"}
 )
@@ -126,6 +129,12 @@ func (a *addonConfig) check(entry map[string]json.RawMessage) error {
 		case c != "all" && !isGroupID(c):
 			return fmt.Errorf(`addon chats: %q isn't a group ID; copy the group's ID as Signal or Telegram shows it, or use "all"`, txt.Clamp(c, 60))
 		}
+	}
+	switch {
+	case a.DMFromGroups && !a.DMs:
+		return errors.New(`addon dm_from_groups: it needs "dms": true, as what it starts goes on in the person's DM`)
+	case a.DMFromGroups && !a.Post:
+		return errors.New(`addon dm_from_groups: it needs "post": true, as it reaches the person's DM by posting there`)
 	}
 	a.watchMax = time.Hour
 	if a.WatchMax != "" {

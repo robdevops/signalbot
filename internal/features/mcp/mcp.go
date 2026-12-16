@@ -388,6 +388,9 @@ type botInfo struct {
 	addon    bool     // the server has an addon block: offer what addons get
 	buttons  bool     // a network of the bot's shows buttons under a post
 	sample   bool     // the addon may ask the bot's model: offer sampling
+	// dmFromGroups is the addon's dm_from_groups: a group command's
+	// context may carry the sender's DM
+	dmFromGroups bool
 	// openRouter is the model's API being OpenRouter's, the only one where
 	// a sampling request's "no reasoning" can turn reasoning off for sure
 	openRouter bool
@@ -399,7 +402,8 @@ type botInfo struct {
 // server said of itself.
 func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	caps := map[string]any{"experimental": map[string]any{
-		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons, NoReasoning: self.sample && self.openRouter, Reports: self.addon},
+		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons, NoReasoning: self.sample && self.openRouter, Reports: self.addon,
+			DMFromGroups: self.addon && self.dmFromGroups},
 	}}
 	if self.sample {
 		caps["sampling"] = map[string]any{}
@@ -508,6 +512,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			// Sampling only where it can be answered: with a model, and
 			// addon features on.
 			self.addon, self.sample = true, cfg.Addon.Model != nil && info.Model != "" && k != nil
+			self.dmFromGroups = cfg.Addon.DMFromGroups && k != nil
 		}
 		var c conn = &httpConn{url: cfg.URL, headers: cfg.Headers, client: httpx.Client(2), bot: self}
 		var gt *gate

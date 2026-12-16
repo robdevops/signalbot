@@ -72,6 +72,11 @@ type Capability struct {
 	// (older) ignores Op.Report and tries the post as any other, so send
 	// one only to a bot that offers it (Server.Reports).
 	Reports bool `json:"reports,omitempty"`
+	// DMFromGroups is the bot's, offered only to an addon whose block has
+	// dm_from_groups: a group direct command's or press's context may
+	// carry the sender's DM (Context.DM), and a group context the
+	// network's DM link (Context.DMLink).
+	DMFromGroups bool `json:"dmFromGroups,omitempty"`
 }
 
 // Context is the message a call the bot makes came from, in the call's
@@ -94,6 +99,25 @@ type Context struct {
 	// see. On a bot on several networks, Server.Buttons is any of them;
 	// this is the chat's own.
 	Buttons bool `json:"buttons,omitempty"`
+	// DM is a group direct command's or press's, with the addon block's
+	// dm_from_groups (Server.DMFromGroups): c_…, the pseudonym of the
+	// sender's (or presser's) DM with the bot, the Chat the addon sees
+	// when they write there, leased to the addon for 24 hours as the
+	// call's own chat is, so it may post there, such as to go on with
+	// what the command started where the group isn't disturbed. Post
+	// there with a report (Op.Report): the network may refuse a first DM
+	// (on Telegram until the person has started the bot; on Discord if
+	// they turned off DMs from the server's members). Absent where the
+	// bot may not DM them (its <NETWORK>_DM_USERS), in a DM, for a
+	// message a schedule delivered, and in every other call.
+	DM string `json:"dm,omitempty"`
+	// DMLink is a group context's, with dm_from_groups: a link that opens
+	// a DM with the bot, where the network has one (Telegram's
+	// https://t.me/<bot>, Discord's https://discord.com/users/<bot id>,
+	// the bot's profile); "" elsewhere (Signal, Slack), where the addon
+	// says it in words. For telling someone how to reach the bot when a
+	// DM couldn't be sent, or DM is absent.
+	DMLink string `json:"dmLink,omitempty"`
 }
 
 // Watch is what a direct command's result asks for, in its _meta under
