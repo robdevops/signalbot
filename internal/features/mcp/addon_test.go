@@ -423,6 +423,18 @@ func TestAddonStderr(t *testing.T) {
 	}
 }
 
+// An addon's notifications/message is logged at its level, on one line.
+func TestAddonLog(t *testing.T) {
+	var log logx.Buffer
+	t.Cleanup(logx.SetOutput(&log, &log, true))
+	c := &stdioConn{name: "game", prefix: "GAME_", redact: func(s string) string { return s }}
+	c.logMessage([]byte(`{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"notice","data":"loaded 2\nstories"}}`))
+	c.logMessage([]byte(`{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","data":"slow"}}`))
+	if got, want := log.String(), "<5>MCP server game: loaded 2 stories\n<4>MCP server game: slow\n"; got != want {
+		t.Fatalf("log %q", got)
+	}
+}
+
 // Tools that aren't for the model are never offered to it; a direct
 // command calls a tool for the bot, with the message's context, and its
 // placeholders filled in; only in the chats the addon is allowed.

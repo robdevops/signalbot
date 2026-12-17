@@ -828,3 +828,22 @@ func TestQueueButtons(t *testing.T) {
 		t.Errorf("op %+v", o)
 	}
 }
+
+// TestLog: a line logged before Run reaches the bot once it starts, and
+// one logged while it runs at once, each as notifications/message.
+func TestLog(t *testing.T) {
+	s := New(Config{Name: "t"})
+	s.Log("info", "loading 2 stories")
+	c := start(t, s)
+	s.Log("notice", "loaded")
+	for _, want := range []string{`"level":"info","data":"loading 2 stories"`, `"level":"notice","data":"loaded"`} {
+		select {
+		case line := <-c.lines:
+			if !strings.Contains(string(line), `"method":"notifications/message"`) || !strings.Contains(string(line), want) {
+				t.Errorf("got %s, want %s", line, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no log line")
+		}
+	}
+}

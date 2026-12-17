@@ -68,6 +68,37 @@ type Server struct {
 	wire         *wire                  // Run's, while it runs
 	asked        int64                  // the last request's sequence number
 	pending      map[string]chan answer // the requests to the bot awaiting an answer, by ID
+	logs         []logParams            // Log's lines before Run, sent once it starts
+}
+
+// logParams is notifications/message's params: a log line for the bot's
+// log.
+type logParams struct {
+	Level string `json:"level"`
+	Data  string `json:"data"`
+}
+
+// maxEarlyLogs caps the lines Log keeps before Run: the oldest go.
+const maxEarlyLogs = 64
+
+// Log puts a line in the bot's log, at level "debug", "info", "notice",
+// "warning" or "error": what the addon is doing, never what it was sent,
+// as the bot logs it as it is but for names and IDs it knows. Before Run
+// starts the line waits for it; while the bot is gone it is dropped.
+func (s *Server) Log(level, text string) {
+	p := logParams{Level: level, Data: text}
+	s.mu.Lock()
+	w := s.wire
+	if w == nil {
+		s.logs = append(s.logs, p)
+		if len(s.logs) > maxEarlyLogs {
+			s.logs = s.logs[1:]
+		}
+	}
+	s.mu.Unlock()
+	if w != nil {
+		w.send(notification{JSONRPC: "2.0", Method: "notifications/message", Params: p})
+	}
 }
 
 // answer is the bot's answer to a request of the addon's: its result, or
@@ -422,7 +453,12 @@ func (s *Server) Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	notified := make(chan struct{})
 	s.mu.Lock()
 	s.wire = w
+	early := s.logs
+	s.logs = nil
 	s.mu.Unlock()
+	for _, p := range early {
+		w.send(notification{JSONRPC: "2.0", Method: "notifications/message", Params: p})
+	}
 	defer func() {
 		cancel() // first, so the calls in flight stop
 		s.mu.Lock()
@@ -677,6 +713,7 @@ type (
 	capabilities struct {
 		Experimental map[string]Capability `json:"experimental"`
 		Tools        struct{}              `json:"tools"`
+		Logging      struct{}              `json:"logging"`
 		Resources    struct {
 			Subscribe bool `json:"subscribe"`
 		} `json:"resources"`

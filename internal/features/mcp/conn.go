@@ -357,6 +357,8 @@ func (c *stdioConn) dispatch(line []byte) {
 			s.cancel()
 		}
 		c.mu.Unlock()
+	case m.Method == "notifications/message":
+		c.logMessage(line)
 	case m.Method == "notifications/resources/updated" && c.updated != nil:
 		// Any resource: the spec lets it be one under the one subscribed.
 		select {
@@ -634,4 +636,36 @@ func readSSE(r io.Reader, id int64) (*rpcMsg, error) {
 func answers(m rpcMsg, id int64) bool {
 	n, ok := m.number()
 	return m.Method == "" && ok && n == id
+}
+
+// logMessage logs a server's notifications/message, at its level: a line
+// it chose to log, unlike its stderr, scrubbed, cut and on one line.
+func (c *stdioConn) logMessage(line []byte) {
+	var p struct {
+		Params struct {
+			Level string          `json:"level"`
+			Data  json.RawMessage `json:"data"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(line, &p) != nil {
+		return
+	}
+	var text string
+	if json.Unmarshal(p.Params.Data, &text) != nil {
+		text = string(p.Params.Data)
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	text = c.redact(text[:min(len(text), maxStderrLine)])
+	logf := logx.Infof
+	switch p.Params.Level {
+	case "debug":
+		logf = logx.Debugf
+	case "notice":
+		logf = logx.Noticef
+	case "warning":
+		logf = logx.Warnf
+	case "error", "critical", "alert", "emergency":
+		logf = logx.Errorf
+	}
+	logf("MCP server %s: %s", c.name, text)
 }
