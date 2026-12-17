@@ -18,7 +18,7 @@ import (
 const (
 	maxRows    = 5
 	maxPerRow  = 5
-	maxLabel   = 32
+	maxLabel   = 40
 	maxData    = 64
 	maxCommand = 256
 	keysPerRow = 3

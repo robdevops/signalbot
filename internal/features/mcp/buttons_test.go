@@ -100,7 +100,7 @@ func TestAddonMarkup(t *testing.T) {
 	}{
 		{"fine", [][]ext.Button{startRow}, "press", ""},
 		{"five of five", rows(5, 5), "press", ""},
-		{"a 32-character label", [][]ext.Button{{{Label: strings.Repeat("é", 32), Data: strings.Repeat("x", 64)}}}, "press", ""},
+		{"a 40-character label", [][]ext.Button{{{Label: strings.Repeat("é", 40), Data: strings.Repeat("x", 64)}}}, "press", ""},
 		{"no onPress", [][]ext.Button{{ok}}, "", "buttons without onPress"},
 		{"no buttons", nil, "press", "buttons without onPress"},
 		{"onPress for the model too", [][]ext.Button{{ok}}, "both", "isn't one of its tools for the bot alone"},
@@ -109,7 +109,7 @@ func TestAddonMarkup(t *testing.T) {
 		{"six in a row", rows(1, 6), "press", "more than 5 rows"},
 		{"an empty row", [][]ext.Button{{ok}, {}}, "press", "more than 5 rows"},
 		{"an empty label", [][]ext.Button{{{Label: "", Data: "a"}}}, "press", "label or data"},
-		{"a long label", [][]ext.Button{{{Label: strings.Repeat("x", 33), Data: "a"}}}, "press", "label or data"},
+		{"a long label", [][]ext.Button{{{Label: strings.Repeat("x", 41), Data: "a"}}}, "press", "label or data"},
 		{"a label with space", [][]ext.Button{{{Label: " a", Data: "a"}}}, "press", "label or data"},
 		{"empty data", [][]ext.Button{{{Label: "a", Data: ""}}}, "press", "label or data"},
 		{"long data", [][]ext.Button{{{Label: "a", Data: strings.Repeat("é", 33)}}}, "press", "label or data"},
@@ -368,7 +368,7 @@ func TestButtonsOp(t *testing.T) {
 		}
 	}
 	// Bad buttons.
-	for i, b := range [][][]ext.Button{nil, {{}}, slices.Repeat(start, 6), {{{Label: strings.Repeat("x", 33), Data: "a"}}}, {{{Label: "a", Data: strings.Repeat("x", 65)}}}, {{{Label: "a", Data: "noop"}, {Label: "b", Data: "noop"}}}} {
+	for i, b := range [][][]ext.Button{nil, {{}}, slices.Repeat(start, 6), {{{Label: strings.Repeat("x", 41), Data: "a"}}}, {{{Label: "a", Data: strings.Repeat("x", 65)}}}, {{{Label: "a", Data: "noop"}, {Label: "b", Data: "noop"}}}} {
 		if why := a.apply(ext.Op{ID: "b" + string(rune('0'+i)), Op: "buttons", Chat: chat, Watch: "lobby1", Buttons: b}); !strings.HasPrefix(why, "buttons ops with ") || len(h.Posts()) != 1 {
 			t.Errorf("buttons %v: %q, %d posts", b, why, len(h.Posts()))
 		}

@@ -39,6 +39,8 @@ const (
 	maxID = 200
 	// maxLink is the longest link posted, in runes.
 	maxLink = 500
+	// maxKind is the longest kind a button can name, in bytes.
+	maxKind = 32
 	// maxKinds is how many kinds a feed's menu shows.
 	maxKinds = 20
 )
@@ -249,7 +251,7 @@ func (fs *feeds) poll(ctx context.Context, f *feed) {
 	f.failing = false
 	var kinds []feedKind // those a button can name: short, without "/"
 	for _, k := range doc.Kinds {
-		if k.Kind != "" && len(k.Kind) <= maxLabel && !strings.Contains(k.Kind, "/") && len(kinds) < maxKinds {
+		if k.Kind != "" && len(k.Kind) <= maxKind && !strings.Contains(k.Kind, "/") && len(kinds) < maxKinds {
 			k.Label = clampLabel(strings.TrimSpace(k.Label))
 			kinds = append(kinds, k)
 		}
