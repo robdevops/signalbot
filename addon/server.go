@@ -61,6 +61,7 @@ type Server struct {
 	buttons      bool // the bot's network shows buttons under a post
 	noReasoning  bool // the bot takes SampleMeta.Reasoning
 	reports      bool // the bot takes Op.Report
+	keyboard     bool // a network of the bot's shows a DM's reply keyboard
 	dmFromGroups bool // a group context may carry the sender's DM
 	subscribed   bool
 	outbox       []held                 // ops the bot hasn't read past, oldest first
@@ -250,6 +251,15 @@ func (s *Server) NoReasoning() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.noReasoning
+}
+
+// Keyboard reports whether the bot said in initialize that a network of
+// its shows a DM's reply keyboard (Telegram), which a post op may set
+// (Op.Keyboard). Decide per chat with Context.Keyboard.
+func (s *Server) Keyboard() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keyboard
 }
 
 // Reports reports whether the bot said in initialize that a post op may
@@ -773,6 +783,7 @@ func (s *Server) methods() map[string]handler {
 			s.buttons = addon.Buttons
 			s.noReasoning = addon.NoReasoning
 			s.reports = addon.Reports
+			s.keyboard = addon.Keyboard
 			s.dmFromGroups = addon.DMFromGroups
 			s.sampling = p.Capabilities.Sampling != nil
 			s.mu.Unlock()
