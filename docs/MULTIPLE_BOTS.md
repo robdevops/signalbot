@@ -11,7 +11,7 @@ Nothing in signalbot listens on a port or uses a fixed path, so the processes ca
 | Telegram | bot token, from [@BotFather](https://t.me/BotFather) `/newbot` | Telegram gives each update to one poller: two processes on one token take each other's messages |
 | Discord | application and bot token | One gateway session per bot user |
 | Slack | app, with its own bot and app tokens | One Socket Mode connection per app |
-| Signal | phone number, set as its `SIGNAL_ACCOUNT` | One signal-cli daemon can serve several numbers; each bot names its own in every request and takes only the messages sent to it |
+| Signal | phone number or ACI (UUID), set as its `SIGNAL_ACCOUNT` | Each bot names its account in requests except `listAccounts` and ignores messages addressed to other accounts |
 
 A bot can be on several networks at once, as one bot can.
 
@@ -50,14 +50,16 @@ Updating: one build and `sudo install` serves them all; restart each (`sudo syst
 
 Register or link the number with signal-cli as you did the first (`signal-cli -a +15550002 register`, then `verify`; or `link`), with the daemon stopped. One daemon then serves both numbers, as long as its `ExecStart` has no `-a` (as in [`examples/signal-cli.service`](../examples/signal-cli.service)); restart it.
 
-Each bot's env file names its number, and both keep the same `SIGNALCLI_SOCKET`:
+Each bot's env file names its account, and both keep the same `SIGNALCLI_SOCKET`:
 ```
 SIGNAL_ACCOUNT=+15550001   # /etc/signalbot.env
 SIGNAL_ACCOUNT=+15550002   # /etc/signalbot-finance.env
 ```
-Without `SIGNAL_ACCOUNT`, a bot takes the first number signal-cli lists and names none in its requests, which a daemon serving several numbers refuses. `signalctl` reads `SIGNAL_ACCOUNT` too.
+For a login-based account with `"number": null`, use the `aci` from `listAccounts`, for example `SIGNAL_ACCOUNT=abcdef00-0000-4000-8000-000000000000`. Both the bot and `signalctl` send UUIDs in lowercase. The daemon must accept the UUID as the JSON-RPC `account` and identify incoming messages by that UUID when serving multiple accounts.
 
-Startup logs `connected as <ID>`: check that each bot's is its own number's.
+Without `SIGNAL_ACCOUNT`, a bot takes the first account signal-cli lists and names none in its requests, which a daemon serving several accounts may refuse. `signalctl` reads `SIGNAL_ACCOUNT` too.
+
+Startup logs `connected as <ID>`: check that each bot's is its own account ID.
 
 Alternatively, run a daemon per number on its own port (`signal-cli -a +15550002 -o json daemon --tcp 127.0.0.1:7584 …`) and point that bot's `SIGNALCLI_SOCKET` at it; `SIGNAL_ACCOUNT` is then optional.
 

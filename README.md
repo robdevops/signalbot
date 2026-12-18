@@ -69,7 +69,7 @@ To get the bot working with Signal and a model on OpenRouter, set these:
 | Variable | Default | Description |
 |---|---|---|
 | `SIGNALCLI_SOCKET` | `127.0.0.1:7583` | signal-cli's `host:port`, or its [Unix socket](docs/SOCKET.md) path |
-| `SIGNAL_ACCOUNT` | empty | The bot's Signal number (`+15550001`), when signal-cli has several ([several bots](docs/MULTIPLE_BOTS.md)); empty, the first it lists |
+| `SIGNAL_ACCOUNT` | empty | The bot's Signal number (`+15550001`) or ACI (UUID), when signal-cli has several ([several bots](docs/MULTIPLE_BOTS.md)); empty, the first account it lists |
 | `MODEL_API_KEY` | empty | Your [OpenRouter](https://openrouter.ai) API key (or see [other providers](docs/MODELS.md)) |
 | `MODEL` | `deepseek/deepseek-v4.1-flash-1017` | The model, as OpenRouter's `provider/model` |
 | `SIGNAL_DM_USERS` | `admins, mods` | Who may DM the bot: unset, an admin of a group the bot is in (Signal groups have no mods); `all`, anyone; `none`, no one; or UUIDs or numbers, with or without `signal:`, alone or with `admins`, separated by commas or whitespace. See [Who may use the bot](docs/CONFIGURATION.md#who-may-use-the-bot) |

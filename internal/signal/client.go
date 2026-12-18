@@ -58,14 +58,14 @@ type rpcMsg struct {
 		Message string `json:"message"`
 	} `json:"error"`
 	Envelope *envelope `json:"envelope"` // in a receive's params
-	Account  string    `json:"account"`  // in a receive's params: the number it came to
+	Account  string    `json:"account"`  // in a receive's params: the account it came to
 	tooLong  bool      // the response was skipped, being over maxLine
 }
 
 // Client is a JSON-RPC client for a signal-cli daemon socket.
 type Client struct {
 	addr         string
-	account      string        // SIGNAL_ACCOUNT: the number every request names, or "" for signal-cli's only one
+	account      string        // SIGNAL_ACCOUNT: the number or ACI every request names, or "" for signal-cli's only one
 	dm           allow.Policy  // who may DM the bot (SIGNAL_DM_USERS)
 	groupIDs     groupSet      // the groups the bot answers in (SIGNAL_GROUP_IDS)
 	ignored      ignored       // the unlisted groups a message was ignored in, logged once each
@@ -95,7 +95,7 @@ type Client struct {
 // (signal-cli's daemon --tcp on this host by default) or a unix socket path,
 // SIGNAL_DM_USERS, who may DM the bot: by default a group's admins, and
 // SIGNAL_GROUP_IDS, the groups it answers in: by default any, and
-// SIGNAL_ACCOUNT, the number the bot is when signal-cli serves several.
+// SIGNAL_ACCOUNT, the number or ACI the bot uses when signal-cli serves several.
 func New(test *config.Test) *Client {
 	addr := config.Env("SIGNALCLI_SOCKET", "127.0.0.1:7583")
 	dm := allow.Parse(config.Env("SIGNAL_DM_USERS", ""))
@@ -298,8 +298,8 @@ func (c *Client) dispatch(line []byte, handle func(bot.Received)) {
 		if json.Unmarshal(m.Params, &p) != nil || p.Envelope == nil {
 			return
 		}
-		if c.account != "" && p.Account != "" && p.Account != c.account {
-			return // another bot's: signal-cli serves several numbers
+		if c.account != "" && p.Account != "" && !strings.EqualFold(p.Account, c.account) {
+			return // another bot's: signal-cli serves several accounts
 		}
 		if r, ok := c.event(p.Envelope); ok {
 			handle(r)
@@ -403,7 +403,7 @@ func (c *Client) listAccounts(ctx context.Context) (string, error) {
 	}
 	if c.account != "" {
 		for _, a := range accts {
-			if a.Number == c.account {
+			if a.Number == c.account || strings.EqualFold(a.ACI, c.account) {
 				return cmp.Or(a.ACI, a.Number), nil
 			}
 		}
@@ -416,7 +416,7 @@ func (c *Client) listAccounts(ctx context.Context) (string, error) {
 }
 
 // WithAccount is params with "account" added, which signal-cli needs on every
-// request when its daemon serves several numbers. params is nil, a map, or a
+// request when its daemon serves several accounts. params is nil, a map, or a
 // struct that encodes as a JSON object; a map is copied, not changed.
 func WithAccount(params any, account string) any {
 	out := map[string]any{}
@@ -428,7 +428,7 @@ func WithAccount(params any, account string) any {
 		b, _ := json.Marshal(p)
 		_ = json.Unmarshal(b, &out)
 	}
-	out["account"] = account
+	out["account"] = strings.ToLower(account)
 	return out
 }
 

@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	botID   = "00000000-0000-4000-8000-000000000000"
+	botID   = "abcdef00-0000-4000-8000-000000000000"
 	aliceID = "11111111-1111-4111-8111-111111111111"
 	bobID   = "22222222-2222-4222-8222-222222222222"
 	groupID = "Z3JvdXA="
@@ -746,12 +746,21 @@ func TestReconnectWait(t *testing.T) {
 // names it in every request but listAccounts, and hands on only what came
 // to it.
 func TestAccount(t *testing.T) {
+	testAccount(t, "+15550002", `"+15550002"`, "+15550001")
+}
+
+func TestAccountByACI(t *testing.T) {
+	testAccount(t, strings.ToUpper(botID), "null", aliceID)
+}
+
+func testAccount(t *testing.T, selector, numberJSON, other string) {
+	t.Helper()
 	captureLogs(t)
 	f := newFake(t)
-	f.set("listAccounts", `[{"number":"+15550001","aci":"`+aliceID+`"},{"number":"+15550002","aci":"`+botID+`"}]`)
+	f.set("listAccounts", `[{"number":"+15550001","aci":"`+aliceID+`"},{"number":`+numberJSON+`,"aci":"`+botID+`"}]`)
 	f.set("listGroups", `[]`)
 	c := newClient(f.sock, allowAll(), nil)
-	c.account = "+15550002"
+	c.account = selector
 	got, conn := run(t, c, f) // fails unless the ID is the second account's
 	var gs []any
 	if err := c.call(context.Background(), "listGroups", nil, &gs); err != nil {
@@ -762,12 +771,12 @@ func TestAccount(t *testing.T) {
 	eventually(t, "typing", func() bool { return len(f.calls("sendTyping")) > 0 })
 	f.mu.Lock()
 	for _, r := range f.reqs {
-		if named := r.Params["account"] == "+15550002"; named == (r.Method == "listAccounts") {
+		if value, named := r.Params["account"]; named == (r.Method == "listAccounts") || (named && value != strings.ToLower(selector)) {
 			t.Errorf("%s: params %v", r.Method, r.Params)
 		}
 	}
 	f.mu.Unlock()
-	for to, from := range map[string]string{"+15550001": bobID, "+15550002": aliceID} {
+	for to, from := range map[string]string{other: bobID, strings.ToLower(selector): aliceID} {
 		fmt.Fprintf(conn, `{"jsonrpc":"2.0","method":"receive","params":{"account":%q,"envelope":{"sourceUuid":%q,"dataMessage":{"message":"hi"}}}}`+"\n", to, from)
 	}
 	if r, ok := next(t, got).(bot.Incoming); !ok || r.Chat.User != aliceID {

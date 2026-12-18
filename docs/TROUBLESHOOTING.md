@@ -4,7 +4,7 @@
 
 **"signal-cli connect failed: … connection refused".** signal-cli isn't listening where the bot looks: by default `127.0.0.1:7583`, so run it with `daemon --tcp 127.0.0.1:7583` (as [`examples/signal-cli.service`](../examples/signal-cli.service) does), or set `SIGNALCLI_SOCKET` to where it listens. Under Docker, the container needs `network_mode: host` (as in `compose.yaml`) to reach the host's `127.0.0.1`.
 
-**"listAccounts failed: SIGNAL_ACCOUNT isn't an account signal-cli has registered", or requests failing once signal-cli has a second number.** With several numbers, the daemon needs each request to name one: set `SIGNAL_ACCOUNT` to the bot's number, written as `signal-cli listAccounts` shows it (`+` and country code). See [several bots](MULTIPLE_BOTS.md#a-second-signal-number).
+**"listAccounts failed: SIGNAL_ACCOUNT isn't an account signal-cli has registered", or requests failing once signal-cli has a second number.** With several numbers, the daemon needs each request to name one: set `SIGNAL_ACCOUNT` to the bot's phone number or ACI (UUID) from `listAccounts`. See [several bots](MULTIPLE_BOTS.md#a-second-signal-number).
 
 **"Permission denied" on the Unix socket.** See [Unix socket](SOCKET.md#permission-denied-on-the-socket).
 

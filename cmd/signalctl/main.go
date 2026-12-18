@@ -9,7 +9,7 @@
 //	signalctl call listGroups '{"detailed":true}'
 //
 // SIGNALCLI_SOCKET says where the daemon listens, as for the bot (default
-// 127.0.0.1:7583), and SIGNAL_ACCOUNT which number to act as when it serves
+// 127.0.0.1:7583), and SIGNAL_ACCOUNT which number or ACI to act as when it serves
 // several. The daemon sends every connection the messages it
 // receives; signalctl skips them unread, so it never prints anyone's text.
 package main
@@ -34,7 +34,7 @@ const usage = `usage:
   signalctl blocked                  list blocked people and groups
   signalctl call <method> [params]   send any JSON-RPC request; params is a JSON object
 SIGNALCLI_SOCKET is the daemon's host:port or socket path (default 127.0.0.1:7583).
-SIGNAL_ACCOUNT is the number to act as, when the daemon serves several.`
+SIGNAL_ACCOUNT is the number or ACI (UUID) to act as, when the daemon serves several.`
 
 // timeout bounds the whole request, from dialling to the reply.
 var timeout = 15 * time.Second
@@ -206,6 +206,6 @@ func withAccount(params any) any {
 		b, _ := json.Marshal(params)
 		_ = json.Unmarshal(b, &out)
 	}
-	out["account"] = account
+	out["account"] = strings.ToLower(account)
 	return out
 }
