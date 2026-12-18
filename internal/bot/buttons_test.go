@@ -154,6 +154,13 @@ func TestKeyboard(t *testing.T) {
 	if s := h.nextSend(); s.text != "ok" {
 		t.Fatalf("with the keyboard taken away, answered %q", s.text)
 	}
+	// An addon's key, with no command, is sent as its label, as if typed.
+	h.b.Post(feature.Post{Chat: alice, Text: "Left or right?", Markup: feature.Markup{Keyboard: [][]feature.Key{{{Label: "Go left"}}}}})
+	h.nextSend()
+	h.receive(dm("Go left"))
+	if s := h.nextSend(); s.text != "ok" {
+		t.Fatalf("a key with no command, answered %q", s.text)
+	}
 	h.b.Shutdown(time.Second)
 
 	// A network that shows no keyboard: none is remembered.

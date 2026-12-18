@@ -613,7 +613,7 @@ func (b *Bot) load(ctx context.Context, r Incoming) (feature.Message, bool) {
 		return msg, ok // only one that arrived before the bot's ID was known can be unaddressed
 	}
 	if msg.Chat.GroupID == "" && msg.Edited == 0 && len(msg.Media) == 0 {
-		if cmd, ok := b.keys.command(key, msg.Text); ok { // a key of the DM's keyboard
+		if cmd, ok := b.keys.command(key, msg.Text); ok && cmd != "" { // a key of the DM's keyboard; an addon's key is its label, as typed
 			msg.Text = cmd
 		}
 	}

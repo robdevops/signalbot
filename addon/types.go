@@ -80,6 +80,9 @@ type Capability struct {
 	// carry the sender's DM (Context.DM) and the network's DM link
 	// (Context.DMLink).
 	DMFromGroups bool `json:"dmFromGroups,omitempty"`
+	// Keyboard is the bot's: a network of its shows a DM's reply keyboard
+	// (Telegram), which a post op may set (Op.Keyboard).
+	Keyboard bool `json:"keyboard,omitempty"`
 }
 
 // Context is the message a call the bot makes came from, in the call's
@@ -102,6 +105,9 @@ type Context struct {
 	// see. On a bot on several networks, Server.Buttons is any of them;
 	// this is the chat's own.
 	Buttons bool `json:"buttons,omitempty"`
+	// Keyboard is whether this chat is a DM on a network with a reply
+	// keyboard (Telegram), which a post op may set (Op.Keyboard).
+	Keyboard bool `json:"keyboard,omitempty"`
 	// DM is a group direct command's or press's, with the addon block's
 	// dm_from_groups (Server.DMFromGroups): c_…, the pseudonym of the
 	// sender's (or presser's) DM with the bot, the Chat the addon sees
@@ -294,6 +300,18 @@ type Op struct {
 	// report is tried once, never again later, and never merged with
 	// another post. Send it only to a bot whose Capability has Reports.
 	Report string `json:"report,omitempty"`
+	// Keyboard is a post's, in a DM on a network with a reply keyboard
+	// (Context.Keyboard, Capability.Keyboard): the DM's keyboard from this
+	// post on, a key a row, at most 5 keys, each a label as a button's.
+	// Pressing a key sends its label as the person's message, as if typed,
+	// so it reaches the addon as any message would, such as through a
+	// watch. A post with Buttons can't carry it, as a message has one or
+	// the other: the keyboard is left off. Elsewhere it is left off, and
+	// the post is sent without it. NoKeyboard is a post's: the DM's
+	// keyboard taken away, such as once its question is answered; it
+	// takes away any keyboard, the bot's own too.
+	Keyboard   []string `json:"keyboard,omitempty"`
+	NoKeyboard bool     `json:"noKeyboard,omitempty"`
 }
 
 // Report is the arguments of a post's Report tool: the post op's ID, its

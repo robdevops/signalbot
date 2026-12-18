@@ -702,6 +702,47 @@ func TestSilentPost(t *testing.T) {
 	}
 }
 
+// A post's keyboard is the DM's reply keyboard, a key a row, on a message
+// of its own; NoKeyboard takes it away; in a group, or on a post with
+// buttons, it is left off, and a key that isn't a label is refused.
+func TestPostKeyboard(t *testing.T) {
+	a, h := buttonAddon(&pressConn{}, true)
+	h.Bot.Caps.Keyboard = true
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	a.lease(inDM)
+	a.lease(inA)
+	dm, group := a.chatID(inDM), a.chatID(inA)
+	sent := int64(100)
+	post := func(o ext.Op) feature.Post {
+		t.Helper()
+		o.ID, o.Op = fmt.Sprint("k", sent), "post"
+		if why := a.apply(o); why != "" {
+			t.Fatalf("dropped: %s", why)
+		}
+		ps := h.Posts()
+		p := ps[len(ps)-1]
+		p.OnSent([]int64{sent}, false)
+		sent++
+		return p
+	}
+	if p := post(ext.Op{Chat: dm, Text: "Left or right?", Keyboard: []string{"Go left", "Go right"}}); len(p.Markup.Keyboard) != 2 || p.Markup.Keyboard[1][0] != (feature.Key{Label: "Go right"}) {
+		t.Errorf("keyboard %+v", p.Markup)
+	}
+	if p := post(ext.Op{Chat: dm, Text: "Bob waits.", NoKeyboard: true}); !p.Markup.NoKeyboard || len(p.Markup.Keyboard) != 0 {
+		t.Errorf("taken away %+v", p.Markup)
+	}
+	if p := post(ext.Op{Chat: group, Text: "Left or right?", Keyboard: []string{"Go left"}}); len(p.Markup.Keyboard) != 0 || p.Markup.NoKeyboard {
+		t.Errorf("group %+v", p.Markup)
+	}
+	if p := post(ext.Op{Chat: dm, Text: "Pick.", Keyboard: []string{"Go left"}, Buttons: [][]ext.Button{{{Label: "Go left", Data: "l"}}}, OnPress: "press"}); len(p.Markup.Keyboard) != 0 || len(p.Markup.Buttons) != 1 {
+		t.Errorf("with buttons %+v", p.Markup)
+	}
+	if why := a.apply(ext.Op{ID: "bad", Op: "post", Chat: dm, Text: "Pick.", Keyboard: []string{" padded "}}); why == "" {
+		t.Error("a key that isn't a label was taken")
+	}
+}
+
 // A buttons op read while its post is still being sent waits for it, and
 // edits it once it is sent; one for a post that is given up is dropped
 // with it.

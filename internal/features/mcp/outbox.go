@@ -403,6 +403,9 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 		out.Markup, out.tool = a.markup(a.logFor(l.Chat), l.Chat, o.Buttons, o.OnPress)
 	}
 	out.Markup.Silent = o.Silent
+	if why := a.keyboardOf(l.Chat, o, out); why != "" {
+		return why
+	}
 	switch {
 	case out.Text == "" && len(out.Pictures) == 0 && len(out.Audio) == 0:
 		return "empty posts"
@@ -413,18 +416,42 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	return ""
 }
 
+// keyboardOf puts o's reply keyboard, or its taking away, on out, in a
+// DM whose network shows one and on a post without buttons; elsewhere it
+// is left off. It is why o's keyboard can't be one, or "".
+func (a *addon) keyboardOf(chat feature.Chat, o ext.Op, out *outgoing) string {
+	switch {
+	case len(o.Keyboard) > maxRows:
+		return fmt.Sprintf("a keyboard of more than %d keys", maxRows)
+	case slices.ContainsFunc(o.Keyboard, func(k string) bool { return !label(k) }):
+		return fmt.Sprintf("a keyboard key that isn't a label (up to %d characters)", maxLabel)
+	case len(o.Keyboard) == 0 && !o.NoKeyboard:
+		return ""
+	}
+	out.keyboard = true // a message of its own, as it sets the chat's keyboard
+	if chat.GroupID != "" || len(out.Markup.Buttons) > 0 || a.host == nil || !a.host.Net(chat).Caps.Keyboard {
+		return ""
+	}
+	for _, k := range o.Keyboard {
+		out.Markup.Keyboard = append(out.Markup.Keyboard, []feature.Key{{Label: k}})
+	}
+	out.Markup.NoKeyboard = len(o.Keyboard) == 0
+	return ""
+}
+
 // outgoing is a post of the addon's, the ops it carries, the ID of the
 // post op it replies to, if any, the tool its buttons' presses call, if
 // it has buttons, its report tool, if it has one, and the DM pass it may
 // give, if one is offered in its chat.
 type outgoing struct {
 	feature.Post
-	ops     []string
-	replyTo string
-	tool    string
-	report  string
-	typing  bool   // not a post: typing shown until the next
-	offer   *offer // the DM pass offered in its DM, which its sending, or its report, may give
+	ops      []string
+	replyTo  string
+	tool     string
+	report   string
+	typing   bool   // not a post: typing shown until the next
+	keyboard bool   // sets or takes away the chat's reply keyboard
+	offer    *offer // the DM pass offered in its DM, which its sending, or its report, may give
 }
 
 // fits reports whether p can join o in one post: their pictures, and
@@ -434,7 +461,7 @@ type outgoing struct {
 // with a report, which is one op's alone, and one under a DM pass offered.
 func (o *outgoing) fits(p *outgoing) bool {
 	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" || o.typing || p.typing ||
-		o.report != "" || p.report != "" || o.offer != nil || p.offer != nil {
+		o.report != "" || p.report != "" || o.offer != nil || p.offer != nil || o.keyboard || p.keyboard {
 		return false // a reply, a clip, buttons, a report or a DM pass offered make a message of its own
 	}
 	if o.Markup.Silent != p.Markup.Silent {

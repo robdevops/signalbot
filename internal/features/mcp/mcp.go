@@ -385,6 +385,7 @@ type botInfo struct {
 	networks []string // every network, when on more than one
 	addon    bool     // the server has an addon block: offer what addons get
 	buttons  bool     // a network of the bot's shows buttons under a post
+	keyboard bool     // a network of the bot's shows a DM's reply keyboard
 	sample   bool     // the addon may ask the bot's model: offer sampling
 	// dmFromGroups is the addon's dm_from_groups: a group command's
 	// context may carry the sender's DM
@@ -400,7 +401,7 @@ type botInfo struct {
 // server said of itself.
 func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	caps := map[string]any{"experimental": map[string]any{
-		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons, NoReasoning: self.sample && self.openRouter, Reports: self.addon,
+		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons, Keyboard: self.addon && self.keyboard, NoReasoning: self.sample && self.openRouter, Reports: self.addon,
 			DMFromGroups: self.addon && self.dmFromGroups},
 	}}
 	if self.sample {
@@ -483,7 +484,7 @@ func modelName(server, tool string) string {
 // run addons as plain servers; each addon started joins it.
 func start(ctx context.Context, h feature.Host, path string, servers map[string]server, k *keeper, again *reruns, fd *feeds) error {
 	info := h.Info()
-	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons, openRouter: info.Provider == "openrouter"}
+	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons, keyboard: info.Caps.Keyboard, openRouter: info.Provider == "openrouter"}
 	if len(info.Networks) > 1 {
 		base.networks = info.Networks
 	}
