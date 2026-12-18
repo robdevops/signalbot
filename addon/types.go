@@ -210,8 +210,8 @@ type ResultMeta struct {
 	// going.
 	Watch *Watch `json:"io.github.robdevops.signalbot/watch,omitempty"`
 	React string `json:"io.github.robdevops.signalbot/react,omitempty"` // a watch's call's only: an emoji for the message it took
-	// Buttons, a direct command's only: at most 5 rows of 5 under the
-	// answer's last message, where the chat's network shows them (the
+	// Buttons under a direct answer's last message: up to 25 buttons, at most
+	// 5 per row and 5 rows (25 rows on Telegram), where supported (the
 	// bot's Capability has Buttons); elsewhere they are left off, so offer
 	// a typed command too.
 	Buttons [][]Button `json:"io.github.robdevops.signalbot/buttons,omitempty"`
@@ -274,9 +274,9 @@ type Op struct {
 	// own message, such as ⏰ on a question whose time runs out. Or a
 	// buttons op's, in place of Watch: the post whose buttons it replaces.
 	Post string `json:"post,omitempty"`
-	// Buttons is a post's: at most 5 rows of 5 under it, by the same rules
+	// Buttons is a post's: buttons under it, by the same rules
 	// as ResultMeta.Buttons, with OnPress; a post with buttons is a message
-	// of its own. Or a buttons op's: at most 5 rows of 5 that replace the
+	// of its own. Or a buttons op's: buttons that replace the
 	// buttons under the addon's direct answer whose result started Watch,
 	// or its post op Post, in Chat, its presses still calling its OnPress and
 	// its text kept unless the op has Text, which replaces it (filled in
