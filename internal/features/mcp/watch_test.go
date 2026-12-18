@@ -32,7 +32,9 @@ import (
 // records what it was sent, in GAME_LOG, and asks for a 📍 unless the text
 // says nopin; queue adds the ops in its args ({"ops": […], "notify": n}) and
 // says so n times (once if unset); epoch makes every earlier cursor
-// unknown, as a restart would; crash exits. A read returns at most three
+// unknown, as a restart would; crash exits; dmplay, given a context with a
+// DM, queues a post there with dmreport as its report, which answers that
+// it offered the DM link. A read returns at most three
 // ops a page, from the cursor if it knows it, else from the start, and logs
 // how many reads were in flight, then how many ops it returned.
 type fakeOutbox struct {
@@ -76,6 +78,19 @@ func (b *fakeOutbox) call(name string, args map[string]string, meta json.RawMess
 			b.notify()
 		}
 		return text("queued")
+	case "dmplay":
+		var m map[string]ext.Context
+		json.Unmarshal(meta, &m)
+		if dm := m[ext.KeyContext].DM; dm != "" {
+			b.mu.Lock()
+			op, _ := json.Marshal(ext.Op{ID: "dm" + strconv.Itoa(len(b.ops)), Op: "post", Chat: dm, Text: "Chapter one.", Report: "dmreport"})
+			b.ops = append(b.ops, op)
+			b.mu.Unlock()
+			b.notify()
+		}
+		return `"result":{"content":[]}`
+	case "dmreport":
+		return `"result":{"content":[],"_meta":{"io.github.robdevops.signalbot/linkOffered":true}}`
 	case "epoch":
 		b.mu.Lock()
 		b.nonce += "a"
@@ -524,9 +539,15 @@ func TestOutbox(t *testing.T) {
 		t.Fatalf("post %+v", p)
 	}
 
-	// Held while the first waits, and merged.
+	// Held while the first waits, and merged. A page with both is read (one
+	// of 2 or more ops in the addon's log) before the first is said sent, so
+	// that neither goes out alone, however slow the machine.
+	before := len(gameLog(t, "read "))
 	queue(t, h, 1, post("2", "two"), post("3", "three"))
-	time.Sleep(100 * time.Millisecond)
+	eventually(t, "the page of two", func() bool {
+		return slices.ContainsFunc(gameLog(t, "read ")[before:], func(n string) bool { k, _ := strconv.Atoi(n); return k >= 2 })
+	})
+	time.Sleep(100 * time.Millisecond) // and applied, which follows its reading at once
 	if n := len(h.Posts()); n != 1 {
 		t.Fatalf("%d posts while one waits", n)
 	}
@@ -656,7 +677,7 @@ func TestOutboxMergeKeepsTexts(t *testing.T) {
 	a.host = h
 	a.lease(inA)
 	id := a.chatID(inA)
-	long := strings.Repeat("é", 3000)
+	long := strings.Repeat("é", maxAnswer/2+1000)
 	for i, text := range []string{"first", long, long} {
 		if why := a.apply(ext.Op{ID: strconv.Itoa(i), Op: "post", Chat: id, Text: text}); why != "" {
 			t.Fatal(why)
@@ -1309,10 +1330,10 @@ func TestWatchReactions(t *testing.T) {
 	if m.tool != "guess" || m.msg.Sender != "bob-id" || m.msg.Timestamp != 555 {
 		t.Errorf("match %+v", m)
 	}
-	if got := args(m); got["reaction"] != "👍" || got["removed"] != false {
+	if got := args(m).(map[string]any); got["reaction"] != "👍" || got["removed"] != false {
 		t.Errorf("args %v", got)
 	}
-	if !a.reacted(t.Context(), ev(555, true, true)) || args(<-a.matches)["removed"] != true {
+	if !a.reacted(t.Context(), ev(555, true, true)) || args(<-a.matches).(map[string]any)["removed"] != true {
 		t.Error("a reaction taken back")
 	}
 	for _, e := range []feature.Event{ev(556, true, false), ev(555, false, false), {Chat: inB, By: feature.Person{ID: "bob-id"}, Reaction: &feature.Reaction{Emoji: "👍", Bot: true, Sent: 555}}} {
@@ -1324,7 +1345,7 @@ func TestWatchReactions(t *testing.T) {
 	if a.reacted(t.Context(), ev(555, true, false)) {
 		t.Error("taken after the watch ended")
 	}
-	if got := args(match{msg: feature.Message{Text: "hi"}}); got["text"] != "hi" {
+	if got := args(match{msg: feature.Message{Text: "hi"}}).(map[string]any); got["text"] != "hi" {
 		t.Errorf("a message's args %v", got)
 	}
 }
@@ -1387,5 +1408,68 @@ func TestWatchOver(t *testing.T) {
 	*now = now.Add(2 * time.Minute)
 	if got := a.claim(t.Context(), reply(777)); got.Answer != "That game is over." {
 		t.Errorf("a reply after the watch's time: %+v", got)
+	}
+}
+
+// A live watch renewed by its ID goes on: it isn't over, so a reply to
+// the addon's messages it knew never gets its Over text.
+func TestWatchRenewedNotOver(t *testing.T) {
+	a, now := unitAddon(everything)
+	s := ext.Watch{ID: "g1", Until: now.Add(time.Minute).Format(time.RFC3339), Tool: "guess", Replies: true, Over: "That game is over."}
+	if a.watch(t.Context(), said(inA, "alice-id", 1000, "/play"), s) == nil {
+		t.Fatal("watch refused")
+	}
+	a.replied(inA, []int64{555})
+	s.Until = now.Add(time.Hour).Format(time.RFC3339)
+	if a.watch(t.Context(), said(inA, "bob-id", 1001, "/play"), s) == nil {
+		t.Fatal("renewal refused")
+	}
+	reply := to(said(inA, "bob-id", 2000, "go left"))
+	reply.Quote = &feature.Quote{Bot: true, Sent: 555}
+	if got := a.guard(reply, nil, *now); !got.IsZero() {
+		t.Errorf("a reply while the renewed watch lives: %+v", got)
+	}
+	a.mu.Lock()
+	over := len(a.over[inA.Key()])
+	a.mu.Unlock()
+	if over != 0 {
+		t.Errorf("%d over entries for a renewed watch", over)
+	}
+	// Ended, it is over.
+	a.unwatch(a.chatID(inA), "g1")
+	if got := a.guard(reply, nil, *now); got.Answer != "That game is over." {
+		t.Errorf("a reply after the unwatch: %+v", got)
+	}
+}
+
+// A watch still live past its chat's lease (watch_max is up to 48h, a
+// lease 24h) is saved and restored with that lease naming its chat, which
+// lets no post through.
+func TestWatchRestoredPastLease(t *testing.T) {
+	a, now := unitAddon(everything)
+	id := a.chatID(inA)
+	st := addonState{
+		Leases:  map[string]lease{id: {Chat: inA, Expires: now.Add(-time.Hour)}},
+		Watches: []watch{{ID: "w", Chat: id, Pattern: `\bguess \d+`, Tool: "guess", Until: now.Add(10 * time.Hour)}},
+	}
+	a.restore(st)
+	if len(a.watches[inA.Key()]) != 1 {
+		t.Fatalf("watches %+v", a.watches)
+	}
+	if why := a.apply(ext.Op{ID: "p", Op: "post", Chat: id, Text: "Hello, Bob."}); why == "" {
+		t.Fatal("posted without a lease")
+	}
+	if s := a.state(); len(s.Watches) != 1 || s.Leases[id].Chat != inA {
+		t.Fatalf("saved %+v", s)
+	}
+	*now = now.Add(11 * time.Hour)
+	if s := a.state(); len(s.Watches) != 0 || len(s.Leases) != 0 {
+		t.Fatalf("kept after the watch: %+v", s)
+	}
+	b, then := unitAddon(everything)
+	st.Watches[0].Until = then.Add(-time.Hour)
+	b.restore(st)
+	if len(b.leases) != 0 || len(b.watches) != 0 {
+		t.Fatalf("restored %+v %+v", b.leases, b.watches)
 	}
 }

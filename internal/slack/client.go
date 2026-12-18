@@ -41,6 +41,7 @@ type Client struct {
 	token    string // the bot token, xoxb-…; never logged: scrub every error
 	appToken string // the app-level token, xapp-…, for Socket Mode; never logged
 	stateDir string // where the app manifest is written
+	previews bool   // links in its messages unfurled: LINK_PREVIEWS
 	http     *http.Client
 	backoff  time.Duration // the first wait after a failed connection; a test's shorter
 	slow     time.Duration // the wait after Slack refuses a token
@@ -55,13 +56,15 @@ type Client struct {
 	once   sync.Once
 	hellos atomic.Int64 // Socket Mode connections made
 	team   atomic.Value // [2]string: the bot's workspace and any Enterprise Grid org, as auth.test says
+	app    atomic.Value // string: the bot's app ID, as users.info says for the bot
 
 	dm       allow.Policy  // SLACK_DM_USERS: who may DM the bot
 	refused  allow.Refused // DMs SLACK_DM_USERS refuses, warned of once per sender
 	verdicts verdicts      // whether people are workspace admins, as users.info lately said
 
-	watch    atomic.Bool                   // the core has an event hook
-	commands atomic.Pointer[[]bot.Command] // the commands features registered, for the app manifest
+	watch    atomic.Bool                             // the core has an event hook
+	commands atomic.Pointer[[]bot.Command]           // the commands features registered, for the app manifest
+	pass     atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
 
 	mu      sync.Mutex
 	people  map[string]string          // user ID to display name, as last seen
@@ -110,7 +113,9 @@ func New(test *config.Test) *Client {
 	if dm.None() {
 		log.Warnf("DMs are off: SLACK_DM_USERS is none; the bot answers only in channels")
 	}
-	return newClient(config.Env("SLACK_API_URL", "https://slack.com/api"), config.Env("SLACK_BOT_TOKEN", ""), config.Env("SLACK_APP_TOKEN", ""), config.StateDir(), dm, test)
+	c := newClient(config.Env("SLACK_API_URL", "https://slack.com/api"), config.Env("SLACK_BOT_TOKEN", ""), config.Env("SLACK_APP_TOKEN", ""), config.StateDir(), dm, test)
+	c.previews = config.LinkPreviews()
+	return c
 }
 
 func newClient(base, token, appToken, stateDir string, dm allow.Policy, test *config.Test) *Client {
@@ -261,6 +266,18 @@ func (c *Client) WaitID(ctx context.Context) string {
 // Name is the network's name.
 func (c *Client) Name() string { return "slack" }
 
+// DMLink is the link that opens the bot's DM, its App Home's Messages
+// tab, https://slack.com/app_redirect?app=<app ID>&team=<workspace ID>;
+// "" until auth.test and users.info have said both.
+func (c *Client) DMLink() string {
+	team, _, _ := c.teamOf()
+	app, _ := c.app.Load().(string)
+	if team == "" || app == "" {
+		return ""
+	}
+	return "https://slack.com/app_redirect?" + url.Values{"app": {app}, "team": {team}}.Encode()
+}
+
 // BotName is the bot's display name, or "signalbot" until known.
 func (c *Client) BotName() string {
 	n, _ := c.name.Load().(string)
@@ -294,6 +311,9 @@ func (c *Client) Owns(chat feature.Chat) bool {
 func (c *Client) Watch(w bot.Watch) {
 	c.watch.Store(w.Events)
 	c.commands.Store(&w.Commands)
+	if w.Passed != nil {
+		c.pass.Store(&w.Passed)
+	}
 }
 
 // Run learns who the bot is, lists the channels it is in that are shared
@@ -378,8 +398,11 @@ func (c *Client) hello(ctx context.Context) error {
 	u, err := c.userInfo(ctx, me.UserID)
 	if err != nil {
 		log.Debugf("users.info for the bot failed: %v", err)
-	} else if u.name != "" {
-		name = u.name
+	} else {
+		if u.name != "" {
+			name = u.name
+		}
+		c.noteApp(u.app)
 	}
 	c.handle.Store(me.User)
 	c.name.Store(name)
@@ -406,8 +429,17 @@ func (c *Client) rename(ctx context.Context) {
 	if u.name != "" {
 		c.name.Store(u.name)
 	}
+	c.noteApp(u.app)
 	c.named.Store(true)
 	c.writeManifest()
+}
+
+// noteApp keeps app, the bot's app ID as users.info said, for DMLink, if
+// it looks like one.
+func (c *Client) noteApp(app string) {
+	if appID.MatchString(app) {
+		c.app.Store(app)
+	}
 }
 
 // envelope is one Socket Mode message.

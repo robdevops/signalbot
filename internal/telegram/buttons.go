@@ -28,8 +28,9 @@ func (c *Client) Caps() feature.Caps {
 
 // pressed is a press as the core gets it: in a DM, only from someone
 // listed in TELEGRAM_DM_USERS or an admin by a verdict from the last 10
-// minutes, as the reader can't ask Telegram. A press it drops is answered
-// at once, so the button stops spinning.
+// minutes, as the reader can't ask Telegram, or, marked Pass, from anyone
+// else whose DM holds a DM pass. A press it drops is answered at once, so
+// the button stops spinning.
 func (c *Client) pressed(q *callbackQuery) (bot.Received, bool) {
 	answer := func(text string) { go c.answerPress(q.ID, text) }
 	if q.From == nil || q.Message == nil || q.Data == "" || id(q.From.ID) == c.selfID() {
@@ -37,11 +38,14 @@ func (c *Client) pressed(q *callbackQuery) (bot.Received, bool) {
 		return nil, false
 	}
 	ch := chatOf(q.Message)
+	pass := false
 	if ch.GroupID == "" && !c.dmFresh(id(q.From.ID)) {
-		answer("")
-		return nil, false
+		if pass = c.passed(ch); !pass {
+			answer("")
+			return nil, false
+		}
 	}
-	return bot.Pressed{Press: feature.Press{Chat: ch, By: c.person(q.From), Sent: q.Message.MessageID, Data: q.Data}, Answer: answer}, true
+	return bot.Pressed{Press: feature.Press{Chat: ch, By: c.person(q.From), Sent: q.Message.MessageID, Data: q.Data, Pass: pass}, Answer: answer}, true
 }
 
 // maxToast caps what a press's answer shows, Telegram's limit, in UTF-16
@@ -114,7 +118,7 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 			return c.Send(ch, text, pics[:1], known, 0, nil, feature.Markup{Buttons: mk.Buttons})
 		}
 	case len(t.Runes) > 0:
-		params := map[string]any{"chat_id": d.chat, "message_id": sent, "text": string(cut(maxChars).Runes), "entities": entities(cut(maxChars), known)}
+		params := map[string]any{"chat_id": d.chat, "message_id": sent, "text": string(cut(maxChars).Runes), "entities": entities(cut(maxChars), known), "link_preview_options": c.previews()}
 		if rm != nil {
 			params["reply_markup"] = rm
 		}

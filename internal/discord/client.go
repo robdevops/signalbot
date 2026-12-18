@@ -13,6 +13,7 @@ import (
 
 	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/config"
+	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/allow"
 	"github.com/robdevops/signalbot/internal/kit/httpx"
 	"github.com/robdevops/signalbot/internal/kit/logx"
@@ -27,6 +28,7 @@ type Client struct {
 	base     string // the REST API's base URL
 	stickers string // the CDN's base URL for stickers
 	token    string // never logged: scrub every error
+	previews bool   // links in its messages previewed: LINK_PREVIEWS
 	http     *http.Client
 	backoff  time.Duration // the first wait after a dropped session; a test's shorter
 	fatal    time.Duration // the wait after Discord refuses the token or the intents
@@ -42,39 +44,41 @@ type Client struct {
 	app        atomic.Value // string: its application's ID
 	known      chan struct{}
 	once       sync.Once
-	watch      atomic.Bool                   // the core has an event hook
-	commands   atomic.Pointer[[]bot.Command] // the commands features registered, for Discord's slash commands
-	checked    atomic.Bool                   // the application's settings were checked
-	listed     atomic.Bool                   // the slash commands were sent
-	membersOff atomic.Bool                   // Discord refused the Server Members intent: not asked for again
-	listWarned atomic.Bool                   // a member list's read failed, which is warned of once
+	watch      atomic.Bool                             // the core has an event hook
+	commands   atomic.Pointer[[]bot.Command]           // the commands features registered, for Discord's slash commands
+	pass       atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
+	checked    atomic.Bool                             // the application's settings were checked
+	listed     atomic.Bool                             // the slash commands were sent
+	membersOff atomic.Bool                             // Discord refused the Server Members intent: not asked for again
+	listWarned atomic.Bool                             // a member list's read failed, which is warned of once
 
 	session   string // the gateway session to resume, and where; the reader goroutine's
 	resumeURL string
 	seq       atomic.Int64 // the last event's sequence number; 0 for none
 
-	mu        sync.Mutex
-	people    map[string]string                 // user ID to name, as last seen
-	chats     map[string]map[string]string      // channel ID to the IDs and names seen there
-	seenIn    map[string]map[string]bool        // user ID to the channels they were seen in
-	channels  map[string]channel                // the guild channels the bot is in
-	guilds    map[string]*guildInfo             // the guilds the bot is in, by ID: their owner and roles
-	members   map[string]memberInfo             // a guild member's roles, by guild and user ID, for Groups
-	lists     map[string]*memberList            // a guild's member list, by its ID, for Delivered
-	left      map[string]bool                   // channels the bot can no longer post in
-	dms       map[string]string                 // user ID to their DM channel's ID
-	dmUsers   map[string]string                 // a DM channel's ID to its user's ID
-	authors   map[int64]string                  // a recent message's ID to its sender, the bot's own too
-	authorQ   []int64                           // authors' keys, oldest first
-	asked     map[string]map[int64]*interaction // slash commands waiting for their reply, by chat key and ID
-	answering map[string]int64                  // the message the core is answering, by chat key
-	botRoles  map[string]string                 // a guild's ID to the bot's own role there
-	hooks     map[int64]*interaction            // a slash command's reply, by its message ID, for an edit
-	verdicts  map[string]verdict                // whether a user is an admin or a mod, by user ID, for DMs
-	forgets   uint64                            // how many times the verdicts were forgotten
-	joined    map[string]bool                   // the guilds the bot is in, from the first READY on; nil before
-	startup   []string                          // the first READY's guilds, in its order, until the startup line; nil after
-	arrived   map[string]string                 // the line's label of each of startup's guilds whose GUILD_CREATE came
+	mu         sync.Mutex
+	people     map[string]string                 // user ID to name, as last seen
+	chats      map[string]map[string]string      // channel ID to the IDs and names seen there
+	seenIn     map[string]map[string]bool        // user ID to the channels they were seen in
+	channels   map[string]channel                // the guild channels the bot is in
+	guilds     map[string]*guildInfo             // the guilds the bot is in, by ID: their owner and roles
+	members    map[string]memberInfo             // a guild member's roles, by guild and user ID, for Groups
+	lists      map[string]*memberList            // a guild's member list, by its ID, for Delivered
+	left       map[string]bool                   // channels the bot can no longer post in
+	dms        map[string]string                 // user ID to their DM channel's ID
+	dmUsers    map[string]string                 // a DM channel's ID to its user's ID
+	authors    map[int64]string                  // a recent message's ID to its sender, the bot's own too
+	authorQ    []int64                           // authors' keys, oldest first
+	asked      map[string]map[int64]*interaction // slash commands waiting for their reply, by chat key and ID
+	answering  map[string]int64                  // the message the core is answering, by chat key
+	unanswered map[string]*interaction           // a slash command answered with nothing, by unansweredKey, while its token works
+	botRoles   map[string]string                 // a guild's ID to the bot's own role there
+	hooks      map[int64]*interaction            // a slash command's reply, by its message ID, for an edit
+	verdicts   map[string]verdict                // whether a user is an admin or a mod, by user ID, for DMs
+	forgets    uint64                            // how many times the verdicts were forgotten
+	joined     map[string]bool                   // the guilds the bot is in, from the first READY on; nil before
+	startup    []string                          // the first READY's guilds, in its order, until the startup line; nil after
+	arrived    map[string]string                 // the line's label of each of startup's guilds whose GUILD_CREATE came
 
 	test *config.Test // nil in production
 }
@@ -86,6 +90,24 @@ type channel struct {
 	kind                   int    // Discord's channel type, or unknown for one only seen in a message
 	parent                 string // a thread's channel, or a channel's category
 	overwrites             []overwrite
+}
+
+var _ bot.Nester = (*Client)(nil)
+
+// Within is the channel that chat, a thread, is in, as the gateway said
+// (Host.Within); "" for a channel, a DM, or a thread whose channel it
+// didn't say. It never blocks.
+func (c *Client) Within(chat feature.Chat) string {
+	id, ok := strings.CutPrefix(chat.GroupID, prefix)
+	if !ok || id == "" {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ch, ok := c.channels[id]; ok && isThread(ch.kind) && ch.parent != "" {
+		return prefix + ch.parent
+	}
+	return ""
 }
 
 // unknown is the kind of a channel known only from a message in it.
@@ -114,6 +136,7 @@ type guildInfo struct {
 func New(test *config.Test) *Client {
 	c := newClient(config.Env("DISCORD_API_URL", "https://discord.com/api/v10"), config.Env("DISCORD_BOT_TOKEN", ""), test)
 	c.dm = allow.Parse(config.Env("DISCORD_DM_USERS", ""))
+	c.previews = config.LinkPreviews()
 	if c.dm.None() {
 		log.Warnf("DMs are off: DISCORD_DM_USERS is none; the bot answers only in channels")
 	}
@@ -126,7 +149,7 @@ func newClient(base, token string, test *config.Test) *Client {
 		people: map[string]string{}, chats: map[string]map[string]string{}, seenIn: map[string]map[string]bool{},
 		channels: map[string]channel{}, guilds: map[string]*guildInfo{}, members: map[string]memberInfo{}, lists: map[string]*memberList{}, left: map[string]bool{}, dms: map[string]string{}, dmUsers: map[string]string{},
 		authors: map[int64]string{}, asked: map[string]map[int64]*interaction{},
-		answering: map[string]int64{}, botRoles: map[string]string{}, hooks: map[int64]*interaction{},
+		answering: map[string]int64{}, unanswered: map[string]*interaction{}, botRoles: map[string]string{}, hooks: map[int64]*interaction{},
 		dm: allow.Parse(""), verdicts: map[string]verdict{}, test: test,
 		refused: allow.Refused{Setting: "DISCORD_DM_USERS", L: log}}
 }

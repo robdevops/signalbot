@@ -27,7 +27,9 @@ const (
 	maxMatches = 256     // matched messages waiting for the watch worker, per addon
 	claimLife  = 48 * time.Hour
 	leaseLife  = 24 * time.Hour
-	tombLife   = 10 * time.Minute
+	// maxWatchMax is the most an addon block's watch_max may be.
+	maxWatchMax = 48 * time.Hour
+	tombLife    = 10 * time.Minute
 )
 
 // watchRate caps the watch worker's calls in each chat; a match past it
@@ -77,6 +79,11 @@ type claim struct {
 type lease struct {
 	Chat    feature.Chat `json:"chat"`
 	Expires time.Time    `json:"expires"`
+	// Pass, for a DM, is the c_… pseudonym of the group, as the addon
+	// block's chats lists it by ID, whose command or press gave the DM's
+	// person a DM pass for this addon (dm_from_groups), which lasts as the
+	// lease does; "" for none.
+	Pass string `json:"pass,omitempty"`
 }
 
 // match is a message a watch took, for the watch worker.
@@ -90,7 +97,11 @@ type match struct {
 	// reaction, for a reaction a watch took: the call's arguments are it,
 	// and msg is the message reacted to, from the reactor.
 	reaction *feature.Reaction
-	log      logx.L // for its chat's lines: the log of the core's work for the message
+	// report, for a post's report: the call's arguments are it, with no
+	// context, and msg names only the post's chat.
+	report *ext.Report
+	offer  *offer // a failed DM post's report's: the DM pass offered there, which its answer may give
+	log    logx.L // for its chat's lines: the log of the core's work for the message
 }
 
 // reacted passes a reaction to one of the addon's own messages to the
@@ -111,7 +122,7 @@ func (a *addon) reacted(ctx context.Context, e feature.Event) bool {
 		}
 	}
 	if tool != "" {
-		a.leases[a.chatID(e.Chat)] = lease{e.Chat, now.Add(leaseLife)}
+		a.renewLocked(e.Chat, now)
 	}
 	a.mu.Unlock()
 	if tool == "" {
@@ -127,6 +138,24 @@ func (a *addon) reacted(ctx context.Context, e feature.Event) bool {
 	return true
 }
 
+// event is the OnEvent hook: a change in a group's members takes back the
+// DM passes it gave those who left (left); a reaction goes to the first
+// addon whose watch takes it. Nothing is ever sent for either.
+func (k *keeper) event(ctx context.Context, e feature.Event) string {
+	if e.Members != nil {
+		for _, a := range k.addons {
+			a.left(ctx, e)
+		}
+		return ""
+	}
+	for _, a := range k.addons {
+		if a.reacted(ctx, e) {
+			break
+		}
+	}
+	return ""
+}
+
 // A match whose call finds the server down waits for it to start again, up
 // to downWait, and is dropped after maxTries such calls.
 const (
@@ -134,18 +163,32 @@ const (
 	maxTries = 3
 )
 
-// lease lets the addon post in chat for the next leaseLife.
+// lease lets the addon post in chat for the next leaseLife, keeping its
+// DM pass, if it holds a live one.
 func (a *addon) lease(chat feature.Chat) {
-	id := a.chatID(chat)
+	now := a.now()
 	a.mu.Lock()
-	a.leases[id] = lease{chat, a.now().Add(leaseLife)}
+	a.renewLocked(chat, now)
 	a.mu.Unlock()
 	a.changed()
 }
 
-// watch makes the watch spec asks for in m's chat, after the command m,
-// and returns it, or nil if it is refused, which is logged without the
-// pattern.
+// renewLocked leases chat for leaseLife from now. A live lease's DM pass
+// is kept, so it lasts leaseLife from the person's last use of the addon;
+// a lapsed one's is gone. a.mu is held.
+func (a *addon) renewLocked(chat feature.Chat, now time.Time) {
+	id := a.chatID(chat)
+	l := lease{Chat: chat, Expires: now.Add(leaseLife)}
+	if old, ok := a.leases[id]; ok && now.Before(old.Expires) {
+		l.Pass = old.Pass
+	}
+	a.leases[id] = l
+}
+
+// watch makes the watch spec asks for in m's chat, after the command,
+// press or matched message m, and returns it, or nil if it is refused,
+// which is logged without the pattern. One with the ID of a live watch in
+// the chat replaces it, keeping the addon's messages it knew.
 func (a *addon) watch(ctx context.Context, m feature.Message, spec ext.Watch) *watch {
 	log := logx.Ctx(ctx)
 	refuse := func(why string) *watch {
@@ -188,6 +231,11 @@ func (a *addon) watch(ctx context.Context, m feature.Message, spec ext.Watch) *w
 		return refuse("the addon ended it before it began")
 	}
 	live := slices.DeleteFunc(a.watches[w.key], func(o *watch) bool {
+		renewed := o.ID == w.ID && now.Before(o.Until)
+		if renewed { // goes on as w: not over
+			w.Sent, w.Pictures = o.Sent, o.Pictures
+			return true
+		}
 		gone := o.ID == w.ID || !now.Before(o.Until)
 		if gone {
 			a.endedLocked(o, now)
@@ -324,7 +372,7 @@ func (a *addon) claim(ctx context.Context, m feature.Message) feature.Action {
 	if _, ok := a.claims[c]; !ok {
 		a.claims[c] = claim{c, got.tool, now.Unix(), now.Add(claimLife)}
 	}
-	a.leases[a.chatID(m.Chat)] = lease{m.Chat, now.Add(leaseLife)}
+	a.renewLocked(m.Chat, now)
 	a.mu.Unlock()
 	a.changed()
 	select {
@@ -434,6 +482,9 @@ func (a *addon) work(ctx context.Context) {
 					queue, down = slices.Insert(queue, 0, m), a.up
 				} else {
 					m.log.Warnf("addon %s: a matched message dropped: the server was down for %d calls", a.server, maxTries)
+					if m.offer != nil {
+						a.postDone(m.offer)
+					}
 				}
 			}
 			continue
@@ -454,20 +505,25 @@ func (a *addon) work(ctx context.Context) {
 
 // forward calls m's tool with its text and context, and puts the reaction
 // the result asks for on it, and reports whether the call found the server
-// down. Only the call's outcome, time and size are logged.
+// down. A post's report has no context, and its result only a watch, when
+// the post was sent, and, when a DM post failed under a DM pass offered,
+// LinkOffered, which gives the pass. Only the call's outcome, time and size are logged.
 func (a *addon) forward(ctx context.Context, m match) (down bool) {
-	c := a.context(m.msg, m.at)
-	if m.first != 0 {
-		c.Sent = m.first
+	params := map[string]any{"name": m.tool, "arguments": args(m)}
+	what := "a watch"
+	if m.report == nil {
+		c := a.context(m.msg, m.at)
+		if m.first != 0 {
+			c.Sent = m.first
+		}
+		params["_meta"] = map[string]any{ext.KeyContext: c}
+	} else {
+		what = "a report"
 	}
 	ctx, cancel := context.WithTimeout(ctx, directTimeout)
 	defer cancel()
 	start := time.Now()
-	res, err := a.conn.call(ctx, "tools/call", map[string]any{
-		"name":      m.tool,
-		"arguments": args(m),
-		"_meta":     map[string]any{ext.KeyContext: c},
-	})
+	res, err := a.conn.call(ctx, "tools/call", params)
 	var r toolResult
 	outcome := "ok"
 	switch {
@@ -478,18 +534,29 @@ func (a *addon) forward(ctx context.Context, m match) (down bool) {
 	case r.IsError:
 		outcome = "an error result"
 	}
-	m.log.Infof("MCP server %s: a watch called %s: %s in %dms, %d bytes", a.server, m.tool, outcome, time.Since(start).Milliseconds(), len(res))
-	if outcome == "ok" && r.Meta.React != "" && m.reaction == nil { // never a reaction to the bot's own message
+	m.log.Infof("MCP server %s: %s called %s: %s in %dms, %d bytes", a.server, what, m.tool, outcome, time.Since(start).Milliseconds(), len(res))
+	down = errors.Is(err, errNotRunning) || errors.Is(err, errExited)
+	if m.offer != nil && !down { // answered, or never will be
+		a.reported(m.offer, *m.report, outcome == "ok" && r.Meta.LinkOffered)
+	}
+	if outcome == "ok" && r.Meta.Watch != nil && (m.report == nil || m.report.Sent) {
+		a.watch(logx.With(ctx, m.log), m.msg, *r.Meta.Watch)
+	}
+	if outcome == "ok" && r.Meta.React != "" && m.reaction == nil && m.report == nil { // never a reaction to the bot's own message
 		msg := feature.Message{Chat: m.msg.Chat, Sender: m.msg.Sender, Timestamp: m.msg.Timestamp, Edited: m.msg.Edited} // without its text
 		if why := a.react(msg, r.Meta.React); why != "" {
 			m.log.Warnf("addon %s: a reaction dropped: %s", a.server, why)
 		}
 	}
-	return errors.Is(err, errNotRunning) || errors.Is(err, errExited)
+	return down
 }
 
-// args are a watch call's arguments: a message's text, or a reaction.
-func args(m match) map[string]any {
+// args are a watch call's arguments: a message's text, a reaction, or a
+// post's report.
+func args(m match) any {
+	if m.report != nil {
+		return *m.report
+	}
 	if r := m.reaction; r != nil {
 		return map[string]any{"reaction": r.Emoji, "removed": r.Removed}
 	}

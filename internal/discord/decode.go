@@ -45,9 +45,10 @@ type attachment struct {
 // a still) or a picture (image) is shown to the model by the still Discord
 // keeps on its media proxy.
 type embed struct {
-	Type      string `json:"type"`
-	URL       string `json:"url"`
-	Thumbnail *struct {
+	Type        string `json:"type"`
+	URL         string `json:"url"`
+	Description string `json:"description"` // a rich embed's text: the bot's own long replies go on in them
+	Thumbnail   *struct {
 		ProxyURL string `json:"proxy_url"`
 	} `json:"thumbnail"`
 }
@@ -152,6 +153,10 @@ func (c *Client) events(t string, d json.RawMessage) []bot.Received {
 			c.mu.Unlock()
 			return []bot.Received{bot.GroupChanged{Chat: feature.Chat{GroupID: prefix + ch.ID}}}
 		}
+	case "GUILD_MEMBER_REMOVE":
+		if c.watch.Load() {
+			return c.memberGone(d)
+		}
 	case "INTERACTION_CREATE":
 		if r := c.interaction(d); r != nil {
 			return []bot.Received{r}
@@ -163,31 +168,38 @@ func (c *Client) events(t string, d json.RawMessage) []bot.Received {
 // received is a message, or with edited an edit of one, as the core gets
 // it; nil for the bot's own, another bot's, those that aren't a person's
 // message or reply, and a DM DISCORD_DM_USERS refuses, which is logged
-// by its sender's ID. A DM whose sender must be looked up is decided in
-// its slot, by Load.
+// by its sender's ID, unless its DM holds a DM pass: then it is marked
+// Pass. A DM whose sender must be looked up is decided in its slot, by
+// Load.
 func (c *Client) received(m *message, edited int64) bot.Received {
 	self := c.selfID()
 	if m.Author == nil || m.Author.Bot || m.WebhookID != "" || m.Type != 0 && m.Type != 19 || self == "" || m.Author.ID == self {
 		return nil
 	}
-	uid, known := m.Author.ID, true
+	uid, known, pass := m.Author.ID, true, false
 	if m.GuildID == "" { // a DM: one refused now isn't kept, not even its channel
 		var ok bool
 		if ok, known = c.dmDecided(uid); known && !ok {
-			c.refuseDM(uid)
-			return nil
+			if pass = c.passed(uid); !pass {
+				c.refuseDM(uid)
+				return nil
+			}
 		}
 	}
 	c.seen(m)
 	msg := c.message(m, edited)
+	msg.Pass = pass
 	switch {
 	case msg.Text == "" && len(msg.Media) == 0:
 		return nil
 	case msg.Addressed:
 		return bot.Incoming{Chat: msg.Chat, Load: func(ctx context.Context, learn func(name, id string)) (feature.Message, bool) {
 			if !known && !c.mayDM(ctx, uid) { // a lookup, so in the slot
-				c.refuseDM(uid)
-				return feature.Message{}, false
+				if !c.passed(uid) {
+					c.refuseDM(uid)
+					return feature.Message{}, false
+				}
+				msg.Pass = true
 			}
 			if msg.Chat.GroupID != "" {
 				if msg.Name != "" {
@@ -267,6 +279,13 @@ func (c *Client) message(m *message, edited int64) feature.Message {
 	if r := m.Referenced; m.Reference != nil && r != nil && r.Author != nil {
 		replyToBot = r.Author.ID == self || c.authorOf(snowflake(r.ID)) == prefix+self
 		text, _ := c.text(r, m.GuildID)
+		if replyToBot { // a long reply of the bot's goes on in its embeds (pack)
+			for _, e := range r.Embeds {
+				if e.Type == "rich" && e.URL == "" && e.Description != "" { // the bot's own (pack), not a link's preview
+					text = strings.TrimSpace(text + "\n" + angled.ReplaceAllString(e.Description, "$1"))
+				}
+			}
+		}
 		msg.Quote = &feature.Quote{Text: text, Author: nameOf(r.Author, r.Member), Bot: replyToBot, Sender: prefix + r.Author.ID, Sent: snowflake(r.ID)}
 		if add(r, true, text) {
 			msg.Quote.Text = ""
@@ -294,6 +313,9 @@ func (c *Client) isCommand(text string) bool {
 // mention is a user's mention in a message's text, <@id> or <@!id>.
 var mention = regexp.MustCompile(`<@!?([0-9]+)>`)
 
+// angled is a link written <url>, as the bot writes every one (no preview).
+var angled = regexp.MustCompile(`<(https?://[^\s<>]+)>`)
+
 // roleMention is a role's mention in a message's text, <@&id>.
 var roleMention = regexp.MustCompile(`<@&([0-9]+)>`)
 
@@ -306,7 +328,7 @@ func (c *Client) text(m *message, guild string) (string, bool) {
 	c.mu.Lock()
 	role := c.botRoles[guild]
 	c.mu.Unlock()
-	s := m.Content
+	s := angled.ReplaceAllString(m.Content, "$1")
 	if role != "" {
 		mentioned = slices.Contains(m.Roles, role)
 		s = roleMention.ReplaceAllStringFunc(s, func(s string) string {
@@ -475,7 +497,8 @@ func (c *Client) deleted(d json.RawMessage) []bot.Received {
 // reacted is a reaction put on a message or taken off, as the core gets
 // it, but the bot's own, and one in a DM from someone who may not DM the
 // bot, as far as can be told without a lookup (listed, or a fresh
-// verdict). A server's own emoji, which has an ID, is :name:, its name
+// verdict), unless their DM holds a DM pass: then it is marked Pass. A
+// server's own emoji, which has an ID, is :name:, its name
 // made safe.
 func (c *Client) reacted(d json.RawMessage, removed bool) []bot.Received {
 	var e struct {
@@ -493,9 +516,12 @@ func (c *Client) reacted(d json.RawMessage, removed bool) []bot.Received {
 	if json.Unmarshal(d, &e) != nil || e.UserID == "" || e.UserID == c.selfID() || e.Emoji.Name == "" {
 		return nil
 	}
+	pass := false
 	if e.GuildID == "" {
 		if ok, _ := c.dmDecided(e.UserID); !ok { // on the reader: no lookup
-			return nil
+			if pass = c.passed(e.UserID); !pass {
+				return nil
+			}
 		}
 	}
 	emoji := txt.Clamp(e.Emoji.Name, 16)
@@ -520,8 +546,39 @@ func (c *Client) reacted(d json.RawMessage, removed bool) []bot.Received {
 		by.Name = c.people[e.UserID]
 		c.mu.Unlock()
 	}
-	return []bot.Received{bot.Happened{Event: feature.Event{Chat: chatOf(e.GuildID, e.ChannelID, e.UserID), By: by, Reaction: &feature.Reaction{
+	return []bot.Received{bot.Happened{Event: feature.Event{Chat: chatOf(e.GuildID, e.ChannelID, e.UserID), By: by, Pass: pass, Reaction: &feature.Reaction{
 		Emoji: emoji, Removed: removed, Author: author, Bot: byBot, Sent: sent}}}}
+}
+
+// memberGone is someone leaving a server, or removed, kicked or banned
+// from it, which the gateway sends only with the Server Members intent:
+// they left each of its channels, so each one the bot knows, but threads
+// (which are in their channel) and categories, gets an event saying so.
+// Discord tells nothing of someone who only stops seeing a channel.
+func (c *Client) memberGone(d json.RawMessage) []bot.Received {
+	var e struct {
+		GuildID string `json:"guild_id"`
+		User    user   `json:"user"`
+	}
+	if json.Unmarshal(d, &e) != nil || e.GuildID == "" || e.User.ID == "" || e.User.Bot || e.User.ID == c.selfID() {
+		return nil
+	}
+	p := feature.Person{ID: prefix + e.User.ID, Name: nameOf(&e.User, nil)}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p.Name == "" {
+		p.Name = c.people[e.User.ID]
+	}
+	var out []bot.Received
+	for id, ch := range c.channels {
+		if ch.guild == e.GuildID && !isThread(ch.kind) && ch.kind != typeCategory {
+			out = append(out, bot.Happened{Event: feature.Event{Chat: feature.Chat{GroupID: prefix + id}, Members: &feature.Members{Left: []feature.Person{p}}}})
+		}
+	}
+	slices.SortFunc(out, func(a, b bot.Received) int {
+		return strings.Compare(a.(bot.Happened).Event.Chat.GroupID, b.(bot.Happened).Event.Chat.GroupID)
+	})
+	return out
 }
 
 // guild is a guild the bot is in, as the gateway sends at the start and

@@ -333,3 +333,87 @@ func TestReachableDM(t *testing.T) {
 		t.Fatalf("logs %q", l)
 	}
 }
+
+// A DM from someone TELEGRAM_DM_USERS refuses, whose DM holds a DM pass
+// (Watch.Passed), is handed on marked Pass, on the reader and in the
+// slot, and so are their edits, reactions and presses there, and a deep
+// link's /start; without the pass they are refused as ever. Someone
+// allowed is never marked; no one where no person is can hold a pass.
+func TestDMPass(t *testing.T) {
+	logs := captureLogs(t)
+	_, c := gated(t, "none telegram:1111111")
+	holding := true
+	c.Watch(bot.Watch{Events: true, Passed: func(ch feature.Chat) bool { return holding }})
+	load := func(update string) (feature.Message, bool) {
+		t.Helper()
+		r, ok := c.event(parse(t, update))
+		in, isIn := r.(bot.Incoming)
+		if !ok || !isIn {
+			t.Fatalf("%s: %+v %v", update, r, ok)
+		}
+		return in.Load(context.Background(), func(string, string) {})
+	}
+	if m, ok := load(`{"update_id":2,"message":{"message_id":10,` + fromB + `,` + inBobDM + `,"text":"/start story"}}`); !ok || !m.Pass || !m.Addressed || m.Text != "/story" {
+		t.Errorf("a passed DM loaded as %+v %v", m, ok)
+	}
+	if m, ok := load(`{"update_id":3,"edited_message":{"message_id":10,` + fromB + `,` + inBobDM + `,"date":100,"edit_date":300,"text":"x"}}`); !ok || !m.Pass || m.Edited == 0 {
+		t.Errorf("a passed edit loaded as %+v %v", m, ok)
+	}
+	if m, ok := load(`{"update_id":4,"message":{"message_id":11,` + fromA + `,` + inDM + `,"text":"hi"}}`); !ok || m.Pass {
+		t.Errorf("an allowed DM loaded as %+v %v", m, ok)
+	}
+	react := func() (bot.Received, bool) {
+		return c.event(parse(t, `{"update_id":5,"message_reaction":{`+inBobDM+`,"message_id":500,`+strings.Replace(fromB, `"from"`, `"user"`, 1)+`,"old_reaction":[],"new_reaction":[{"type":"emoji","emoji":"👍"}]}}`))
+	}
+	press := func() (bot.Received, bool) {
+		return c.event(parse(t, `{"update_id":6,"callback_query":{"id":"q1",`+fromB+`,"message":{"message_id":500,`+inBobDM+`,"date":1},"data":"go"}}`))
+	}
+	if r, ok := react(); !ok || !r.(bot.Happened).Event.Pass {
+		t.Errorf("a passed reaction: %+v %v", r, ok)
+	}
+	if r, ok := press(); !ok || !r.(bot.Pressed).Press.Pass {
+		t.Errorf("a passed press: %+v %v", r, ok)
+	}
+	if strings.Contains(logs.String(), "a DM from") {
+		t.Errorf("logged %q", logs)
+	}
+	c.RefuseDM(feature.Chat{User: "2222222"})
+	if !strings.Contains(logs.String(), "Telegram: a DM from 2222222 ignored: TELEGRAM_DM_USERS doesn't allow it") {
+		t.Errorf("RefuseDM logged %q", logs)
+	}
+	for _, who := range []string{"1087968824", "136817688", "777000"} {
+		if c.passed(feature.Chat{User: who}) || c.Passable(feature.Chat{User: who}) {
+			t.Errorf("%s may hold a pass", who)
+		}
+	}
+	if !c.Passable(feature.Chat{User: "2222222"}) || c.Passable(feature.Chat{GroupID: "-100"}) {
+		t.Error("Passable wrong")
+	}
+
+	holding = false
+	if r, ok := c.event(parse(t, `{"update_id":7,"message":{"message_id":12,`+fromB+`,`+inBobDM+`,"text":"/story"}}`)); ok {
+		t.Errorf("a DM with no pass reached the core: %+v", r)
+	}
+	if r, ok := react(); ok {
+		t.Errorf("a reaction with no pass: %+v", r)
+	}
+	if r, ok := press(); ok {
+		t.Errorf("a press with no pass: %+v", r)
+	}
+}
+
+// A DM decided in its slot (an admin lookup) and refused there is still
+// let in, marked, while its DM holds a pass.
+func TestDMPassInTheSlot(t *testing.T) {
+	captureLogs(t)
+	_, c := gated(t, "") // admins: Bob isn't one
+	c.Watch(bot.Watch{Passed: func(ch feature.Chat) bool { return ch.User == "2222222" }})
+	r, ok := c.event(parse(t, `{"update_id":2,"message":{"message_id":10,`+fromB+`,`+inBobDM+`,"text":"/story"}}`))
+	in, isIn := r.(bot.Incoming)
+	if !ok || !isIn {
+		t.Fatalf("%+v %v", r, ok)
+	}
+	if m, ok := in.Load(context.Background(), func(string, string) {}); !ok || !m.Pass {
+		t.Errorf("loaded as %+v %v", m, ok)
+	}
+}

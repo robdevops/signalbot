@@ -18,8 +18,10 @@ import (
 const maxApplied = 1000
 
 // addonState is what is saved of an addon: its live watches, the messages
-// they took, the chats it may post in, how far its outbox was read, and
-// the posts it sent that a later post may reply to.
+// they took, the chats it may post in, how far its outbox was read, the
+// posts it sent that a later post may reply to, and its answers and posts
+// with buttons, without their text, so a press under one still works
+// after a restart.
 type addonState struct {
 	Watches []watch           `json:"watches,omitempty"`
 	Claims  []claim           `json:"claims,omitempty"`
@@ -27,6 +29,7 @@ type addonState struct {
 	Cursor  string            `json:"cursor,omitempty"`
 	Applied []string          `json:"applied,omitempty"` // oldest first
 	Posted  map[string]posted `json:"posted,omitempty"`  // by post op ID
+	Presses []pressPost       `json:"presses,omitempty"` // oldest first
 }
 
 // keeper keeps the mcp store's document: the pseudonyms' secret and each
@@ -120,8 +123,12 @@ func (a *addon) state() addonState {
 		}
 		s.Claims = append(s.Claims, c)
 	}
+	watched := map[string]bool{} // chats with a live watch, whose lease names the chat even once it has lapsed
+	for _, w := range s.Watches {
+		watched[w.Chat] = true
+	}
 	for id, l := range a.leases {
-		if !now.Before(l.Expires) {
+		if !now.Before(l.Expires) && !watched[id] {
 			delete(a.leases, id)
 			continue
 		}
@@ -142,6 +149,8 @@ func (a *addon) state() addonState {
 		}
 		s.Posted[id] = p
 	}
+	a.presses = slices.DeleteFunc(a.presses, func(p pressPost) bool { return !now.Before(p.Expires) })
+	s.Presses = slices.Clone(a.presses)
 	// In a fixed order, so an unchanged state saves the same.
 	slices.SortFunc(s.Watches, func(x, y watch) int {
 		return cmp.Or(x.Until.Compare(y.Until), strings.Compare(x.Chat, y.Chat), strings.Compare(x.ID, y.ID))
@@ -150,15 +159,25 @@ func (a *addon) state() addonState {
 	return s
 }
 
-// restore takes up s, as saved, leaving out what has expired, and a watch
-// in a chat the addon is no longer allowed in or whose pattern no longer
-// passes: a reply watch's pattern isn't checked against ordinary chat.
+// restore takes up s, as saved, leaving out what has expired, a button
+// press in a chat the addon is no longer allowed in, and a watch in such a
+// chat or whose pattern no longer passes: a reply watch's pattern isn't
+// checked against ordinary chat. A Discord thread whose channel the
+// gateway hasn't said yet, as at startup, is given the benefit of the
+// doubt (mayAllow).
 func (a *addon) restore(s addonState) {
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for id, l := range s.Leases {
-		if now.Before(l.Expires) {
+	watched := map[string]bool{}
+	for _, w := range s.Watches {
+		watched[w.Chat] = now.Before(w.Until)
+	}
+	for id, l := range s.Leases { // a lapsed one only names a live watch's chat: posts need it unexpired
+		if now.Before(l.Expires) || watched[id] {
+			if !a.keepPass(l.Pass) { // the permission, or the group, gone: the lease stays, the pass doesn't
+				l.Pass = ""
+			}
 			a.leases[id] = l
 		}
 	}
@@ -170,7 +189,7 @@ func (a *addon) restore(s addonState) {
 	for _, w := range s.Watches {
 		l, ok := a.leases[w.Chat]
 		re, err := regexp.Compile(w.Pattern)
-		if !ok || !now.Before(w.Until) || !a.allows(l.Chat) || err != nil || utf8.RuneCountInString(w.Pattern) > maxPattern || !w.Replies && ordinary(re) ||
+		if !ok || !now.Before(w.Until) || !a.mayAllow(l.Chat) || err != nil || utf8.RuneCountInString(w.Pattern) > maxPattern || !w.Replies && ordinary(re) ||
 			len(a.watches[l.Chat.Key()]) >= maxWatches {
 			continue
 		}
@@ -183,6 +202,12 @@ func (a *addon) restore(s addonState) {
 		}
 	}
 	a.trimPosted()
+	for _, p := range s.Presses[max(len(s.Presses)-maxPressPosts, 0):] {
+		if now.Before(p.Expires) && a.mayAllow(p.Chat) {
+			p.Text = ""
+			a.presses = append(a.presses, p)
+		}
+	}
 	a.cursor = s.Cursor
 	for _, id := range s.Applied[max(len(s.Applied)-maxApplied, 0):] {
 		a.remember(id)

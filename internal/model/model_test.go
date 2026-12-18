@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -843,6 +844,139 @@ func TestLogsAsTheChat(t *testing.T) {
 	for _, line := range strings.Split(strings.TrimSuffix(l, "\n"), "\n") {
 		if !strings.HasPrefix(line, "Signal: ") || strings.HasPrefix(line, "Signal: Signal: ") {
 			t.Errorf("line %q", line)
+		}
+	}
+}
+
+// A Call whose ctx asks for no reasoning turns it off on OpenRouter,
+// whatever the bot's MODEL_REASONING or the body says, and the log says so.
+// Elsewhere it is ignored: leaving reasoning_effort out could give a model
+// default above the bot's. Without it a body's own reasoning is still the
+// bot's.
+func TestCallNoReasoning(t *testing.T) {
+	var logs logx.Buffer
+	t.Cleanup(logx.SetOutput(&logs, &logs, false))
+	var mu sync.Mutex
+	var called map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		called = nil
+		json.Unmarshal(b, &called)
+		io.WriteString(w, text("yes").body)
+	}))
+	t.Cleanup(srv.Close)
+	last := func() map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		return called
+	}
+	metered, _ := Meter(context.Background())
+	off := feature.NoReasoning(metered)
+	if feature.ReasoningOff(metered) || !feature.ReasoningOff(off) {
+		t.Fatal("ReasoningOff doesn't follow NoReasoning")
+	}
+	disabled := map[string]any{"enabled": false}
+	for _, c := range []struct {
+		name       string
+		openRouter bool
+		bots       string // MODEL_REASONING
+		ctx        context.Context
+		body       map[string]any // the caller's own reasoning settings
+		reasoning  any            // what the request's "reasoning" is, nil for none
+		effort     any            // and its "reasoning_effort"
+		note       bool
+	}{
+		{"openrouter, off", true, "low", off, high(), disabled, nil, true},
+		{"openrouter, the bot's", true, "low", metered, high(), map[string]any{"effort": "low"}, nil, false},
+		{"openrouter, bot none, off", true, "none", off, high(), disabled, nil, true},
+		{"openrouter, bot none", true, "none", metered, high(), nil, nil, false},
+		{"openrouter, off, body enabled", true, "low", off, map[string]any{"reasoning": map[string]any{"enabled": true}}, disabled, nil, true},
+		{"openrouter, body enabled", true, "none", metered, map[string]any{"reasoning": map[string]any{"enabled": true}}, nil, nil, false},
+		{"another API, off: the bot's", false, "low", off, high(), nil, "low", false},
+		{"another API, the bot's", false, "low", metered, high(), nil, "low", false},
+		{"another API, bot none, off", false, "none", off, high(), nil, nil, false},
+	} {
+		before := len(logs.String())
+		cl := client(t, srv.URL, c.openRouter)
+		cl.reasoning = c.bots
+		body := map[string]any{"messages": []any{}}
+		maps.Copy(body, c.body)
+		if _, err := cl.Call(c.ctx, "/chat/completions", body); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		got := last()
+		if !reflect.DeepEqual(got["reasoning"], c.reasoning) || !reflect.DeepEqual(got["reasoning_effort"], c.effort) {
+			t.Errorf("%s: reasoning %v, reasoning_effort %v", c.name, got["reasoning"], got["reasoning_effort"])
+		}
+		if l := logs.String()[before:]; strings.Contains(l, ", no reasoning") != c.note {
+			t.Errorf("%s: logged %q", c.name, l)
+		}
+	}
+	// It is only for chat completions: another endpoint's body is the caller's.
+	cl := client(t, srv.URL, true)
+	if _, err := cl.Call(off, "/images", map[string]any{"prompt": "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := last(); !reflect.DeepEqual(got, map[string]any{"prompt": "x", "provider": map[string]any{"data_collection": "deny"}}) {
+		t.Errorf("/images got %v", got)
+	}
+}
+
+// high is a body's own reasoning settings asking for more than the bot's.
+func high() map[string]any {
+	return map[string]any{"reasoning": map[string]any{"effort": "high"}, "reasoning_effort": "high"}
+}
+
+// When OpenRouter refuses to turn a model's reasoning off, the request is
+// made once more with the bot's own setting; another 400 is the error.
+func TestCallNoReasoningRefused(t *testing.T) {
+	var logs logx.Buffer
+	t.Cleanup(logx.SetOutput(&logs, &logs, false))
+	for _, c := range []struct {
+		name   string
+		bots   string
+		always bool // every request is refused
+		second any  // the second request's "reasoning"
+	}{
+		{"low", "low", false, map[string]any{"effort": "low"}},
+		{"none", "none", false, nil},
+		{"always", "low", true, map[string]any{"effort": "low"}},
+	} {
+		var mu sync.Mutex
+		var bodies []map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			defer mu.Unlock()
+			var m map[string]any
+			json.Unmarshal(b, &m)
+			bodies = append(bodies, m)
+			if len(bodies) == 1 || c.always {
+				w.WriteHeader(http.StatusBadRequest)
+				io.WriteString(w, `{"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled."}}`)
+				return
+			}
+			io.WriteString(w, text("yes").body)
+		}))
+		cl := client(t, srv.URL, true)
+		cl.reasoning = c.bots
+		metered, _ := Meter(context.Background())
+		before := len(logs.String())
+		_, err := cl.Call(feature.NoReasoning(metered), "/chat/completions", map[string]any{"messages": []any{}})
+		srv.Close()
+		if (err != nil) != c.always {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		mu.Lock()
+		if len(bodies) != 2 || !reflect.DeepEqual(bodies[0]["reasoning"], map[string]any{"enabled": false}) || !reflect.DeepEqual(bodies[1]["reasoning"], c.second) {
+			t.Errorf("%s: bodies %v", c.name, bodies)
+		}
+		mu.Unlock()
+		l := logs.String()[before:]
+		if !strings.Contains(l, "refused no reasoning") || !c.always && (strings.Contains(l, ", no reasoning\n") || !strings.Contains(l, "api /chat/completions")) {
+			t.Errorf("%s: logged %q", c.name, l)
 		}
 	}
 }

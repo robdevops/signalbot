@@ -31,38 +31,43 @@ import (
 	"github.com/robdevops/signalbot/internal/kit/logx"
 )
 
-// Group IDs as Signal names them, and a Telegram one.
+// Group IDs as Signal names them, a Telegram one, and a Discord and a
+// Slack channel's.
 var (
-	groupA   = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
-	groupB   = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32))
-	telegram = "-1001234567890"
+	groupA    = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	groupB    = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32))
+	telegram  = "-1001234567890"
+	discordCh = "discord:123456789012345678"
+	slackCh   = "slack:C0123ABCDE"
 )
 
 // addonTools is what the fake addon lists: who each tool is for, by its
 // _meta.
 var addonTools = map[string]string{
-	"play":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"lobby":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"pressed": `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"both":    `{"io.github.robdevops.signalbot/visibility":["model","bot"]}`,
-	"plain":   ``,
-	"app":     `{"ui":{"visibility":["app"]}}`,
-	"app_too": `{"ui":{"visibility":["model","app"]},"io.github.robdevops.signalbot/visibility":["model","bot"]}`,
-	"context": `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"pics":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"big":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"fail":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"rpcfail": `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"hang":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"huge":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"env":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"empty":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"spawn":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"round":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"guess":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"queue":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"epoch":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
-	"crash":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"play":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"lobby":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"pressed":  `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"both":     `{"io.github.robdevops.signalbot/visibility":["model","bot"]}`,
+	"plain":    ``,
+	"app":      `{"ui":{"visibility":["app"]}}`,
+	"app_too":  `{"ui":{"visibility":["model","app"]},"io.github.robdevops.signalbot/visibility":["model","bot"]}`,
+	"context":  `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"pics":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"big":      `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"fail":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"rpcfail":  `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"hang":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"huge":     `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"env":      `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"empty":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"spawn":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"round":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"guess":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"dmplay":   `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"dmreport": `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"queue":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"epoch":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
+	"crash":    `{"io.github.robdevops.signalbot/visibility":["bot"]}`,
 }
 
 // TestAddonProcess is not a real test: run as a subprocess with the
@@ -177,7 +182,7 @@ func TestAddonProcess(t *testing.T) {
 					var meta map[string]ext.Context
 					json.Unmarshal(p.Meta, &meta)
 					reply(id, text(p.Arguments["press"]+" by {"+meta[ext.KeyContext].Sender+"}"))
-				case "round", "guess", "queue", "epoch", "crash":
+				case "round", "guess", "queue", "epoch", "crash", "dmplay", "dmreport":
 					reply(id, box.call(p.Name, p.Arguments, p.Meta))
 				case "spawn":
 					cmd := exec.Command(os.Args[0], "-test.run=^TestAddonProcess$", "sleep")
@@ -276,37 +281,45 @@ func TestCoreSettingsAreTheDocs(t *testing.T) {
 }
 
 func TestAddonLoad(t *testing.T) {
-	s, err := load(writeConfig(t, `{"mcpServers":{"game":`+addonServer("addon", `{"chats":["`+groupA+`","`+telegram+`"],"dms":true}`, direct)+`,`+
-		`"all":`+addonServer("addon", `{"chats":["all"],"watch_max":"30m","rate":{"per_minute":6},"model":{"per_hour":5}}`, "")+`,`+
+	s, err := load(writeConfig(t, `{"mcpServers":{"game":`+addonServer("addon", `{"chats":["`+groupA+`","`+telegram+`","`+discordCh+`","`+slackCh+`","slack:G0PRIVATE1"],"dms":true}`, direct)+`,`+
+		`"all":`+addonServer("addon", `{"chats":["all"],"watch_max":"48h","rate":{"per_minute":6},"model":{"per_hour":5}}`, "")+`,`+
 		`"ask":`+addonServer("addon", `{"model":{}}`, "")+`}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := s["game"].Addon; a == nil || !a.DMs || len(a.Chats) != 2 || a.watchMax != time.Hour || a.Rate != (rateConfig{20, 5}) || a.Model != nil ||
+	if a := s["game"].Addon; a == nil || !a.DMs || len(a.Chats) != 5 || a.watchMax != time.Hour || a.Rate != (rateConfig{40, 10}) || a.Model != nil ||
 		!s["game"].ChatCommands["play"].Direct {
 		t.Fatalf("game: %+v", s["game"])
 	}
-	if a := s["all"].Addon; a.watchMax != 30*time.Minute || a.Rate != (rateConfig{6, 5}) || a.Model == nil || *a.Model != (modelConfig{5, 4000}) {
+	if a := s["all"].Addon; a.watchMax != 48*time.Hour || a.Rate != (rateConfig{6, 10}) || a.Model == nil || *a.Model != (modelConfig{5, 4000}) {
 		t.Fatalf("all: %+v", a)
 	}
 	if a := s["ask"].Addon; a.Model == nil || *a.Model != (modelConfig{30, 4000}) {
 		t.Fatalf("ask: %+v", a)
 	}
 	for bad, want := range map[string]string{
-		`{"mcpServers":{"geo":{"url":"https://x","addon":{}}}}`:                                             `: MCP server "geo": an addon needs a command: addons run only as local servers`,
-		`{"mcpServers":{"geo":{"command":"x","env":{"A":"b"},"addon":{}}}}`:                                 `: MCP server "geo": an addon server takes no env block: put its settings in the bot's environment, starting with GEO_, and it gets them`,
-		`{"mcpServers":{"model":{"command":"x","addon":{}}}}`:                                               `: MCP server "model": an addon's settings start with MODEL_, as the bot's own MODEL_API_KEY does; rename the server`,
-		`{"mcpServers":{"Daily":{"command":"x","addon":{}}}}`:                                               `: MCP server "Daily": an addon's settings start with DAILY_, as the bot's own DAILY_BUDGET does; rename the server`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"chat":["all"]}}}}`:                                   `: MCP server "geo": addon: unknown setting "chat" (settings are chats, dms, post, react, watch, watch_max, names, global_ids, rate, model)`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"perMinute":1}}}}}`:                           `: MCP server "geo": addon rate: unknown setting "perMinute" (settings are per_minute, burst)`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["Family"]}}}}`:                               `: MCP server "geo": addon chats: "Family" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or use "all"`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all","` + groupA + `"]}}}}`:                 `: MCP server "geo": addon chats: "all" goes alone`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"watch_max":"25h"}}}}`:                                `: MCP server "geo": addon watch_max: "25h" isn't a time from 1s to 24h, such as 1h or 30m`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"burst":-1}}}}}`:                              `: MCP server "geo": addon rate: per_minute and burst can't be below 0`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"perHour":1}}}}}`:                            `: MCP server "geo": addon model: unknown setting "perHour" (settings are per_hour, max_tokens)`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"per_hour":-1}}}}}`:                          `: MCP server "geo": addon model: per_hour and max_tokens can't be below 0`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"max_tokens":40000}}}}}`:                     `: MCP server "geo": addon model: max_tokens can't be over 32000`,
-		`{"mcpServers":{"geo":{"command":"x","chat_commands":{"g":{"tool":"g","drect":true}},"addon":{}}}}`: `: MCP server "geo": chat command "g": unknown setting "drect" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed, fallback)`,
+		`{"mcpServers":{"geo":{"url":"https://x","addon":{}}}}`:                                              `: MCP server "geo": an addon needs a command: addons run only as local servers`,
+		`{"mcpServers":{"geo":{"command":"x","env":{"A":"b"},"addon":{}}}}`:                                  `: MCP server "geo": an addon server takes no env block: put its settings in the bot's environment, starting with GEO_, and it gets them`,
+		`{"mcpServers":{"model":{"command":"x","addon":{}}}}`:                                                `: MCP server "model": an addon's settings start with MODEL_, as the bot's own MODEL_API_KEY does; rename the server`,
+		`{"mcpServers":{"Daily":{"command":"x","addon":{}}}}`:                                                `: MCP server "Daily": an addon's settings start with DAILY_, as the bot's own DAILY_BUDGET does; rename the server`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chat":["all"]}}}}`:                                    `: MCP server "geo": addon: unknown setting "chat" (settings are chats, dms, post, react, watch, watch_max, names, global_ids, dm_from_groups, rate, model)`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all"],"post":true,"dm_from_groups":true}}}}`: `: MCP server "geo": addon dm_from_groups: it needs "dms": true, as what it starts goes on in the person's DM`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all"],"dms":true,"dm_from_groups":true}}}}`:  `: MCP server "geo": addon dm_from_groups: it needs "post": true, as it reaches the person's DM by posting there`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"perMinute":1}}}}}`:                            `: MCP server "geo": addon rate: unknown setting "perMinute" (settings are per_minute, burst)`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["Family"]}}}}`:                                `: MCP server "geo": addon chats: "Family" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["123456789012345678"]}}}}`:                    `: MCP server "geo": addon chats: "123456789012345678" isn't a group ID; for a Discord channel, write discord:123456789012345678`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["C0123ABCDE"]}}}}`:                            `: MCP server "geo": addon chats: "C0123ABCDE" isn't a group ID; for a Slack channel, write slack:C0123ABCDE`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["discord:12345"]}}}}`:                         `: MCP server "geo": addon chats: "discord:12345" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["slack:D0123ABCDE"]}}}}`:                      `: MCP server "geo": addon chats: "slack:D0123ABCDE" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["slack:C0123ABCDE/1700000000.000100"]}}}}`:    `: MCP server "geo": addon chats: "slack:C0123ABCDE/1700000000.000100" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["slack:c0123abcde"]}}}}`:                      `: MCP server "geo": addon chats: "slack:c0123abcde" isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all","` + groupA + `"]}}}}`:                  `: MCP server "geo": addon chats: "all" goes alone`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"watch_max":"49h"}}}}`:                                 `: MCP server "geo": addon watch_max: "49h" isn't a time from 1s to 48h, such as 1h or 30m`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"burst":-1}}}}}`:                               `: MCP server "geo": addon rate: per_minute and burst can't be below 0`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"perHour":1}}}}}`:                             `: MCP server "geo": addon model: unknown setting "perHour" (settings are per_hour, max_tokens)`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"per_hour":-1}}}}}`:                           `: MCP server "geo": addon model: per_hour and max_tokens can't be below 0`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"model":{"max_tokens":40000}}}}}`:                      `: MCP server "geo": addon model: max_tokens can't be over 32000`,
+		`{"mcpServers":{"geo":{"command":"x","chat_commands":{"g":{"tool":"g","drect":true}},"addon":{}}}}`:  `: MCP server "geo": chat command "g": unknown setting "drect" (settings are tool, require_arg, example, direct, timeout, args, arg, values, resource, help, aliases, allowed, fallback)`,
 	} {
 		p := writeConfig(t, bad)
 		if _, err := load(p); err == nil || err.Error() != p+want {
@@ -410,6 +423,18 @@ func TestAddonStderr(t *testing.T) {
 	}
 }
 
+// An addon's notifications/message is logged at its level, on one line.
+func TestAddonLog(t *testing.T) {
+	var log logx.Buffer
+	t.Cleanup(logx.SetOutput(&log, &log, true))
+	c := &stdioConn{name: "game", prefix: "GAME_", redact: func(s string) string { return s }}
+	c.logMessage([]byte(`{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"notice","data":"loaded 2\nstories"}}`))
+	c.logMessage([]byte(`{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","data":"slow"}}`))
+	if got, want := log.String(), "<5>MCP server game: loaded 2 stories\n<4>MCP server game: slow\n"; got != want {
+		t.Fatalf("log %q", got)
+	}
+}
+
 // Tools that aren't for the model are never offered to it; a direct
 // command calls a tool for the bot, with the message's context, and its
 // placeholders filled in; only in the chats the addon is allowed.
@@ -423,7 +448,7 @@ func TestDirect(t *testing.T) {
 	}
 	for _, want := range []string{
 		"<5>game MCP: app_too, both, plain\n",
-		"<5>game MCP: an addon, with tools for the bot: app_too, big, both, context, crash, empty, env, epoch, fail, guess, hang, huge, lobby, pics, play, pressed, queue, round, rpcfail, spawn\n",
+		"<5>game MCP: an addon, with tools for the bot: app_too, big, both, context, crash, dmplay, dmreport, empty, env, epoch, fail, guess, hang, huge, lobby, pics, play, pressed, queue, round, rpcfail, spawn\n",
 		`<4>MCP server game: chat command /app names tool "app", which the bot may not call; skipped`,
 		`<4>MCP server game: chat command /plain names tool "plain", which the bot may not call; skipped`,
 	} {

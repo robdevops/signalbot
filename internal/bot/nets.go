@@ -41,6 +41,33 @@ type Answerer interface {
 	Answered(chat feature.Chat)
 }
 
+// DMLinker is a Network with a link that opens a DM with the bot, for
+// Net.DMLink: "" until it knows it. It never blocks.
+type DMLinker interface {
+	DMLink() string
+}
+
+// DMRefuser is a Network that logs a DM its DM gate refused; the core
+// calls it for a DM a pass let in that no pass hook took, so it is logged
+// as any refused DM is.
+type DMRefuser interface {
+	RefuseDM(chat feature.Chat)
+}
+
+// DMPasser is a Network some of whose DMs can never hold a DM pass, such
+// as Telegram's senders where no person is (Host.Passable). It never
+// blocks.
+type DMPasser interface {
+	Passable(chat feature.Chat) bool
+}
+
+// Nester is a Network that shows a part of a group as a chat of its own,
+// with an ID of its own, such as a Discord thread (Host.Within). It never
+// blocks.
+type Nester interface {
+	Within(chat feature.Chat) string
+}
+
 // joined is several networks as one: each chat's calls go to the network
 // that owns it, and Run, Watch and WaitID go to all of them. Its Name,
 // BotName and Prompt are the first network's, and Caps what any of them
@@ -197,7 +224,14 @@ func (b *Bot) on(chat feature.Chat) Network {
 // Net is what features know of chat's network.
 func (b *Bot) Net(chat feature.Chat) feature.Net {
 	n := b.on(chat)
-	return feature.Net{Name: n.Name(), Bot: n.BotName(), Caps: n.Caps(), Intro: b.introOn(n, chat.GroupID == "")}
+	net := feature.Net{Name: n.Name(), Bot: n.BotName(), Caps: n.Caps(), Intro: b.introOn(n, chat.GroupID == "")}
+	if l, ok := n.(DMLinker); ok {
+		net.DMLink = l.DMLink()
+	}
+	if fits := net.Caps.Fits; fits != nil {
+		net.Fits = func(text string) bool { return fits(text, b.chats.Names(chat.Key())) } // as Send gets them
+	}
+	return net
 }
 
 // networks are the names of the networks the bot is on, in order.

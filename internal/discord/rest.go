@@ -187,6 +187,15 @@ func (c *Client) WaitID(ctx context.Context) string {
 // Name is the network's name.
 func (c *Client) Name() string { return "discord" }
 
+// DMLink is the link that opens the bot's profile, with its Message
+// button, https://discord.com/users/<bot ID>; "" until READY.
+func (c *Client) DMLink() string {
+	if id := c.selfID(); id != "" {
+		return "https://discord.com/users/" + id
+	}
+	return ""
+}
+
 // BotName is the bot's display name, or "discordbot" until known.
 func (c *Client) BotName() string {
 	if n, _ := c.name.Load().(string); n != "" {
@@ -197,15 +206,15 @@ func (c *Client) BotName() string {
 
 // Prompt is Discord's line in the system prompt.
 func (c *Client) Prompt() string {
-	return "This is a Discord chat. A message holds at most 2000 characters, so keep replies short and put the answer first; Discord shows Markdown."
+	return "This is a Discord chat. Keep replies short and put the answer first; Discord shows Markdown."
 }
 
 // Caps is what Discord shows: buttons, silent messages, and an edit that
-// replaces a picture in place. Text is half a message: written as Discord's
-// Markdown, each literal * _ ~ ` | or \ gains a backslash, so text of up to
-// half goes as one message however much of it is escaped.
+// replaces a picture in place. One message holds about Text, its text and
+// its embeds (pack); Fits says exactly, cutting the text as a reply is cut,
+// as its Markdown escapes and where it breaks change how much fits.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars, Text: maxChars / 2, Pin: true}
+	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Caption: maxChars, Text: maxPart + embedBudget, Fits: c.fits, Pin: true}
 }
 
 // Watch says whether the core has an event hook, so reactions are handed
@@ -214,6 +223,9 @@ func (c *Client) Caps() feature.Caps {
 func (c *Client) Watch(w bot.Watch) {
 	c.watch.Store(w.Events)
 	c.commands.Store(&w.Commands)
+	if w.Passed != nil {
+		c.pass.Store(&w.Passed)
+	}
 }
 
 // Owns reports whether chat is a Discord chat, by its ID's prefix, so a bot

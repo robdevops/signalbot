@@ -201,6 +201,8 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			result = `{"content":[{"type":"text","text":"` + strings.Repeat("x", 5000) + `"}]}`
 		case p.Name == "press" && press == "empty":
 			result = `{"content":[]}`
+		case p.Name == "press" && press == "toast":
+			result = `{"content":[],"_meta":{"io.github.robdevops.signalbot/toast":" ` + strings.Repeat("t", 300) + `"}}`
 		case p.Name == "press":
 			result = `{"content":[{"type":"text","text":"broke"}],"isError":true}`
 		case p.Name == "fail":
@@ -1130,7 +1132,8 @@ func TestPlainDirectSettings(t *testing.T) {
 		`{"tool":"echo","args":{"a":1}}`:                   "are for a direct command of a server without an addon block",
 		`{"resource":"x://y","tool":"echo","direct":true}`: "a resource takes no tool, arg or args",
 		`{"tool":"echo","direct":true,"values":["a"]}`:     "values without the arg they are for",
-		`{"direct":true}`: "needs a tool",
+
+		`{"direct":true}`: "needs a tool", // after a blank line, so no gofmt aligns it
 	} {
 		_, _, err := register(t, `{"mcpServers":{"fake":{"url":"`+url+`","chat_commands":{"c":`+cmd+`}}}}`)
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -1571,7 +1574,7 @@ func TestPlainButtons(t *testing.T) {
 	dir := t.TempDir()
 	start := func() (*featuretest.Host, *logx.Buffer) {
 		h, log, err := register(t, config, func(h *featuretest.Host) {
-			h.Bot.Caps = feature.Caps{Buttons: true, EditMedia: true, Caption: 1024, Text: 1000} // a long answer is cut to 4000
+			h.Bot.Caps = feature.Caps{Buttons: true, EditMedia: true, Caption: 1024, Text: 1000} // a long answer is cut to maxAnswer
 			h.Settings["STATE_DIRECTORY"] = dir
 		})
 		if err != nil {
@@ -1612,13 +1615,13 @@ func TestPlainButtons(t *testing.T) {
 	}
 
 	run(h, alice, "/page", 6)
-	for data, want := range map[string]string{"empty": "", "fail": "Weather couldn't do that just now."} {
+	for data, want := range map[string]string{"empty": "", "fail": "Weather couldn't do that just now.", "toast": strings.Repeat("t", 199) + "…"} {
 		if toast, ok := press(h, alice, "alice", 6, data); !ok || toast != want {
 			t.Errorf("press %s: %q %v", data, toast, ok)
 		}
 	}
 	if n := len(h.Posts()); n != 1 {
-		t.Fatalf("%d posts after an empty and a failed press", n)
+		t.Fatalf("%d posts after an empty, a failed and a toast's press", n)
 	}
 	press(h, alice, "alice", 6, "long")
 	if p := h.Posts(); len(p) != 2 || p[1].Edit != 0 || len(p[1].Text) < 1000 || p[1].Markup.Buttons != nil {

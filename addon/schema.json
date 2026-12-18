@@ -13,7 +13,11 @@
         "networks": {"description": "Every chat network the bot is on, when it is on more than one; each call's context then names its chat's.", "type": "array", "items": {"type": "string"}},
         "watchReplies": {"description": "The bot's: it takes a watch with replies. A bot without it refuses one.", "type": "boolean"},
         "watchReactions": {"description": "The bot's: it takes a watch with reactions.", "type": "boolean"},
-        "buttons": {"description": "The bot's: its network shows buttons under a post (Telegram, Discord, Slack); on several networks, any of them. In a chat whose network has none, a result's buttons are left off.", "type": "boolean"}
+        "buttons": {"description": "The bot's: its network shows buttons under a post (Telegram, Discord, Slack); on several networks, any of them. In a chat whose network has none, a result's buttons are left off.", "type": "boolean"},
+        "noReasoning": {"description": "The bot's, offered with sampling where its model's API can turn reasoning off (OpenRouter's): a sampling request's _meta may ask for no reasoning (io.github.robdevops.signalbot/reasoning).", "type": "boolean"},
+        "reports": {"description": "The bot's: a post op may name a report tool (Op's report), called once the post has been sent, or won't be. A bot without it ignores report, so send one only to a bot that offers it.", "type": "boolean"},
+        "dmFromGroups": {"description": "The bot's, offered only to an addon whose block has dm_from_groups: a group direct command's or press's context may carry the sender's DM (dm) and the network's DM link (dmLink).", "type": "boolean"},
+        "keyboard": {"description": "The bot's: a network of its shows a DM's reply keyboard (Telegram), which a post op may set (keyboard).", "type": "boolean"}
       },
       "required": ["version"]
     },
@@ -42,7 +46,10 @@
         "name": {"description": "The sender's display name, with the addon block's names permission.", "type": "string"},
         "network": {"description": "The chat's network, when the bot is on more than one (Capability's networks).", "type": "string", "examples": ["signal", "telegram"]},
         "buttons": {"description": "Whether this chat's network shows buttons under a post; Capability's buttons is whether any of the bot's networks does.", "type": "boolean"},
-        "deadline": {"description": "A direct command's: when the bot stops waiting, in Unix seconds.", "type": "integer", "minimum": 0}
+        "keyboard": {"description": "Whether this chat is a DM on a network with a reply keyboard (Telegram), which a post op may set (keyboard).", "type": "boolean"},
+        "deadline": {"description": "A direct command's: when the bot stops waiting, in Unix seconds.", "type": "integer", "minimum": 0},
+        "dm": {"description": "A group direct command's or press's, with the addon block's dm_from_groups (capability dmFromGroups): the pseudonym of the sender's (or presser's) DM with the bot, the chat the addon sees when they write there, leased to the addon for 24 hours as the call's chat is, so it may post there. Post there with a report: the network may refuse a first DM (Telegram, until the person has started the bot; Discord, if they turned off DMs from the server's members). Someone the bot's <NETWORK>_DM_USERS doesn't let DM it gets one only in a group the addon block's chats lists by ID (never \"all\"), and then it is offered, not yet leased: a DM pass, with which what they send there reaches this addon alone (its direct commands, buttons and watches), for 24 hours from their last use of it, is given only if the addon uses the DM: a post op to dm, read from the outbox while the call runs or within 15 seconds after it, is sent there, or it isn't sent and the post's report call's result has linkOffered. Otherwise nothing of it is kept, and a later post there is dropped. Once they hold a pass, each use renews it, and dm is leased as for anyone else. Absent where the bot may not DM them, in a DM, for a message a schedule delivered, and in every other call.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
+        "dmLink": {"description": "A group direct command's or press's, with dm_from_groups, whether or not dm is there: a link that opens a DM with the bot where the network has one (Telegram's https://t.me/<bot>, Discord's https://discord.com/users/<bot id>, Slack's https://slack.com/app_redirect?app=<app id>&team=<workspace id>, the bot's App Home); absent elsewhere (Signal), where the addon says it in words. On Telegram, add ?start=<command> (letters, digits and _) and pressing Start sends /<command> in the DM, as if typed.", "type": "string", "format": "uri"}
       },
       "required": ["chat", "sender", "ref", "addressed", "group", "sent", "edited"]
     },
@@ -93,10 +100,12 @@
       "description": "A result's _meta: what it asks of the bot besides its content.",
       "type": "object",
       "properties": {
-        "io.github.robdevops.signalbot/watch": {"description": "A direct command's only.", "$ref": "#/$defs/Watch"},
+        "io.github.robdevops.signalbot/watch": {"description": "A direct command's, an onPress call's of an addon, a watch's call's, or a report call's for a post that was sent, in that call's chat (a report's: the post's, such as the DM a group command's story goes on in). One with the ID of a live watch in the chat replaces it, keeping the addon's messages it knows replies to, so a game can renew its watch as it goes.", "$ref": "#/$defs/Watch"},
         "io.github.robdevops.signalbot/react": {"description": "A watch's call's only: one emoji, for the message the watch took. Ignored on any other call; to react to a command, queue a react op with its context's ref.", "type": "string", "minLength": 1},
         "io.github.robdevops.signalbot/buttons": {"description": "A direct command's only: rows of buttons under the answer's last message, where the chat's network shows them (the bot's capability has buttons); elsewhere they are left off, so offer a typed command too. Each press calls onPress. Each button's data must be unique within the answer. Buttons that break these rules are left off, and the answer goes out without them.", "type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"$ref": "#/$defs/Button"}}},
-        "io.github.robdevops.signalbot/onPress": {"description": "With buttons, and only with them: one of the addon's tools for the bot alone, called with each press, with Press as its arguments and the presser's context in _meta, as a direct command is. Its result's text, if any, is shown to the presser for a moment (at most 200 characters); the call has 5 seconds. The bot remembers the answer's buttons in memory for 24 hours, the newest 300 answers; a press under one it forgot, such as after a restart, calls nothing.", "type": "string", "minLength": 1}
+        "io.github.robdevops.signalbot/onPress": {"description": "With buttons, and only with them: one of the addon's tools for the bot alone, called with each press, with Press as its arguments and the presser's context in _meta, as a direct command is. Its result's text, if any, is shown to the presser for a moment (at most 200 characters); the call has 5 seconds. The bot remembers the answer's buttons for 7 days, the newest 300 answers, saved so a press still works after a restart; a press under one it forgot calls nothing.", "type": "string", "minLength": 1},
+        "io.github.robdevops.signalbot/toast": {"description": "An onPress call's result of a plain MCP server (an addon's press shows its text instead): with no content, shown to the presser for a moment (at most 200 characters, cut past that), the post left as it was; such as why the press can't be done.", "type": "string", "minLength": 1},
+        "io.github.robdevops.signalbot/linkOffered": {"description": "A report call's only, for a post to a group context's dm that the network didn't take (reason \"failed\"): true when the addon has instead offered the person a way into that DM: the context's dmLink, or, on a network with none, words saying how to open it, such as in a post to the group. For someone the bot's <NETWORK>_DM_USERS doesn't let DM it, this gives the DM pass the dm was offered for, as a post sent to the dm does; with neither, no pass is given. Ignored on any other call.", "type": "boolean"}
       },
       "allOf": [
         {"if": {"required": ["io.github.robdevops.signalbot/buttons"]}, "then": {"required": ["io.github.robdevops.signalbot/onPress"]}},
@@ -107,7 +116,7 @@
       "description": "A button under a direct command's answer.",
       "type": "object",
       "properties": {
-        "label": {"description": "What it shows: at most 32 characters, with no space around them.", "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^\\S([\\s\\S]*\\S)?$"},
+        "label": {"description": "What it shows: at most 40 characters, with no space around them.", "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^\\S([\\s\\S]*\\S)?$"},
         "data": {"description": "What a press passes back to onPress: 1 to 64 bytes in UTF-8: up to 64 ASCII characters, or 16 of any. Unique among the buttons of one answer or buttons op.", "type": "string", "minLength": 1, "anyOf": [{"maxLength": 16}, {"pattern": "^[\\x00-\\x7f]{1,64}$"}]},
         "highlight": {"description": "Shown highlighted where the network can (Telegram's blue, Discord's primary, Slack's green), such as the choice shown now or a setting that is on.", "type": "boolean"}
       },
@@ -122,22 +131,42 @@
       },
       "required": ["press"]
     },
+    "Report": {
+      "description": "The arguments of a post's report tool, called once: whether the post was sent. The call has no context in _meta. Its result may have a watch, made in chat when sent is true (so a reply watch starts in a DM only once the DM exists), and, for a DM the network didn't take (reason failed), linkOffered; its content and anything else are ignored.",
+      "type": "object",
+      "properties": {
+        "op": {"description": "The post op's ID.", "type": "string", "minLength": 1},
+        "chat": {"description": "The post's chat; always there when sent, absent on a refused post whose chat isn't a pseudonym at all, such as a typo.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
+        "sent": {"description": "Whether the post was sent.", "type": "boolean"},
+        "reason": {"description": "When it wasn't: refused, the bot wouldn't send it (no post permission, no lease on the chat, over the rate, empty); failed, the network didn't take it, such as a first DM the network refuses (on Telegram, to someone who never started the bot or blocked it; on Discord, to someone who turned off DMs from the server's members), a chat no longer reachable, a full mailbox or an outage. A later bot may add reasons: treat any other as not sent.", "type": "string", "examples": ["refused", "failed"]}
+      },
+      "required": ["op", "sent"],
+      "allOf": [
+        {"if": {"properties": {"sent": {"const": false}}}, "then": {"required": ["reason"]}},
+        {"if": {"properties": {"sent": {"const": true}}}, "then": {"required": ["chat"]}}
+      ]
+    },
     "Op": {
-      "description": "One thing an addon's outbox asks the bot to do: post in a chat, react to a message, end a watch, or replace the buttons under a direct answer. The bot does each ID once, so an op read again, such as after a restart, is skipped.",
+      "description": "One thing an addon's outbox asks the bot to do: post in a chat, react to a message, end a watch, or replace the buttons under a direct answer or post. The bot does each ID once, so an op read again, such as after a restart, is skipped.",
       "type": "object",
       "properties": {
         "id": {"description": "Unique among the addon's ops, for as long as the bot may read it again.", "type": "string", "minLength": 1},
-        "op": {"enum": ["post", "react", "unwatch", "buttons"]},
+        "op": {"description": "typing: the bot shown typing in chat, once the addon's posts waiting there have gone, until its next post there or 10 seconds at most; it needs what a post needs, but isn't counted against rate.", "enum": ["post", "react", "unwatch", "buttons", "typing"]},
         "chat": {"description": "A post's, unwatch's or buttons op's chat, or that of the post a reaction with post is for.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
         "text": {"description": "A post's text, with {u_…} placeholders the bot fills in with names; at most 4000 characters, names filled in. A post with neither text nor images is dropped. Or a buttons op's: the answer's new text, in place of the one it was sent or last edited with, such as a lobby's after its rounds change, filled in and cut to 4000 characters as a post's; later buttons ops without text keep it. Empty or left out, the text is kept.", "type": "string"},
         "images": {"description": "A post's images: at most 2, and 2 MiB in all.", "type": "array", "items": {"$ref": "#/$defs/Image"}, "maxItems": 2},
         "audio": {"description": "A post's clip to play, MP3, at most 2 MiB: sent with no title of its own. A post with audio is never merged with another.", "$ref": "#/$defs/Audio"},
         "ref": {"description": "The message a reaction is for: a context's ref. A reaction has ref or post, not both.", "type": "string", "pattern": "^r_[a-z2-7]{26}$"},
         "emoji": {"description": "A reaction's: one emoji.", "type": "string", "minLength": 1},
-        "watch": {"description": "The ID of the watch an unwatch ends; or a buttons op's: the ID of the watch whose direct answer's buttons it replaces.", "type": "string", "minLength": 1, "maxLength": 64},
-        "buttons": {"description": "A buttons op's: the rows that replace the buttons under the addon's direct answer whose result started watch in chat and had buttons, its text kept unless the op has text, and presses still calling its onPress, such as a lobby's Start once enough have joined. Rules as for a result's. An answer the bot doesn't remember (forgotten after 24 hours or a restart, sent where its network shows no buttons, or with none), one past its network's edit limits, or sent in several messages is left as it is; one with pictures, or buttons that break the rules, drop the op.", "type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"$ref": "#/$defs/Button"}}},
-        "replyTo": {"description": "A post's: the ID of an earlier post op of the addon's, such as a question, so the post is sent as a reply to it. The bot remembers the ID of each post op it sent (every op of a merged post), with its chat, for 24 hours, the last 256 IDs; a post whose replyTo it doesn't know, or that was sent in another chat, is sent as an ordinary post. A post with replyTo is never merged with another.", "type": "string", "minLength": 1},
-        "post": {"description": "A reaction's, in place of ref: the ID of an earlier post op of the addon's in chat, as replyTo names it, so the bot reacts to its own message, such as with ⏰ when a question's time runs out. A reaction to a post the bot doesn't remember sending in chat, such as one not sent yet, is dropped.", "type": "string", "minLength": 1}
+        "watch": {"description": "The ID of the watch an unwatch ends; or a buttons op's, in place of post: the ID of the watch whose direct answer's buttons it replaces.", "type": "string", "minLength": 1, "maxLength": 64},
+        "buttons": {"description": "A post's: rows of buttons under its last message, by the rules of a result's, with onPress; a post with buttons is never merged with another, and the bot remembers it for presses as it does an answer. Or a buttons op's: the rows that replace the buttons under the addon's direct answer whose result started watch, or its post op post, in chat and had buttons, its text kept unless the op has text, and presses still calling its onPress, such as a lobby's Start once enough have joined; one for a post still being sent waits until it is sent, and is dropped if the post is. Rules as for a result's. An answer the bot doesn't remember (forgotten after 7 days, sent where its network shows no buttons, or with none), one past its network's edit limits, or sent in several messages is left as it is, and so is one whose text was lost in a restart (its buttons are saved, not its text) when the op has no text; one with pictures, or buttons that break the rules, drop the op.", "type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"$ref": "#/$defs/Button"}}},
+        "replyTo": {"description": "A post's: the ID of an earlier post op of the addon's, such as a question, so the post is sent as a reply to it. The bot remembers the ID of each post op it sent (every op of a merged post), with its chat, for 24 hours, the last 256 IDs, and a post op with buttons as long as its presses are kept (7 days); a post whose replyTo it doesn't know, or that was sent in another chat, is sent as an ordinary post. A post with replyTo is never merged with another.", "type": "string", "minLength": 1},
+        "post": {"description": "A reaction's, in place of ref: the ID of an earlier post op of the addon's in chat, as replyTo names it, so the bot reacts to its own message, such as with ⏰ when a question's time runs out. A reaction to a post the bot doesn't remember sending in chat, such as one not sent yet, is dropped. Or a buttons op's, in place of watch: the ID of the post op with buttons whose buttons it replaces, such as to mark the choice made.", "type": "string", "minLength": 1},
+        "onPress": {"description": "A post's, with buttons and only with them: one of the addon's tools for the bot alone, called with each press as a result's onPress is.", "type": "string", "minLength": 1},
+        "keyboard": {"description": "A post's, in a DM on a network with a reply keyboard (the context's keyboard): the DM's keyboard from this post on, a key a row. Pressing a key sends its label as the person's message, as if typed. Left off in a group, on a network without one, and on a post with buttons, as a message has one or the other. A post with a keyboard is never merged with another.", "type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "minLength": 1, "maxLength": 40}},
+        "noKeyboard": {"description": "A post's: the DM's reply keyboard taken away, any keyboard, the bot's own too, such as once its question is answered. Never merged with another post.", "type": "boolean"},
+        "silent": {"description": "A post's: sent without a notification where the network can (Telegram, Discord); elsewhere it notifies as any post. A silent post and one that isn't are never merged.", "type": "boolean"},
+        "report": {"description": "A post's: one of the addon's tools for the bot alone, called once the post has been sent, or won't be, with Report as its arguments and no context, such as to react to a command once its answer went to the sender's DM, or to say in the group how to open one when it didn't. A post with report is tried once, never again later, and never merged with another post. A report naming a tool that isn't for the bot alone drops the post, with no report. Only for a bot whose capability has reports; an older bot ignores it.", "type": "string", "minLength": 1}
       },
       "required": ["id", "op"],
       "additionalProperties": false,
@@ -145,10 +174,15 @@
         {"if": {"properties": {"op": {"const": "post"}}}, "then": {"required": ["chat"], "anyOf": [{"required": ["text"], "properties": {"text": {"pattern": "\\S"}}}, {"required": ["images"], "properties": {"images": {"minItems": 1}}}, {"required": ["audio"]}]}},
         {"if": {"properties": {"op": {"const": "react"}}}, "then": {"required": ["emoji"], "if": {"required": ["post"]}, "then": {"required": ["chat"], "not": {"required": ["ref"]}}, "else": {"required": ["ref"]}}},
         {"if": {"properties": {"op": {"const": "unwatch"}}}, "then": {"required": ["chat", "watch"]}},
-        {"if": {"properties": {"op": {"const": "buttons"}}}, "then": {"required": ["chat", "watch", "buttons"]}},
-        {"if": {"required": ["buttons"]}, "then": {"properties": {"op": {"const": "buttons"}}}},
+        {"if": {"properties": {"op": {"const": "typing"}}}, "then": {"required": ["chat"]}},
+        {"if": {"properties": {"op": {"const": "buttons"}}}, "then": {"required": ["chat", "buttons"], "anyOf": [{"required": ["watch"]}, {"required": ["post"]}], "not": {"required": ["watch", "post"]}}},
+        {"if": {"required": ["buttons"]}, "then": {"properties": {"op": {"enum": ["buttons", "post"]}}}},
+        {"if": {"required": ["onPress"]}, "then": {"required": ["buttons"], "properties": {"op": {"const": "post"}}}},
+        {"if": {"properties": {"op": {"const": "post"}}, "required": ["buttons"]}, "then": {"required": ["onPress"]}},
         {"if": {"required": ["replyTo"]}, "then": {"properties": {"op": {"const": "post"}}}},
-        {"if": {"required": ["post"]}, "then": {"properties": {"op": {"const": "react"}}}}
+        {"if": {"required": ["silent"]}, "then": {"properties": {"op": {"const": "post"}}}},
+        {"if": {"required": ["report"]}, "then": {"properties": {"op": {"const": "post"}}}},
+        {"if": {"required": ["post"]}, "then": {"properties": {"op": {"enum": ["react", "buttons"]}}}}
       ]
     },
     "Audio": {
@@ -196,10 +230,11 @@
       "required": ["messages", "maxTokens", "_meta"]
     },
     "SampleMeta": {
-      "description": "A sampling request's _meta: the chat that pays.",
+      "description": "A sampling request's _meta: the chat that pays, and whether the model should reason.",
       "type": "object",
       "properties": {
-        "io.github.robdevops.signalbot/chat": {"description": "The chat whose budget the request is charged to: one the addon may post in now, as for a post op. Without it, the bot refuses the request.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"}
+        "io.github.robdevops.signalbot/chat": {"description": "The chat whose budget the request is charged to: one the addon may post in now, as for a post op. Without it, the bot refuses the request.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
+        "io.github.robdevops.signalbot/reasoning": {"description": "none asks the bot's model to answer without reasoning: faster and cheaper, for a short classification. Any other value, or none given, leaves the bot's own MODEL_REASONING, so a request can lower reasoning, never raise it. A bot whose capability has noReasoning takes it; one without it (older, or on an API that can't turn reasoning off) ignores it and reasons as set, as it does for a model whose reasoning can't be turned off.", "type": "string", "examples": ["none"]}
       },
       "required": ["io.github.robdevops.signalbot/chat"]
     },

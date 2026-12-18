@@ -13,45 +13,52 @@ import (
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
-// An addon's direct answers with buttons are remembered, in memory only,
-// for pressLife, the newest maxPressPosts: a press under one forgotten,
-// such as after a restart, calls nothing.
+// An addon's direct answers and posts with buttons are remembered, and
+// saved, for pressLife, the newest maxPressPosts: a press under one
+// forgotten calls nothing. Their text is kept in memory only.
 const (
 	maxPressPosts = 300
-	pressLife     = 24 * time.Hour
+	pressLife     = 7 * 24 * time.Hour // a story's questions are pressed again days later
 )
 
 // pressTimeout is how long a press's call may take, while the button
 // spins; tests shorten it. maxToast caps the answer shown, in characters.
 var pressTimeout = 5 * time.Second
 
+// pressDMWait bounds the check, before a press's call, of whether the bot
+// may DM the presser (dm_from_groups), which a network may take 10s over,
+// as the button spins meanwhile: a check that runs out gives no DM.
+const pressDMWait = 2 * time.Second
+
 const maxToast = 200
 
-// pressPost is a direct answer of the addon's with buttons: the message
-// they are under, and the tool their presses call; for a buttons op, the
-// watch its result started, in the chat with pseudonym ChatID, the text it
-// was sent with, if it went in one message, whether it had pictures, and
-// when it was sent and how often edited since.
+// pressPost is a direct answer or post of the addon's with buttons: the
+// message they are under, and the tool their presses call; for a buttons
+// op, the watch its result started or the post op's ID, in the chat with
+// pseudonym ChatID, the text it was sent with (in memory only: after a
+// restart, a buttons op must bring its text to edit it), if it went in
+// one message, whether it had pictures, and when it was sent and how
+// often edited since.
 type pressPost struct {
-	Chat    feature.Chat
-	Sent    int64
-	Tool    string
-	Expires time.Time
+	Chat    feature.Chat `json:"chat"`
+	Sent    int64        `json:"sent"`
+	Tool    string       `json:"tool"`
+	Expires time.Time    `json:"expires"`
 
-	ChatID string
-	Watch  string
-	Text   string
-	Single bool
-	Pics   bool
-	At     time.Time
-	Edits  int
+	ChatID string    `json:"chatId"`
+	Watch  string    `json:"watch,omitempty"`
+	Post   string    `json:"post,omitempty"`
+	Text   string    `json:"-"`
+	Single bool      `json:"single,omitempty"`
+	Pics   bool      `json:"pics,omitempty"`
+	At     time.Time `json:"at"`
+	Edits  int       `json:"edits,omitempty"`
 }
 
-// markup is the buttons r asks for under its answer in chat, and the tool
-// their presses call; none if r asks for none, if they break the rules,
+// markup is the buttons btns under an answer or post in chat, and tool,
+// which their presses call; none if there are none, if they break the rules,
 // which is logged, or if chat's network shows no buttons.
-func (a *addon) markup(log logx.L, chat feature.Chat, r toolResult) (feature.Markup, string) {
-	btns, tool := r.Meta.Buttons, r.Meta.OnPress
+func (a *addon) markup(log logx.L, chat feature.Chat, btns [][]ext.Button, tool string) (feature.Markup, string) {
 	if len(btns) == 0 && tool == "" {
 		return feature.Markup{}, ""
 	}
@@ -101,25 +108,28 @@ func buttonRows(btns [][]ext.Button) (feature.Markup, string) {
 	return mk, ""
 }
 
-// keepPress remembers p, the answer whose buttons are under p.Sent in
-// p.Chat, in place of an earlier one in its chat for the same watch.
+// keepPress remembers p, the answer or post whose buttons are under p.Sent
+// in p.Chat, in place of an earlier one in its chat for the same watch or
+// post op.
 func (a *addon) keepPress(p pressPost) {
 	now := a.now()
 	p.ChatID, p.At, p.Expires = a.chatID(p.Chat), now, now.Add(pressLife)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.presses = slices.DeleteFunc(a.presses, func(x pressPost) bool {
-		return !now.Before(x.Expires) || x.Chat == p.Chat && x.Sent == p.Sent || p.Watch != "" && x.ChatID == p.ChatID && x.Watch == p.Watch
+		return !now.Before(x.Expires) || x.Chat == p.Chat && x.Sent == p.Sent ||
+			x.ChatID == p.ChatID && (p.Watch != "" && x.Watch == p.Watch || p.Post != "" && x.Post == p.Post)
 	})
 	a.presses = append(a.presses, p)
 	if n := len(a.presses) - maxPressPosts; n > 0 {
 		a.presses = slices.Delete(a.presses, 0, n)
 	}
+	a.changed()
 }
 
 // rebutton does a buttons op: it replaces the buttons under the addon's
-// remembered direct answer whose result started o.Watch in the chat
-// o.Chat names, keeping its onPress, by an edit, within the network's edit
+// remembered direct answer whose result started o.Watch, or its post op
+// o.Post, in the chat o.Chat names, keeping its onPress, by an edit, within the network's edit
 // limits; and its text too if o has text, filled in and clamped as a
 // post's, which later buttons ops then keep. It returns why the op was dropped, if it was; one
 // for an answer it doesn't remember, or can't edit now, is done with
@@ -132,7 +142,7 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 	now := a.now()
 	a.mu.Lock()
 	i := slices.IndexFunc(a.presses, func(x pressPost) bool {
-		return o.Watch != "" && x.ChatID == o.Chat && x.Watch == o.Watch && now.Before(x.Expires)
+		return x.ChatID == o.Chat && (o.Watch != "" && x.Watch == o.Watch || o.Post != "" && x.Post == o.Post) && now.Before(x.Expires)
 	})
 	var p pressPost
 	if i >= 0 {
@@ -159,7 +169,11 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 	if t := strings.TrimSpace(o.Text); t != "" {
 		text = txt.Clamp(a.fill(p.Chat, t), maxAnswer)
 	}
-	a.host.Post(feature.Post{Chat: p.Chat, Text: text, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
+	if text == "" { // its text isn't saved: after a restart, only an op with text can edit it
+		log.Debugf("MCP server %s: buttons left as they are: the answer's text was lost in a restart, and the op has none", a.server)
+		return ""
+	}
+	a.host.Post(a.passOn(feature.Post{Chat: p.Chat, Text: text, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
 		if dropped || len(sent) == 0 {
 			return
 		}
@@ -174,11 +188,12 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 				x.Edits++
 			}
 		}
-	}})
+		a.changed()
+	}}))
 	return ""
 }
 
-// press calls the onPress tool of the addon's answer whose buttons p was
+// press calls the onPress tool of the addon's answer or post whose buttons p was
 // pressed under, with the button's data and the presser's context, and
 // returns the result's text, shown to the presser; ok is false if the
 // answer isn't one of the addon's it remembers. The press leases the chat,
@@ -216,11 +231,16 @@ func (a *addon) press(ctx context.Context, p feature.Press) (answer string, ok b
 		return a.title + " is busy, try again in a moment.", true
 	}
 	a.lease(p.Chat)
+	dctx, dcancel := context.WithTimeout(ctx, pressDMWait)
+	dm, done := a.dmFrom(dctx, p.Chat, p.By.ID) // before its time starts
+	dcancel()
+	defer done() // the call's end, for a DM pass offered
 	ctx, cancel := context.WithTimeout(ctx, pressTimeout)
 	defer cancel()
 	start := time.Now()
 	cc := a.context(feature.Message{Chat: p.Chat, Sender: p.By.ID, Name: p.By.Name, Timestamp: p.Sent, Bot: true, Addressed: true}, now)
 	cc.Deadline = start.Add(pressTimeout).Unix()
+	cc.DM, cc.DMLink = dm.DM, dm.DMLink
 	res, err := a.conn.call(ctx, "tools/call", map[string]any{
 		"name":      post.Tool,
 		"arguments": ext.Press{Press: p.Data},
@@ -239,6 +259,9 @@ func (a *addon) press(ctx context.Context, p feature.Press) (answer string, ok b
 	log.Infof("MCP server %s: a press called %s: %s in %dms, %d bytes", a.server, post.Tool, outcome, time.Since(start).Milliseconds(), len(res))
 	if outcome != "ok" {
 		return a.title + " couldn't do that just now.", true
+	}
+	if r.Meta.Watch != nil {
+		a.watch(ctx, feature.Message{Chat: p.Chat, Sender: p.By.ID, Timestamp: p.Sent}, *r.Meta.Watch)
 	}
 	var parts []string
 	for _, c := range r.Content {

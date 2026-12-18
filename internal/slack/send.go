@@ -180,7 +180,7 @@ func (c *Client) trim(t mdstyle.Text) mdstyle.Text {
 // it refuse the blocks: it is tried again after a moment, twice, then sent
 // without its pictures.
 func (c *Client) postBlocks(ctx context.Context, channel, thread string, blocks []any) (string, error) {
-	params := map[string]any{"channel": channel, "text": fallback(blocks), "blocks": blocks, "unfurl_links": false}
+	params := map[string]any{"channel": channel, "text": fallback(blocks), "blocks": blocks, "unfurl_links": c.previews, "unfurl_media": c.previews} // LINK_PREVIEWS
 	if thread != "" {
 		params["thread_ts"] = thread
 	}

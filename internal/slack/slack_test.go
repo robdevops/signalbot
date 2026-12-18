@@ -536,6 +536,17 @@ func TestSendPin(t *testing.T) {
 	}
 }
 
+// With LINK_PREVIEWS on, Slack unfurls the links in a post.
+func TestSendPreviews(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client(t))
+	c.previews = true
+	c.Send(feature.Chat{GroupID: "slack:" + channel}, "see https://x.example", nil, nil, 0, nil, feature.Markup{})
+	if p := f.callsTo("chat.postMessage")[0].Params; p["unfurl_links"] != true || p["unfurl_media"] != true {
+		t.Fatalf("posted %v", p)
+	}
+}
+
 func TestSend(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client(t))
@@ -546,7 +557,7 @@ func TestSend(t *testing.T) {
 		t.Fatalf("sent %v", sent)
 	}
 	p := f.callsTo("chat.postMessage")[0].Params
-	if p["channel"] != channel || p["thread_ts"] != "1700000000.000100" {
+	if p["channel"] != channel || p["thread_ts"] != "1700000000.000100" || p["unfurl_links"] != false || p["unfurl_media"] != false { // LINK_PREVIEWS off
 		t.Fatalf("posted to %v", p)
 	}
 	blocks := p["blocks"].([]any)
@@ -1259,3 +1270,27 @@ func parse(md string) mdstyle.Text { return mdstyle.Parse(md, true) }
 
 // anyone lets anyone DM the bot, as the tests but those of SLACK_DM_USERS do.
 var anyone = allow.Parse("all")
+
+// DMLink opens the bot's App Home, whose Messages tab is its DM, once
+// auth.test has said the workspace and users.info the bot's app; until
+// then, or with an app ID that doesn't look like one, it is "".
+func TestDMLink(t *testing.T) {
+	f := newFake(t)
+	f.results["auth.test"] = `"user_id":"` + botID + `","user":"botty","team_id":"T0TEAM0001"`
+	c := f.client(t)
+	if c.DMLink() != "" {
+		t.Fatal("a link before hello")
+	}
+	f.infos = map[string]string{botID: `"user":{"name":"botty","profile":{"display_name":"Botty","api_app_id":"A0APP00001"}}`}
+	if err := c.hello(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.DMLink(); got != "https://slack.com/app_redirect?app=A0APP00001&team=T0TEAM0001" {
+		t.Fatalf("DMLink %q", got)
+	}
+	c = f.client(t)
+	f.infos = map[string]string{botID: `"user":{"name":"botty","profile":{"api_app_id":"x&y=1"}}`}
+	if c.hello(context.Background()); c.DMLink() != "" {
+		t.Fatalf("an odd app ID: %q", c.DMLink())
+	}
+}

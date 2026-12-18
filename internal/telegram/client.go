@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/robdevops/signalbot/internal/kit/txt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -24,10 +23,12 @@ import (
 
 	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/config"
+	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/allow"
 	"github.com/robdevops/signalbot/internal/kit/httpx"
 	"github.com/robdevops/signalbot/internal/kit/logx"
 	"github.com/robdevops/signalbot/internal/kit/state"
+	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
 // log is the network's log: its every line starts with "Telegram: ".
@@ -41,6 +42,7 @@ type Client struct {
 	base    string        // the API's base URL, without the token
 	token   string        // never logged: scrub every error
 	dm      allow.Policy  // who may DM the bot: TELEGRAM_DM_USERS
+	preview bool          // links in its messages previewed: LINK_PREVIEWS
 	refused allow.Refused // the senders a DM was refused from, logged once each
 	http    *http.Client
 	backoff time.Duration // the first wait after a failed poll; a test's shorter
@@ -51,8 +53,9 @@ type Client struct {
 	name     atomic.Value // string: its first name
 	known    chan struct{}
 	once     sync.Once
-	watch    atomic.Bool                   // the core has an event hook
-	commands atomic.Pointer[[]bot.Command] // the commands features registered, for Telegram's "/" menu
+	watch    atomic.Bool                             // the core has an event hook
+	commands atomic.Pointer[[]bot.Command]           // the commands features registered, for Telegram's "/" menu
+	pass     atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
 
 	mu     sync.Mutex
 	people map[string]string            // user ID to name, as last seen
@@ -95,7 +98,9 @@ func New(test *config.Test) *Client {
 	case !dm.All && !dm.Admins && len(dm.IDs) == 0:
 		log.Warnf("DMs are off: TELEGRAM_DM_USERS allows only mods, and Telegram has none; the bot answers only in groups")
 	}
-	return newClient(config.Env("TELEGRAM_API_URL", "https://api.telegram.org"), config.Env("TELEGRAM_BOT_TOKEN", ""), config.StateDir(), dm, test)
+	c := newClient(config.Env("TELEGRAM_API_URL", "https://api.telegram.org"), config.Env("TELEGRAM_BOT_TOKEN", ""), config.StateDir(), dm, test)
+	c.preview = config.LinkPreviews()
+	return c
 }
 
 // newClient is a client of the API at base, keeping the groups it is in in
@@ -215,6 +220,16 @@ func (c *Client) WaitID(ctx context.Context) string {
 // Name is the network's name.
 func (c *Client) Name() string { return "telegram" }
 
+// DMLink is the link that opens the bot's chat, https://t.me/<username>,
+// where a person who has never started the bot can start it, so it may
+// DM them; "" until getMe has said its username.
+func (c *Client) DMLink() string {
+	if u := c.usernameOf(); u != "" {
+		return "https://t.me/" + u
+	}
+	return ""
+}
+
 // BotName is the bot's first name, or "telegrambot" until known.
 func (c *Client) BotName() string {
 	if n, _ := c.name.Load().(string); n != "" {
@@ -234,6 +249,9 @@ func (c *Client) Prompt() string {
 func (c *Client) Watch(w bot.Watch) {
 	c.watch.Store(w.Events)
 	c.commands.Store(&w.Commands)
+	if w.Passed != nil {
+		c.pass.Store(&w.Passed)
+	}
 }
 
 // Run learns who the bot is, then long-polls getUpdates and hands each

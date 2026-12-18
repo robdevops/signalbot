@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,15 +53,32 @@ type fakeNet struct {
 	handle  func(Received)
 	sent    chan sent // what the bot sends, in order
 	mu      sync.Mutex
-	typing  int          // Typing calls
-	stopped int          // their stops called
-	fetched []string     // the media IDs fetched
-	sends   atomic.Int64 // Send calls, for their timestamps
-	fail    atomic.Bool  // while set, Send fails: nothing is sent
-	watch   Watch        // what Watch was told
-	buttons bool         // it shows markup
-	refuses string       // an emoji React refuses: nothing is sent
-	fails   string       // an emoji whose reaction fails otherwise: nothing is sent
+	typing  int                                             // Typing calls
+	stopped int                                             // their stops called
+	fetched []string                                        // the media IDs fetched
+	sends   atomic.Int64                                    // Send calls, for their timestamps
+	fail    atomic.Bool                                     // while set, Send fails: nothing is sent
+	watch   Watch                                           // what Watch was told
+	buttons bool                                            // it shows markup
+	fits    func(text string, known map[string]string) bool // its Caps.Fits, if set
+	refuses string                                          // an emoji React refuses: nothing is sent
+	fails   string                                          // an emoji whose reaction fails otherwise: nothing is sent
+	gated   string                                          // a user whose DM the DM gate refuses: Reachable says no
+	refused []feature.Chat                                  // RefuseDM's chats, in order
+}
+
+// RefuseDM records a DM the core refused, as a network logs it.
+func (n *fakeNet) RefuseDM(chat feature.Chat) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.refused = append(n.refused, chat)
+}
+
+// refusedDMs is what RefuseDM was told.
+func (n *fakeNet) refusedDMs() []feature.Chat {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Clone(n.refused)
 }
 
 type sent struct {
@@ -115,9 +133,9 @@ func (n *fakeNet) Edit(chat feature.Chat, ts int64, text string, images []featur
 
 func (n *fakeNet) Caps() feature.Caps {
 	if n.buttons {
-		return feature.Caps{Buttons: true, Keyboard: true, Silent: true, EditMedia: true, Pin: true}
+		return feature.Caps{Buttons: true, Keyboard: true, Silent: true, EditMedia: true, Pin: true, Fits: n.fits}
 	}
-	return feature.Caps{}
+	return feature.Caps{Fits: n.fits}
 }
 
 // React is sent as "react <emoji> to <sender>@<timestamp>", the sender
@@ -163,12 +181,15 @@ func (n *fakeNet) Delivered(ctx context.Context, msg feature.Message) (Ready, bo
 	return r, true
 }
 
-// Reachable is the group, and the DMs of Alice and Bob.
+// Reachable is the group, and the DMs of Alice and Bob, unless gated.
 func (n *fakeNet) Reachable(_ context.Context, chat feature.Chat) bool {
 	if chat.GroupID != "" {
 		return chat.GroupID == groupID
 	}
-	return chat.User == aliceID || chat.User == bobID
+	n.mu.Lock()
+	gated := n.gated
+	n.mu.Unlock()
+	return (chat.User == aliceID || chat.User == bobID) && chat.User != gated
 }
 
 func (n *fakeNet) Name() string    { return "fake" }
@@ -198,7 +219,8 @@ type options struct {
 	buttons  bool // the network shows markup
 	features func(*Bot)
 	cfg      func(*config.Config)
-	wrap     func(*fakeNet) Network // if set, the bot's network is this, around the fake
+	wrap     func(*fakeNet) Network                          // if set, the bot's network is this, around the fake
+	fits     func(text string, known map[string]string) bool // the network's Caps.Fits
 }
 
 // start runs a bot on the fakes. Everything it started has stopped by the
@@ -206,7 +228,7 @@ type options struct {
 func start(t *testing.T, o options) *harness {
 	t.Helper()
 	h := &harness{t: t, logs: &logx.Buffer{}, tools: o.tools,
-		net: &fakeNet{id: make(chan struct{}), running: make(chan struct{}), sent: make(chan sent, 64), buttons: o.buttons}}
+		net: &fakeNet{id: make(chan struct{}), running: make(chan struct{}), sent: make(chan sent, 64), buttons: o.buttons, fits: o.fits}}
 	t.Cleanup(logx.SetOutput(h.logs, h.logs, true))
 	if !o.waitID {
 		close(h.net.id)

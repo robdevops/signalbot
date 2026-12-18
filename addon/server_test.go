@@ -482,7 +482,7 @@ func initializeSampling(c *client) {
 	c.result("initialize", map[string]any{
 		"protocolVersion": Protocol,
 		"capabilities": map[string]any{"sampling": map[string]any{},
-			"experimental": map[string]any{KeyAddon: Capability{Version: Version, Network: "signal", WatchReplies: true}}},
+			"experimental": map[string]any{KeyAddon: Capability{Version: Version, Network: "signal", WatchReplies: true, NoReasoning: true, Reports: true, DMFromGroups: true}}},
 	}, nil)
 }
 
@@ -519,15 +519,44 @@ func TestCanSample(t *testing.T) {
 	s := New(Config{Name: "game"})
 	c := start(t, s)
 	initialize(c, "signal")
-	if s.CanSample() || s.WatchReplies() {
-		t.Errorf("without them: sample %v, replies %v", s.CanSample(), s.WatchReplies())
+	if s.CanSample() || s.WatchReplies() || s.NoReasoning() || s.Reports() || s.DMFromGroups() {
+		t.Errorf("without them: sample %v, replies %v, no reasoning %v, reports %v", s.CanSample(), s.WatchReplies(), s.NoReasoning(), s.Reports())
 	}
 	if _, err := s.Sample(context.Background(), "c_one", question); err == nil {
 		t.Error("Sample worked with no sampling offered")
 	}
 	initializeSampling(c)
-	if !s.CanSample() || !s.WatchReplies() || s.Network() != "signal" {
-		t.Errorf("with them: sample %v, replies %v, network %q", s.CanSample(), s.WatchReplies(), s.Network())
+	if !s.CanSample() || !s.WatchReplies() || !s.NoReasoning() || !s.Reports() || !s.DMFromGroups() || s.Network() != "signal" {
+		t.Errorf("with them: sample %v, replies %v, no reasoning %v, reports %v, network %q", s.CanSample(), s.WatchReplies(), s.NoReasoning(), s.Reports(), s.Network())
+	}
+}
+
+// A request asking for no reasoning says so in its _meta, under the
+// extension's key, and one that doesn't leaves the key out.
+func TestSampleNoReasoning(t *testing.T) {
+	s := New(Config{Name: "game"})
+	c := start(t, s)
+	initializeSampling(c)
+	for _, reasoning := range []string{ReasoningNone, ""} {
+		req := question
+		req.Meta.Reasoning = reasoning
+		done := sampleAsync(context.Background(), s, req)
+		id, params := c.asked("sampling/createMessage")
+		var p struct {
+			Meta map[string]any `json:"_meta"`
+		}
+		json.Unmarshal(params, &p)
+		if v, ok := p.Meta[KeyReasoning]; reasoning == "" && ok || reasoning != "" && v != reasoning || p.Meta[KeyChat] != chatID {
+			t.Errorf("reasoning %q: _meta %v", reasoning, p.Meta)
+		}
+		var back SampleRequest
+		if json.Unmarshal(params, &back) != nil || back.Meta.Reasoning != reasoning || back.Meta.Chat != chatID {
+			t.Errorf("reasoning %q: read back %+v", reasoning, back.Meta)
+		}
+		c.send(map[string]any{"jsonrpc": "2.0", "id": id, "result": SampleResult{Role: "assistant", Content: Content{Type: "text", Text: "yes"}, Model: "m"}})
+		if got := waitSampled(t, done); got.err != nil {
+			t.Errorf("reasoning %q: %v", reasoning, got.err)
+		}
 	}
 }
 
@@ -797,5 +826,24 @@ func TestQueueButtons(t *testing.T) {
 	}
 	if o := p.Ops[0]; o.Op != "buttons" || o.Chat != "c_one" || o.Watch != "lobby1" || !reflect.DeepEqual(o.Buttons, rows) {
 		t.Errorf("op %+v", o)
+	}
+}
+
+// TestLog: a line logged before Run reaches the bot once it starts, and
+// one logged while it runs at once, each as notifications/message.
+func TestLog(t *testing.T) {
+	s := New(Config{Name: "t"})
+	s.Log("info", "loading 2 stories")
+	c := start(t, s)
+	s.Log("notice", "loaded")
+	for _, want := range []string{`"level":"info","data":"loading 2 stories"`, `"level":"notice","data":"loaded"`} {
+		select {
+		case line := <-c.lines:
+			if !strings.Contains(string(line), `"method":"notifications/message"`) || !strings.Contains(string(line), want) {
+				t.Errorf("got %s, want %s", line, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no log line")
+		}
 	}
 }

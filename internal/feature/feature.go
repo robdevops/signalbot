@@ -45,6 +45,24 @@ func ChargedChat(ctx context.Context) (Chat, bool) {
 	return c, ok
 }
 
+type noReasoningKey struct{}
+
+// NoReasoning is ctx asking that the model's API calls made with it,
+// through Host.CallAPI to "/chat/completions", go without reasoning,
+// whatever the bot's MODEL_REASONING: for a short classification, faster
+// and cheaper. It can only turn reasoning off, never on or up, so it is
+// heeded only on OpenRouter's API (Info.Provider "openrouter"), which can
+// be told to turn it off; elsewhere the bot's setting is sent.
+func NoReasoning(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noReasoningKey{}, true)
+}
+
+// ReasoningOff reports whether NoReasoning made ctx.
+func ReasoningOff(ctx context.Context) bool {
+	off, _ := ctx.Value(noReasoningKey{}).(bool)
+	return off
+}
+
 // Message is a message posted in a chat.
 type Message struct {
 	Chat      Chat
@@ -62,6 +80,11 @@ type Message struct {
 	Pin       bool                               // for Deliver: whatever the bot sends for it, an answer or the text as written, is pinned in its chat where the network can (Caps.Pin)
 	Unpin     []int64                            // for Deliver with Pin: earlier messages of the bot's in the chat, as Pinned gave them, to unpin once the new one is pinned
 	Pinned    func(sent int64, unpinned []int64) // for Deliver with Pin: called by the network, once it pinned the first message it sent for it, with that message and those of Unpin now unpinned
+	// Pass marks a DM, or an edit, from someone the DM gate
+	// (<NETWORK>_DM_USERS) refuses, let in only because their DM holds a
+	// DM pass (PassHooks.Passed): only the OnPassed hooks see it, never
+	// another hook, the model or history. The network sets it.
+	Pass bool
 }
 
 // Quote is the message another one replies to, as the replier's app sent it.
@@ -92,6 +115,7 @@ type Event struct {
 	By       Person    // who reacted, or who changed the group; ID "" if unknown, or if several did
 	Reaction *Reaction // a reaction to a message
 	Members  *Members  // a change in a group's members
+	Pass     bool      // a reaction in a DM let in only by a DM pass: only the OnPassed hooks see it
 }
 
 // Person is someone in a chat.
@@ -223,7 +247,13 @@ type Caps struct {
 	EditWindow time.Duration // how long after it is sent a message may be edited; 0 for no limit
 	Caption    int           // the longest text one picture carries in its own message, in UTF-16 units; 0 for no limit
 	Text       int           // the longest text that goes out as one message, in UTF-16 units, before it is split; 0 if a reply is never split
-	Pin        bool          // a post can be pinned in its chat (Markup.Pin), where the bot is allowed to
+	// Fits, if set, says exactly whether text, sent with known (a chat's
+	// names, which may become mentions), goes out as one message, where
+	// Text can only say about how much does (Discord's, whose text and
+	// embeds hold it however it is cut); nil: by Text. A feature asks
+	// Net.Fits, which knows the chat's names.
+	Fits func(text string, known map[string]string) bool
+	Pin  bool // a post can be pinned in its chat (Markup.Pin), where the bot is allowed to
 }
 
 // Info is what the core knows about itself. All but Name and Tools are
@@ -254,6 +284,14 @@ type Net struct {
 	Bot   string // the bot's name there
 	Caps  Caps
 	Intro string
+	// Fits says exactly whether text goes out as one message in the chat,
+	// with its names, where the network can say (Caps.Fits); nil: judge
+	// by Caps.Text.
+	Fits func(text string) bool
+	// DMLink is a link that opens a DM with the bot, for telling someone
+	// how to reach it, where the network has one (Telegram's t.me link,
+	// Discord's profile link) and knows it by now; "" elsewhere.
+	DMLink string
 }
 
 // Store is a feature's saved state: one JSON document, written whole and
@@ -285,6 +323,39 @@ type Post struct {
 	// refused is sent, with none. History keeps nothing of it, and Label,
 	// Audio and ReplyTo are unused.
 	Edit int64
+	// Pass lets the post go to a DM whose person the DM gate
+	// (<NETWORK>_DM_USERS) refuses, while the DM holds a DM pass, or one
+	// being given (PassHooks.Sends); otherwise, and in a group, it is
+	// checked as any post is (Reachable).
+	Pass bool
+}
+
+// PassHooks are a DM pass: what lets someone the DM gate
+// (<NETWORK>_DM_USERS) refuses reach the bot in their DM, and the hooks
+// that alone see what they send there. Something they send that no hook
+// takes is dropped, as any refused DM is. A feature gives passes for its
+// own narrow use, such as an addon used in a group going on in the
+// person's DM, and keeps them short-lived.
+type PassHooks struct {
+	// Passed reports whether chat, a DM, holds a pass now. It runs on a
+	// network's reader goroutine: it must not block or call the network.
+	Passed func(chat Chat) bool
+	// Sends, if set, reports whether a post marked Pass may go to chat, a
+	// DM, now: true while Passed is, and also while a pass is being given
+	// there, so the feature's first post can go before its person may
+	// send anything there. nil: Passed. It must not block.
+	Sends func(chat Chat) bool
+	// Message sees each message or edit marked Pass (the networks hand
+	// one on addressed, as an allowed DM is), in its chat's slot. It takes it with an Action that answers or is Done; a zero
+	// one, or one that would only ask the model (ToolChoice), leaves it
+	// untaken.
+	Message func(ctx context.Context, m Message) Action
+	// Press sees a press marked Pass, in its chat's slot; ok as for
+	// OnPress.
+	Press func(ctx context.Context, p Press) (answer string, ok bool)
+	// Event sees a reaction marked Pass, in its chat's slot, and reports
+	// whether it took it. Nothing is ever sent for it.
+	Event func(ctx context.Context, e Event) (taken bool)
 }
 
 // Markup is what a post carries besides its content, on a network that
@@ -319,6 +390,7 @@ type Press struct {
 	By   Person // who pressed it
 	Sent int64  // the message the button is under, as an OnSent named it
 	Data string // the button's Data
+	Pass bool   // a press in a DM let in only by a DM pass: only the OnPassed hooks see it
 }
 
 // Group is a group chat, as Groups lists it for a user: Admin if they are
@@ -414,6 +486,37 @@ type Host interface {
 	// made (Timestamp 0) can't be reacted to; nothing happens. One the bot
 	// sent, with Bot set, can be.
 	React(chat Chat, msg Message, emoji string)
+	// Typing shows the bot typing in chat until stop is called, which may
+	// be called more than once. It does nothing while the bot stops.
+	Typing(chat Chat) (stop func())
+	// Reachable reports whether the bot may post in chat on its own now: a
+	// group it is still in and answers in, or the DM of someone allowed to
+	// DM it (<NETWORK>_DM_USERS), as Post checks before it sends. It asks
+	// the network, which can take up to 10 seconds, so a feature asks only
+	// where it may block, such as in a chat's slot; false while the bot
+	// stops. A DM pass never makes it true.
+	Reachable(ctx context.Context, chat Chat) bool
+	// OnPassed registers the DM pass: a network lets in a DM its DM gate
+	// refuses while hooks.Passed says the DM holds one, marked Pass, and
+	// only hooks see it. What no hook takes is dropped, logged as the
+	// network logs a refused DM, and kept nowhere. One per host: a second
+	// fails, as does one without Passed.
+	OnPassed(hooks PassHooks) error
+	// Passable reports whether chat, a DM, could ever hold a DM pass:
+	// false for a group, and for a sender the network shows where no
+	// person is, whom it can't DM (Telegram's anonymous admins and
+	// channels). It never blocks.
+	Passable(chat Chat) bool
+	// Within is the group that chat, a group chat, is part of, where the
+	// network shows a part of a group as a chat of its own with an ID of
+	// its own: a Discord thread's channel, while the network knows it. It
+	// is "" for any other chat, and for a thread whose channel the network
+	// doesn't know. (A Telegram topic's or a Slack thread's GroupID is its
+	// group's, then "/" and more.) It never blocks.
+	Within(chat Chat) string
+	// Stopping reports whether the bot has begun to stop: a post dropped
+	// now was dropped for that, and is never sent before a restart.
+	Stopping() bool
 	// Groups lists the groups the bot shares with user.
 	Groups(ctx context.Context, user string) ([]Group, error)
 	// Group is the group with ID id as the bot shares it with user, asked

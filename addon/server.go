@@ -59,12 +59,47 @@ type Server struct {
 	watchReplies bool // the bot takes a watch with Replies
 	watchReacts  bool // the bot takes a watch with Reactions
 	buttons      bool // the bot's network shows buttons under a post
+	noReasoning  bool // the bot takes SampleMeta.Reasoning
+	reports      bool // the bot takes Op.Report
+	keyboard     bool // a network of the bot's shows a DM's reply keyboard
+	dmFromGroups bool // a group context may carry the sender's DM
 	subscribed   bool
 	outbox       []held                 // ops the bot hasn't read past, oldest first
 	seq          int64                  // the last op's sequence number
 	wire         *wire                  // Run's, while it runs
 	asked        int64                  // the last request's sequence number
 	pending      map[string]chan answer // the requests to the bot awaiting an answer, by ID
+	logs         []logParams            // Log's lines before Run, sent once it starts
+}
+
+// logParams is notifications/message's params: a log line for the bot's
+// log.
+type logParams struct {
+	Level string `json:"level"`
+	Data  string `json:"data"`
+}
+
+// maxEarlyLogs caps the lines Log keeps before Run: the oldest go.
+const maxEarlyLogs = 64
+
+// Log puts a line in the bot's log, at level "debug", "info", "notice",
+// "warning" or "error": what the addon is doing, never what it was sent,
+// as the bot logs it as it is but for names and IDs it knows. Before Run
+// starts the line waits for it; while the bot is gone it is dropped.
+func (s *Server) Log(level, text string) {
+	p := logParams{Level: level, Data: text}
+	s.mu.Lock()
+	w := s.wire
+	if w == nil {
+		s.logs = append(s.logs, p)
+		if len(s.logs) > maxEarlyLogs {
+			s.logs = s.logs[1:]
+		}
+	}
+	s.mu.Unlock()
+	if w != nil {
+		w.send(notification{JSONRPC: "2.0", Method: "notifications/message", Params: p})
+	}
 }
 
 // answer is the bot's answer to a request of the addon's: its result, or
@@ -205,6 +240,46 @@ func (s *Server) Buttons() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.buttons
+}
+
+// NoReasoning reports whether the bot said in initialize that a sampling
+// request may ask for no reasoning, with SampleMeta.Reasoning "none". One
+// that didn't ignores it, and the model reasons as the bot is set to, so
+// leave room for that in MaxTokens; so does one whose model's reasoning
+// can't be turned off.
+func (s *Server) NoReasoning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noReasoning
+}
+
+// Keyboard reports whether the bot said in initialize that a network of
+// its shows a DM's reply keyboard (Telegram), which a post op may set
+// (Op.Keyboard). Decide per chat with Context.Keyboard.
+func (s *Server) Keyboard() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keyboard
+}
+
+// Reports reports whether the bot said in initialize that a post op may
+// name a report tool (Op.Report). One that didn't ignores it, so the
+// addon never learns whether the post went: send Report only when this is
+// true.
+func (s *Server) Reports() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reports
+}
+
+// DMFromGroups reports whether the bot said in initialize that a group
+// direct command's or press's context may carry the sender's DM
+// (Context.DM) and a group context the network's DM link
+// (Context.DMLink): only with the addon block's dm_from_groups.
+func (s *Server) DMFromGroups() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dmFromGroups
 }
 
 // BotError is the bot's error answer to a request of the addon's, such as
@@ -388,7 +463,12 @@ func (s *Server) Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	notified := make(chan struct{})
 	s.mu.Lock()
 	s.wire = w
+	early := s.logs
+	s.logs = nil
 	s.mu.Unlock()
+	for _, p := range early {
+		w.send(notification{JSONRPC: "2.0", Method: "notifications/message", Params: p})
+	}
 	defer func() {
 		cancel() // first, so the calls in flight stop
 		s.mu.Lock()
@@ -643,6 +723,7 @@ type (
 	capabilities struct {
 		Experimental map[string]Capability `json:"experimental"`
 		Tools        struct{}              `json:"tools"`
+		Logging      struct{}              `json:"logging"`
 		Resources    struct {
 			Subscribe bool `json:"subscribe"`
 		} `json:"resources"`
@@ -700,6 +781,10 @@ func (s *Server) methods() map[string]handler {
 			s.watchReplies = addon.WatchReplies
 			s.watchReacts = addon.WatchReactions
 			s.buttons = addon.Buttons
+			s.noReasoning = addon.NoReasoning
+			s.reports = addon.Reports
+			s.keyboard = addon.Keyboard
+			s.dmFromGroups = addon.DMFromGroups
 			s.sampling = p.Capabilities.Sampling != nil
 			s.mu.Unlock()
 			r := initializeResult{ProtocolVersion: Protocol, ServerInfo: serverInfo{Name: s.cfg.Name, Title: s.cfg.Title, Version: s.cfg.Version}}

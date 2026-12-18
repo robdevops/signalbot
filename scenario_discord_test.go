@@ -376,7 +376,7 @@ func TestDiscordMention(t *testing.T) {
 	h.mu.Unlock()
 	h.send("MESSAGE_CREATE", `{"id":"$ID","type":0,`+dcInChannel+`,`+dcFromAlice+`,"content":"<@`+dcBot+`> is it?","mentions":[{"id":"`+dcBot+`","username":"botty"}]}`)
 	s := h.waitCalls("POST /channels/"+dcChannel+"/messages", 1)[0].Body
-	if s["content"] != "**Yes**, see [the docs](https://example.com/d)" {
+	if s["content"] != "**Yes**, see [the docs](<https://example.com/d>)" { // no preview
 		t.Fatalf("sent %v", s)
 	}
 	r := h.requests()
@@ -420,7 +420,7 @@ func TestDiscordButtons(t *testing.T) {
 	if a := h.waitCalls("POST /interactions/1250000000000000002/tok2/callback", 1)[0].Body; a["type"] != float64(6) {
 		t.Fatalf("ack %v", a)
 	}
-	if a := h.waitCalls("POST /webhooks/app1/tok2", 1)[0].Body; a["content"] != "pressed b" || a["flags"] != float64(64) {
+	if a := h.waitCalls("POST /webhooks/app1/tok2", 1)[0].Body; a["content"] != "pressed b" || a["flags"] != float64(64|4) { // only the presser, no link preview
 		t.Fatalf("answer %v", a)
 	}
 	h.mu.Lock()

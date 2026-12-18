@@ -76,11 +76,12 @@ func startSlackWith(t *testing.T, env map[string]string, extra ...func(feature.H
 		"SLACK_DM_USERS", "SCHEDULE_ALLOWED_USERS"} {
 		t.Setenv(k, "")
 	}
+	t.Setenv("STATE_DIRECTORY", t.TempDir())
 	for k, v := range env {
 		t.Setenv(k, v)
 	}
 	for k, v := range map[string]string{"SLACK_BOT_TOKEN": slToken, "SLACK_APP_TOKEN": slAppToken, "SLACK_API_URL": api.URL,
-		"MODEL_API_URL": model.URL, "MODEL": "test/test-model", "STATE_DIRECTORY": t.TempDir()} {
+		"MODEL_API_URL": model.URL, "MODEL": "test/test-model"} {
 		t.Setenv(k, v)
 	}
 	t.Cleanup(logx.SetOutput(h, h, true))
@@ -183,6 +184,9 @@ func (h *slHarness) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	case "conversations.open":
 		res = `"channel":{"id":"D0ALICEDM1"}`
+		if call.Params["users"] == slBob {
+			res = `"channel":{"id":"D0BOBDM001"}`
+		}
 	case "chat.postMessage":
 		h.nextTS++
 		res = fmt.Sprintf(`"ts":"1700000100.%06d"`, h.nextTS)

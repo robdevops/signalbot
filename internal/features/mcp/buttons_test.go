@@ -100,7 +100,7 @@ func TestAddonMarkup(t *testing.T) {
 	}{
 		{"fine", [][]ext.Button{startRow}, "press", ""},
 		{"five of five", rows(5, 5), "press", ""},
-		{"a 32-character label", [][]ext.Button{{{Label: strings.Repeat("é", 32), Data: strings.Repeat("x", 64)}}}, "press", ""},
+		{"a 40-character label", [][]ext.Button{{{Label: strings.Repeat("é", 40), Data: strings.Repeat("x", 64)}}}, "press", ""},
 		{"no onPress", [][]ext.Button{{ok}}, "", "buttons without onPress"},
 		{"no buttons", nil, "press", "buttons without onPress"},
 		{"onPress for the model too", [][]ext.Button{{ok}}, "both", "isn't one of its tools for the bot alone"},
@@ -109,7 +109,7 @@ func TestAddonMarkup(t *testing.T) {
 		{"six in a row", rows(1, 6), "press", "more than 5 rows"},
 		{"an empty row", [][]ext.Button{{ok}, {}}, "press", "more than 5 rows"},
 		{"an empty label", [][]ext.Button{{{Label: "", Data: "a"}}}, "press", "label or data"},
-		{"a long label", [][]ext.Button{{{Label: strings.Repeat("x", 33), Data: "a"}}}, "press", "label or data"},
+		{"a long label", [][]ext.Button{{{Label: strings.Repeat("x", 41), Data: "a"}}}, "press", "label or data"},
 		{"a label with space", [][]ext.Button{{{Label: " a", Data: "a"}}}, "press", "label or data"},
 		{"empty data", [][]ext.Button{{{Label: "a", Data: ""}}}, "press", "label or data"},
 		{"long data", [][]ext.Button{{{Label: "a", Data: strings.Repeat("é", 33)}}}, "press", "label or data"},
@@ -121,7 +121,7 @@ func TestAddonMarkup(t *testing.T) {
 			r.Meta.Buttons, r.Meta.OnPress = c.buttons, c.onPress
 			var log logx.Buffer
 			restore := logx.SetOutput(&log, &log, true)
-			mk, tool := a.markup(logx.L{}, inA, r)
+			mk, tool := a.markup(logx.L{}, inA, r.Meta.Buttons, r.Meta.OnPress)
 			restore()
 			if c.why == "" {
 				if tool != c.onPress || len(mk.Buttons) != len(c.buttons) || log.String() != "" {
@@ -137,7 +137,7 @@ func TestAddonMarkup(t *testing.T) {
 	a, _ := buttonAddon(nil, false)
 	var r toolResult
 	r.Meta.Buttons, r.Meta.OnPress = [][]ext.Button{startRow}, "press"
-	if mk, tool := a.markup(logx.L{}, inA, r); len(mk.Buttons) != 0 || tool != "" {
+	if mk, tool := a.markup(logx.L{}, inA, r.Meta.Buttons, r.Meta.OnPress); len(mk.Buttons) != 0 || tool != "" {
 		t.Errorf("buttons where the network has none: %+v", mk)
 	}
 }
@@ -368,7 +368,7 @@ func TestButtonsOp(t *testing.T) {
 		}
 	}
 	// Bad buttons.
-	for i, b := range [][][]ext.Button{nil, {{}}, slices.Repeat(start, 6), {{{Label: strings.Repeat("x", 33), Data: "a"}}}, {{{Label: "a", Data: strings.Repeat("x", 65)}}}, {{{Label: "a", Data: "noop"}, {Label: "b", Data: "noop"}}}} {
+	for i, b := range [][][]ext.Button{nil, {{}}, slices.Repeat(start, 6), {{{Label: strings.Repeat("x", 41), Data: "a"}}}, {{{Label: "a", Data: strings.Repeat("x", 65)}}}, {{{Label: "a", Data: "noop"}, {Label: "b", Data: "noop"}}}} {
 		if why := a.apply(ext.Op{ID: "b" + string(rune('0'+i)), Op: "buttons", Chat: chat, Watch: "lobby1", Buttons: b}); !strings.HasPrefix(why, "buttons ops with ") || len(h.Posts()) != 1 {
 			t.Errorf("buttons %v: %q, %d posts", b, why, len(h.Posts()))
 		}
@@ -425,5 +425,432 @@ func TestButtonsOp(t *testing.T) {
 	sact.OnSent([]int64{101}, false)
 	if why := s.apply(ext.Op{ID: "1", Op: "buttons", Chat: s.chatID(inA), Watch: "lobby1", Buttons: start}); why != "" || len(sh.Posts()) != 0 {
 		t.Errorf("signal: %q, posts %+v", why, sh.Posts())
+	}
+}
+
+// A post may carry buttons, as a direct answer does: presses call its
+// onPress, a buttons op naming the post replaces them, and where the
+// network shows none it goes without them.
+func TestPostButtons(t *testing.T) {
+	c := &pressConn{result: `{"content":[{"type":"text","text":"Chosen."}]}`}
+	a, h := buttonAddon(c, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	h.OnPress(a.press)
+	a.lease(inA)
+	chat := a.chatID(inA)
+	choices := [][]ext.Button{{{Label: "Go left", Data: "p1.1"}, {Label: "Go right", Data: "p1.2"}}}
+
+	if why := a.apply(ext.Op{ID: "q1", Op: "post", Chat: chat, Text: "Which way?", Buttons: choices, OnPress: "press"}); why != "" {
+		t.Fatalf("dropped: %s", why)
+	}
+	// Never merged: a later post waits for it and goes as one of its own.
+	if why := a.apply(ext.Op{ID: "q2", Op: "post", Chat: chat, Text: "Later."}); why != "" {
+		t.Fatalf("dropped: %s", why)
+	}
+	posts := h.Posts()
+	if len(posts) != 1 || posts[0].Text != "Which way?" || len(posts[0].Markup.Buttons) != 1 || posts[0].Markup.Buttons[0][1] != (feature.Button{Label: "Go right", Data: "p1.2"}) {
+		t.Fatalf("posts %+v", posts)
+	}
+	posts[0].OnSent([]int64{200}, false)
+	if posts = h.Posts(); len(posts) != 2 || posts[1].Text != "Later." || len(posts[1].Markup.Buttons) != 0 {
+		t.Fatalf("after: posts %+v", posts)
+	}
+	posts[1].OnSent([]int64{201}, false)
+
+	answer, ok := h.Press(context.Background(), feature.Press{Chat: inA, By: feature.Person{ID: "bob-id", Name: "Bob"}, Sent: 200, Data: "p1.2"})
+	if !ok || answer != "Chosen." {
+		t.Fatalf("press: %q, %v", answer, ok)
+	}
+	if call := c.last(); call["name"] != "press" {
+		t.Errorf("called %v", call["name"])
+	}
+	if args, _ := json.Marshal(c.last()["arguments"]); string(args) != `{"press":"p1.2"}` {
+		t.Errorf("arguments %s", args)
+	}
+
+	// A buttons op by post: an edit keeping the text.
+	done := [][]ext.Button{{{Label: "✓ Go right", Data: "done", Highlight: true}}}
+	if why := a.apply(ext.Op{ID: "b1", Op: "buttons", Chat: chat, Post: "q1", Buttons: done}); why != "" {
+		t.Fatalf("buttons op: %s", why)
+	}
+	posts = h.Posts()
+	if len(posts) != 3 || posts[2].Edit != 200 || posts[2].Text != "Which way?" || posts[2].Markup.Buttons[0][0] != (feature.Button{Label: "✓ Go right", Data: "done", Highlight: true}) {
+		t.Fatalf("buttons op: posts %+v", posts)
+	}
+	posts[2].OnSent([]int64{200}, false)
+	// Unknown: a post without buttons, an unknown one, another chat's.
+	for i, o := range []ext.Op{{Post: "q2", Chat: chat}, {Post: "nope", Chat: chat}, {Post: "q1", Chat: a.chatID(inB)}} {
+		o.ID, o.Op, o.Buttons = "u"+fmt.Sprint(i), "buttons", done
+		if why := a.apply(o); why != "" || len(h.Posts()) != 3 {
+			t.Errorf("%+v: %q, %d posts", o, why, len(h.Posts()))
+		}
+	}
+
+	// Bad buttons, or an onPress not for the bot alone: the post goes
+	// without them, and a press under it calls nothing.
+	for i, o := range []ext.Op{{Buttons: choices, OnPress: "both"}, {Buttons: choices}, {OnPress: "press"}, {Buttons: [][]ext.Button{{{Label: "a", Data: "x"}, {Label: "b", Data: "x"}}}, OnPress: "press"}} {
+		o.ID, o.Op, o.Chat, o.Text = "bad"+fmt.Sprint(i), "post", chat, "Bad."
+		if why := a.apply(o); why != "" {
+			t.Fatalf("%+v: dropped: %s", o, why)
+		}
+		posts = h.Posts()
+		last := posts[len(posts)-1]
+		if last.Text != "Bad." || len(last.Markup.Buttons) != 0 {
+			t.Errorf("%+v: post %+v", o, last)
+		}
+		last.OnSent([]int64{int64(300 + i)}, false)
+		if _, ok := a.press(context.Background(), feature.Press{Chat: inA, By: feature.Person{ID: "bob-id"}, Sent: int64(300 + i), Data: "x"}); ok {
+			t.Errorf("%+v: a press under it was the addon's", o)
+		}
+	}
+
+	// Where the network shows no buttons (Signal): the post without them.
+	s, sh := buttonAddon(c, false)
+	s.cfg.Post = true
+	s.lease(inA)
+	if why := s.apply(ext.Op{ID: "q1", Op: "post", Chat: s.chatID(inA), Text: "Which way?", Buttons: choices, OnPress: "press"}); why != "" {
+		t.Fatalf("signal: dropped: %s", why)
+	}
+	if posts := sh.Posts(); len(posts) != 1 || len(posts[0].Markup.Buttons) != 0 {
+		t.Fatalf("signal: posts %+v", posts)
+	}
+	sh.Posts()[0].OnSent([]int64{200}, false)
+	if why := s.apply(ext.Op{ID: "b1", Op: "buttons", Chat: s.chatID(inA), Post: "q1", Buttons: done}); why != "" || len(sh.Posts()) != 1 {
+		t.Errorf("signal: buttons op: %q, %d posts", why, len(sh.Posts()))
+	}
+}
+
+// A press's result, or a watch call's, may start or renew a watch; one
+// renewed keeps the addon's messages it knew, so replies to them are
+// still taken.
+func TestWatchRenewed(t *testing.T) {
+	until := func(d time.Duration) string { return time.Now().Add(d).Format(time.RFC3339) }
+	spec := ext.Watch{ID: "story", Until: until(time.Hour), Tool: "cmd", Replies: true}
+	withWatch := func(text string, w ext.Watch) string {
+		r := ext.Text(text)
+		r.Meta = &ext.ResultMeta{Watch: &w}
+		b, _ := json.Marshal(r)
+		return string(b)
+	}
+	c := &pressConn{result: withWatch("", spec)}
+	a, _ := buttonAddon(c, true)
+	a.cfg.Watch, a.cfg.watchMax = true, 24*time.Hour
+	live := func() []*watch {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return slices.Clone(a.watches[inA.Key()])
+	}
+
+	// A press starts it.
+	a.keepPress(pressPost{Chat: inA, Sent: 500, Tool: "press"})
+	if _, ok := a.press(context.Background(), feature.Press{Chat: inA, By: feature.Person{ID: "bob-id"}, Sent: 500, Data: "p1.1"}); !ok {
+		t.Fatal("press not the addon's")
+	}
+	if w := live(); len(w) != 1 || w[0].ID != "story" || !w[0].Replies {
+		t.Fatalf("after the press: %+v", w)
+	}
+	a.replied(inA, []int64{600})
+	first := live()[0].Until
+
+	// A watch call renews it, for longer, keeping the message it knew.
+	c.mu.Lock()
+	spec.Until = until(2 * time.Hour)
+	c.result = withWatch("", spec)
+	c.mu.Unlock()
+	reply := to(said(inA, "bob-id", 1001, "go left"))
+	reply.Quote = &feature.Quote{Bot: true, Sent: 600}
+	a.forward(context.Background(), match{msg: reply, at: a.now(), tool: "cmd", log: logx.L{}})
+	w := live()
+	if len(w) != 1 || !w[0].Until.After(first) || !slices.Contains(w[0].Sent, 600) {
+		t.Fatalf("renewed: %+v", w)
+	}
+	if !a.takes(w[0], reply) {
+		t.Error("a reply to a message the watch knew before it was renewed wasn't taken")
+	}
+}
+
+// A typing op shows the bot typing once the addon's waiting posts have
+// gone, until its next post or maxTyping; it needs post and a lease.
+func TestTypingOp(t *testing.T) {
+	defer func(d time.Duration) { maxTyping = d }(maxTyping)
+	maxTyping = 50 * time.Millisecond
+	a, h := buttonAddon(nil, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	chat := a.chatID(inA)
+	if why := a.apply(ext.Op{ID: "t0", Op: "typing", Chat: chat}); why != "for a chat without a lease" {
+		t.Errorf("without a lease: %q", why)
+	}
+	a.lease(inA)
+
+	// Held behind a waiting post, then on.
+	a.apply(ext.Op{ID: "p1", Op: "post", Chat: chat, Text: "Line one."})
+	if why := a.apply(ext.Op{ID: "t1", Op: "typing", Chat: chat}); why != "" {
+		t.Fatalf("typing: %s", why)
+	}
+	if got, _ := h.Typings(); len(got) != 0 {
+		t.Fatalf("typing before the waiting post went: %v", got)
+	}
+	h.Posts()[0].OnSent([]int64{100}, false)
+	if got, on := h.Typings(); len(got) != 1 || got[0] != inA || on != 1 {
+		t.Fatalf("after the post: %v, %d on", got, on)
+	}
+	// The next post stops it.
+	a.apply(ext.Op{ID: "p2", Op: "post", Chat: chat, Text: "Line two."})
+	if _, on := h.Typings(); on != 0 {
+		t.Errorf("still typing after a post")
+	}
+	h.Posts()[1].OnSent([]int64{101}, false)
+	// Or maxTyping does.
+	a.apply(ext.Op{ID: "t2", Op: "typing", Chat: chat})
+	if _, on := h.Typings(); on != 1 {
+		t.Fatal("not typing")
+	}
+	eventually(t, "typing to stop", func() bool { _, on := h.Typings(); return on == 0 })
+
+	a.cfg.Post = false
+	if why := a.apply(ext.Op{ID: "t3", Op: "typing", Chat: chat}); why != "typing not allowed: it needs post" {
+		t.Errorf("without post: %q", why)
+	}
+}
+
+// A post's buttons are saved, without its text: after a restart a press
+// under it still calls the addon, and a buttons op edits it only if it
+// brings the text.
+func TestPressesRestored(t *testing.T) {
+	c := &pressConn{result: `{"content":[{"type":"text","text":"Chosen."}]}`}
+	a, h := buttonAddon(c, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	a.lease(inA)
+	chat := a.chatID(inA)
+	choices := [][]ext.Button{{{Label: "Go left", Data: "p1.1"}, {Label: "Go right", Data: "p1.2"}}}
+	if why := a.apply(ext.Op{ID: "q1", Op: "post", Chat: chat, Text: "Which way, Alice?", Buttons: choices, OnPress: "press"}); why != "" {
+		t.Fatalf("dropped: %s", why)
+	}
+	h.Posts()[0].OnSent([]int64{200}, false)
+
+	data, err := json.Marshal(a.state())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("Which way")) {
+		t.Fatalf("text saved: %s", data)
+	}
+	var st addonState
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+
+	b, h2 := buttonAddon(c, true)
+	b.cfg.Post = true
+	b.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	b.restore(st)
+	h2.OnPress(b.press)
+	answer, ok := h2.Press(context.Background(), feature.Press{Chat: inA, By: feature.Person{ID: "bob-id", Name: "Bob"}, Sent: 200, Data: "p1.2"})
+	if !ok || answer != "Chosen." || c.last()["name"] != "press" {
+		t.Fatalf("press after a restart: %q, %v", answer, ok)
+	}
+	done := [][]ext.Button{{{Label: "✓ Go right", Data: "done", Highlight: true}}}
+	if why := b.apply(ext.Op{ID: "b1", Op: "buttons", Chat: chat, Post: "q1", Buttons: done}); why != "" || len(h2.Posts()) != 0 {
+		t.Fatalf("an edit without text: %q, %+v", why, h2.Posts())
+	}
+	if why := b.apply(ext.Op{ID: "b2", Op: "buttons", Chat: chat, Post: "q1", Text: "Which way, Alice?", Buttons: done}); why != "" {
+		t.Fatal(why)
+	}
+	if p := h2.Posts(); len(p) != 1 || p[0].Edit != 200 || p[0].Text != "Which way, Alice?" || p[0].Markup.Buttons[0][0].Label != "✓ Go right" {
+		t.Fatalf("edit %+v", p)
+	}
+
+	// Expired, or in a chat no longer allowed: not restored.
+	st.Presses[0].Expires = time.Now().Add(-time.Second)
+	d, _ := buttonAddon(c, true)
+	d.restore(st)
+	if len(d.presses) != 0 {
+		t.Errorf("restored %+v", d.presses)
+	}
+}
+
+// A silent post goes without a notification, and isn't merged with one
+// that notifies, held behind the same waiting post.
+func TestSilentPost(t *testing.T) {
+	a, h := buttonAddon(&pressConn{}, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	a.lease(inA)
+	chat := a.chatID(inA)
+	for i, o := range []ext.Op{{Text: "One.", Silent: true}, {Text: "Two.", Silent: true}, {Text: "Three.", Silent: true}, {Text: "Four."}} {
+		o.ID, o.Op, o.Chat = fmt.Sprint("s", i), "post", chat
+		if why := a.apply(o); why != "" {
+			t.Fatalf("dropped: %s", why)
+		}
+	}
+	posts := h.Posts()
+	if len(posts) != 1 || posts[0].Text != "One." || !posts[0].Markup.Silent {
+		t.Fatalf("first %+v", posts)
+	}
+	posts[0].OnSent([]int64{100}, false)
+	posts = h.Posts()
+	if len(posts) != 2 || posts[1].Text != "Two.\n\nThree." || !posts[1].Markup.Silent {
+		t.Fatalf("silent ones merged %+v", posts)
+	}
+	posts[1].OnSent([]int64{101}, false)
+	posts = h.Posts()
+	if len(posts) != 3 || posts[2].Text != "Four." || posts[2].Markup.Silent {
+		t.Fatalf("the loud one on its own %+v", posts)
+	}
+}
+
+// A post's keyboard is the DM's reply keyboard, a key a row, on a message
+// of its own; NoKeyboard takes it away; in a group, or on a post with
+// buttons, it is left off, and a key that isn't a label is refused.
+func TestPostKeyboard(t *testing.T) {
+	a, h := buttonAddon(&pressConn{}, true)
+	h.Bot.Caps.Keyboard = true
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	a.lease(inDM)
+	a.lease(inA)
+	dm, group := a.chatID(inDM), a.chatID(inA)
+	sent := int64(100)
+	post := func(o ext.Op) feature.Post {
+		t.Helper()
+		o.ID, o.Op = fmt.Sprint("k", sent), "post"
+		if why := a.apply(o); why != "" {
+			t.Fatalf("dropped: %s", why)
+		}
+		ps := h.Posts()
+		p := ps[len(ps)-1]
+		p.OnSent([]int64{sent}, false)
+		sent++
+		return p
+	}
+	if p := post(ext.Op{Chat: dm, Text: "Left or right?", Keyboard: []string{"Go left", "Go right"}}); len(p.Markup.Keyboard) != 2 || p.Markup.Keyboard[1][0] != (feature.Key{Label: "Go right"}) {
+		t.Errorf("keyboard %+v", p.Markup)
+	}
+	if p := post(ext.Op{Chat: dm, Text: "Bob waits.", NoKeyboard: true}); !p.Markup.NoKeyboard || len(p.Markup.Keyboard) != 0 {
+		t.Errorf("taken away %+v", p.Markup)
+	}
+	if p := post(ext.Op{Chat: group, Text: "Left or right?", Keyboard: []string{"Go left"}}); len(p.Markup.Keyboard) != 0 || p.Markup.NoKeyboard {
+		t.Errorf("group %+v", p.Markup)
+	}
+	if p := post(ext.Op{Chat: dm, Text: "Pick.", Keyboard: []string{"Go left"}, Buttons: [][]ext.Button{{{Label: "Go left", Data: "l"}}}, OnPress: "press"}); len(p.Markup.Keyboard) != 0 || len(p.Markup.Buttons) != 1 {
+		t.Errorf("with buttons %+v", p.Markup)
+	}
+	if why := a.apply(ext.Op{ID: "bad", Op: "post", Chat: dm, Text: "Pick.", Keyboard: []string{" padded "}}); why == "" {
+		t.Error("a key that isn't a label was taken")
+	}
+}
+
+// A buttons op read while its post is still being sent waits for it, and
+// edits it once it is sent; one for a post that is given up is dropped
+// with it.
+func TestButtonsOpHeld(t *testing.T) {
+	a, h := buttonAddon(&pressConn{}, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	a.lease(inA)
+	chat := a.chatID(inA)
+	choices := [][]ext.Button{{{Label: "Go left", Data: "p1.1"}, {Label: "Go right", Data: "p1.2"}}}
+	done := [][]ext.Button{{{Label: "✓ Go left", Data: "done"}}}
+	for _, o := range []ext.Op{
+		{ID: "q1", Op: "post", Chat: chat, Text: "Which way, Bob?", Buttons: choices, OnPress: "press"},
+		{ID: "b1", Op: "buttons", Chat: chat, Post: "q1", Buttons: done},
+		{ID: "b1", Op: "buttons", Chat: chat, Post: "q1", Buttons: done}, // read again
+	} {
+		if why := a.apply(o); why != "" {
+			t.Fatalf("%s dropped: %s", o.ID, why)
+		}
+	}
+	if posts := h.Posts(); len(posts) != 1 {
+		t.Fatalf("before the post was sent: %+v", posts)
+	}
+	h.Posts()[0].OnSent([]int64{200}, false)
+	posts := h.Posts()
+	if len(posts) != 2 || posts[1].Edit != 200 || posts[1].Text != "Which way, Bob?" || posts[1].Markup.Buttons[0][0].Label != "✓ Go left" {
+		t.Fatalf("after: posts %+v", posts)
+	}
+	if a.apply(ext.Op{ID: "b1", Op: "buttons", Chat: chat, Post: "q1", Buttons: done}); len(h.Posts()) != 2 {
+		t.Error("applied twice")
+	}
+
+	// A post given up drops the op held for it.
+	if why := a.apply(ext.Op{ID: "q2", Op: "post", Chat: chat, Text: "Up or down, Alice?", Buttons: choices, OnPress: "press"}); why != "" {
+		t.Fatal(why)
+	}
+	a.apply(ext.Op{ID: "b2", Op: "buttons", Chat: chat, Post: "q2", Buttons: done})
+	a.mu.Lock()
+	a.failed["q2"] = failure{tries: maxPostTries - 1}
+	a.mu.Unlock()
+	posts = h.Posts()
+	posts[len(posts)-1].OnSent(nil, true)
+	a.mu.Lock()
+	held, applied := len(a.held), a.done["b2"]
+	a.mu.Unlock()
+	if held != 0 || !applied || len(h.Posts()) != 3 {
+		t.Errorf("after its post was given up: %d held, done %v, %d posts", held, applied, len(h.Posts()))
+	}
+
+	// A post dropped when tried again lets go of the op held for it.
+	q3 := ext.Op{ID: "q3", Op: "post", Chat: chat, Text: "Stay or go, Bob?", Buttons: choices, OnPress: "press"}
+	a.apply(q3)
+	a.apply(ext.Op{ID: "b3", Op: "buttons", Chat: chat, Post: "q3", Buttons: done})
+	posts = h.Posts()
+	posts[len(posts)-1].OnSent(nil, true)
+	a.mu.Lock()
+	a.failed["q3"] = failure{tries: 1} // due now
+	delete(a.leases, chat)
+	a.mu.Unlock()
+	if why := a.apply(q3); why != "for a chat without a lease" {
+		t.Fatalf("q3 tried again: %q", why)
+	}
+	a.mu.Lock()
+	held = len(a.held)
+	a.mu.Unlock()
+	if held != 0 {
+		t.Errorf("%d held after their post was dropped", held)
+	}
+}
+
+// A reply to a post with buttons finds it while its buttons work, after
+// the bot has forgotten it among the posts it sent (postedLife,
+// maxPosted), as when a story goes back to a question days old.
+func TestReplyToButtonsPost(t *testing.T) {
+	a, h := buttonAddon(&pressConn{}, true)
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	now := time.Now()
+	a.now = func() time.Time { return now }
+	a.lease(inA)
+	chat := a.chatID(inA)
+	choices := [][]ext.Button{{{Label: "Go left", Data: "p1.1"}, {Label: "Go right", Data: "p1.2"}}}
+	if why := a.apply(ext.Op{ID: "q1", Op: "post", Chat: chat, Text: "Which way?", Buttons: choices, OnPress: "press"}); why != "" {
+		t.Fatalf("dropped: %s", why)
+	}
+	h.Posts()[0].OnSent([]int64{200}, false)
+
+	now = now.Add(postedLife + time.Hour)
+	a.lease(inA)
+	reply := func(id string, chat string) int64 {
+		t.Helper()
+		if why := a.apply(ext.Op{ID: id, Op: "post", Chat: chat, Text: "Back to here.", ReplyTo: "q1"}); why != "" {
+			t.Fatalf("dropped: %s", why)
+		}
+		p := h.Posts()[len(h.Posts())-1]
+		p.OnSent([]int64{300}, false)
+		return p.ReplyTo
+	}
+	if got := reply("r1", chat); got != 200 {
+		t.Errorf("replied to %d, want 200", got)
+	}
+	a.lease(inB)
+	if got := reply("r2", a.chatID(inB)); got != 0 {
+		t.Errorf("another chat's: replied to %d", got)
+	}
+	now = now.Add(pressLife)
+	a.lease(inA)
+	if got := reply("r3", chat); got != 0 {
+		t.Errorf("after its buttons expired: replied to %d", got)
 	}
 }

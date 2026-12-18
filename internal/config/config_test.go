@@ -128,3 +128,13 @@ func TestWarnings(t *testing.T) {
 		t.Errorf("logs %q", got)
 	}
 }
+
+// LINK_PREVIEWS is off unless set to a yes.
+func TestLinkPreviews(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "no": false, "true": true, "on": true, "1": true} {
+		t.Setenv("LINK_PREVIEWS", v)
+		if LinkPreviews() != want {
+			t.Errorf("LINK_PREVIEWS=%q: %v", v, !want)
+		}
+	}
+}

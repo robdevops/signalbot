@@ -276,9 +276,10 @@ func (c *Client) learn(u update) {
 
 // received is a message, or with edited an edit of one, as the core gets
 // it. A DM from someone TELEGRAM_DM_USERS doesn't allow is refused here
-// when that is known without asking Telegram, else in its slot (load); an
-// edit refused here forgets the original and keeps nothing (the Bot API
-// never reports deletes, but edits it does).
+// when that is known without asking Telegram, else in its slot (load),
+// unless their DM holds a DM pass, which load marks; an edit refused here
+// forgets the original and keeps nothing (the Bot API never reports
+// deletes, but edits it does).
 func (c *Client) received(m *message, edited int64) (bot.Received, bool) {
 	if m.From == nil || m.Chat.Type == "channel" {
 		return nil, false
@@ -299,7 +300,7 @@ func (c *Client) received(m *message, edited int64) (bot.Received, bool) {
 		return nil, false
 	}
 	if ch.GroupID == "" {
-		if ok, known := c.dmKnown(id(m.From.ID)); known && !ok {
+		if ok, known := c.dmKnown(id(m.From.ID)); known && !ok && !c.passed(ch) {
 			if edited != 0 {
 				return bot.Deleted{Chat: ch, Sender: id(m.From.ID), Sent: m.MessageID, At: edited}, true
 			}
@@ -330,12 +331,16 @@ func (c *Client) received(m *message, edited int64) (bot.Received, bool) {
 
 // load completes an addressed message in its slot: in a DM, only from
 // someone TELEGRAM_DM_USERS allows, asking Telegram whether they are an
-// admin if need be; the chat's auto-delete timer; and the names it shows
+// admin if need be, or, marked Pass, from someone it refuses whose DM
+// holds a DM pass; the chat's auto-delete timer; and the names it shows
 // the model, for @Name in the reply.
 func (c *Client) load(ctx context.Context, m *message, msg feature.Message, learn func(name, id string)) (feature.Message, bool) {
 	if msg.Chat.GroupID == "" && !c.dmAllowed(ctx, msg.Sender) {
-		c.refused.Log(msg.Sender)
-		return msg, false
+		if !c.passed(msg.Chat) {
+			c.refused.Log(msg.Sender)
+			return msg, false
+		}
+		msg.Pass = true
 	}
 	msg.Expires = c.timer(ctx, m.Chat.ID)
 	if msg.Chat.GroupID != "" {
@@ -380,6 +385,20 @@ func (c *Client) timer(ctx context.Context, chatID int64) time.Duration {
 	return t
 }
 
+// startPayload is a DM's /start with a deep link's payload, as a link
+// https://t.me/<bot>?start=<payload> sends it when Start is pressed.
+var startPayload = regexp.MustCompile(`^/start ([A-Za-z0-9_]{1,64})$`)
+
+// startCommand is text, or, for /start with a payload, the command the
+// payload names, so a link ending ?start=story runs /story when Start is
+// pressed: nothing a person couldn't type themselves.
+func startCommand(text string) string {
+	if m := startPayload.FindStringSubmatch(text); m != nil {
+		return "/" + m[1]
+	}
+	return text
+}
+
 // message is m as the core and features see it, with edited when it is an
 // edit: its text with the bot's own @mention and /command@bot suffix taken
 // out, other people's text mentions as @Name, and its media.
@@ -390,6 +409,9 @@ func (c *Client) message(m *message, edited int64) feature.Message {
 	}
 	ch := chatOf(m)
 	body, mentioned := c.text(text, ents)
+	if ch.GroupID == "" && edited == 0 {
+		body = startCommand(body)
+	}
 	if link := mapLink(m); link != "" {
 		body = strings.TrimSpace(link + "\n" + body)
 	}
@@ -666,7 +688,8 @@ func (c *Client) membership(u *memberUpd) (bot.Received, bool) {
 
 // reacted is a reaction as the core gets it, but the bot's own, and in a DM
 // only from someone listed in TELEGRAM_DM_USERS or an admin by a
-// verdict from the last 10 minutes, as the reader can't ask Telegram.
+// verdict from the last 10 minutes, as the reader can't ask Telegram, or,
+// marked Pass, from anyone else whose DM holds a DM pass.
 // Telegram sends reactions in a group only when the bot is an admin there.
 func (c *Client) reacted(u *reactionUpd) (bot.Received, bool) {
 	if u.User == nil || id(u.User.ID) == c.selfID() {
@@ -674,9 +697,12 @@ func (c *Client) reacted(u *reactionUpd) (bot.Received, bool) {
 	}
 	byBot, topic := c.sentByBot(id(u.Chat.ID), u.MessageID)
 	ch := feature.Chat{GroupID: cmp.Or(topic, id(u.Chat.ID))} // a reaction doesn't say which topic: the bot's own message's is known
+	pass := false
 	if u.Chat.Type == "private" {
 		if ch = (feature.Chat{User: id(u.Chat.ID)}); !c.dmFresh(id(u.User.ID)) {
-			return nil, false
+			if pass = c.passed(ch); !pass {
+				return nil, false
+			}
 		}
 	}
 	emoji, removed := "", false
@@ -699,7 +725,7 @@ func (c *Client) reacted(u *reactionUpd) (bot.Received, bool) {
 	if byBot {
 		author = c.selfID()
 	}
-	return bot.Happened{Event: feature.Event{Chat: ch, By: c.person(u.User), Reaction: &feature.Reaction{
+	return bot.Happened{Event: feature.Event{Chat: ch, By: c.person(u.User), Pass: pass, Reaction: &feature.Reaction{
 		Emoji: txt.Clamp(emoji, 16), Removed: removed, Author: author, Bot: byBot, Sent: u.MessageID}}}, true
 }
 
@@ -781,7 +807,8 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 // DM of a user TELEGRAM_DM_USERS still allows (asking Telegram whether
 // they are an admin if need be; a failed lookup refuses), or a group it
 // hasn't been removed from. (A user who blocked the bot, or a group that
-// is gone, refuses the send itself.)
+// is gone, refuses the send itself.) Never the DM of an account Telegram
+// shows as a sender where no person is (noPerson).
 func (c *Client) Reachable(ctx context.Context, chat feature.Chat) bool {
 	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -790,13 +817,19 @@ func (c *Client) Reachable(ctx context.Context, chat feature.Chat) bool {
 		return false
 	}
 	if chat.GroupID == "" {
-		return c.dmAllowed(wait, chat.User)
+		return !noPerson[chat.User] && c.dmAllowed(wait, chat.User)
 	}
 	g := c.dest(chat).chat
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return !c.left[g]
 }
+
+// noPerson are the accounts Telegram writes a group message's sender as
+// when no person is shown, which no bot can DM: GroupAnonymousBot (an
+// anonymous admin), Channel_Bot (a message sent as a channel) and the
+// service account a linked channel's posts are forwarded as (777000).
+var noPerson = map[string]bool{"1087968824": true, "136817688": true, "777000": true}
 
 // member reports whether user is in group, by getChatMember, logging a
 // failure.

@@ -33,6 +33,10 @@ type Host struct {
 	StoreErr  error                                                                                // if set, Store fails with it, as the core does with no usable state directory
 	Unusable  bool                                                                                 // if set, OfferTools drops a group with tools, as the core does when the API can run none
 	Nets      func(feature.Chat) feature.Net                                                       // what Net returns; nil: Bot's network, name and caps, for every chat
+	Reach     func(feature.Chat) bool                                                              // what Reachable returns; nil: true
+	Closing   bool                                                                                 // what Stopping returns
+	PassOK    func(feature.Chat) bool                                                              // what Passable returns for a DM; nil: true
+	Nest      func(feature.Chat) string                                                            // what Within returns for a group; nil: ""
 
 	mu        sync.Mutex
 	read      []string
@@ -41,15 +45,19 @@ type Host struct {
 	turns     []func(context.Context, feature.Message) feature.Additions
 	events    []func(context.Context, feature.Event) string
 	presses   []func(context.Context, feature.Press) (string, bool)
+	pass      *feature.PassHooks
 	groups    []feature.ToolGroup
 	more      []string
 	timers    []*Timer
 	delivered []feature.Message
 	posts     []feature.Post
 	reactions []Reaction
+	typing    []feature.Chat // Typing's chats, in order
+	typingOn  int            // how many are still on
 	stores    []string
 	charged   []feature.Chat
 	asked     int // Groups calls
+	reached   int // Reachable calls
 	commands  feature.Commands
 	about     map[string]string // what Describe set, by command
 	life      context.Context   // what Go passes; ended by Stop
@@ -121,6 +129,103 @@ func (h *Host) Press(ctx context.Context, p feature.Press) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// OnPassed records the DM pass, as the core does: one, with Passed.
+func (h *Host) OnPassed(hooks feature.PassHooks) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case hooks.Passed == nil:
+		return errors.New("a DM pass needs Passed")
+	case h.pass != nil:
+		return errors.New("a DM pass is already set")
+	}
+	h.pass = &hooks
+	return nil
+}
+
+// Within is "" for a DM, else what Nest says.
+func (h *Host) Within(chat feature.Chat) string {
+	if chat.GroupID == "" || h.Nest == nil {
+		return ""
+	}
+	return h.Nest(chat)
+}
+
+// Passable is false for a group, else what PassOK says.
+func (h *Host) Passable(chat feature.Chat) bool {
+	if chat.GroupID != "" || chat.User == "" {
+		return false
+	}
+	h.mu.Lock()
+	ok := h.PassOK
+	h.mu.Unlock()
+	return ok == nil || ok(chat)
+}
+
+// passHooks is what OnPassed registered, or nil.
+func (h *Host) passHooks() *feature.PassHooks {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.pass
+}
+
+// Passed is what the DM pass's Passed says of chat, as a network asks it;
+// false with no pass, or for a group.
+func (h *Host) Passed(chat feature.Chat) bool {
+	p := h.passHooks()
+	return p != nil && chat.GroupID == "" && p.Passed(chat)
+}
+
+// PassSends is what the core asks of a post marked Pass to chat: the DM
+// pass's Sends, or else Passed; false with no pass, or for a group.
+func (h *Host) PassSends(chat feature.Chat) bool {
+	p := h.passHooks()
+	switch {
+	case p == nil || chat.GroupID != "" || chat.User == "":
+		return false
+	case p.Sends != nil:
+		return p.Sends(chat)
+	}
+	return p.Passed(chat)
+}
+
+// PassMessage gives m, marked Pass, to the DM pass's Message hook, as the
+// core does, and returns its Action, without what the core strips (it
+// never asks the model or keeps history for it): zero when untaken or
+// with no pass.
+func (h *Host) PassMessage(ctx context.Context, m feature.Message) feature.Action {
+	p := h.passHooks()
+	if p == nil || p.Message == nil {
+		return feature.Action{}
+	}
+	m.Pass, m.Addressed = true, true
+	a := p.Message(ctx, m)
+	a.ToolChoice, a.Context = "", ""
+	return a
+}
+
+// PassPress gives p, marked Pass, to the DM pass's Press hook, as the core
+// does.
+func (h *Host) PassPress(ctx context.Context, pr feature.Press) (string, bool) {
+	p := h.passHooks()
+	if p == nil || p.Press == nil {
+		return "", false
+	}
+	pr.Pass = true
+	return p.Press(ctx, pr)
+}
+
+// PassEvent gives e, marked Pass, to the DM pass's Event hook, as the core
+// does, and reports whether it took it.
+func (h *Host) PassEvent(ctx context.Context, e feature.Event) bool {
+	p := h.passHooks()
+	if p == nil || p.Event == nil {
+		return false
+	}
+	e.Pass = true
+	return p.Event(ctx, e)
 }
 
 // IntroLine records line; IntroLineDM records it marked " (DM only)".
@@ -222,6 +327,29 @@ func (h *Host) Net(chat feature.Chat) feature.Net {
 	return feature.Net{Name: h.Bot.Network, Bot: h.Bot.Name, Caps: h.Bot.Caps, Intro: intro}
 }
 
+// Reachable returns what Reach does, and counts the calls for Reached.
+func (h *Host) Reachable(_ context.Context, chat feature.Chat) bool {
+	h.mu.Lock()
+	h.reached++
+	reach := h.Reach
+	h.mu.Unlock()
+	return reach == nil || reach(chat)
+}
+
+// Reached is how often Reachable was called.
+func (h *Host) Reached() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.reached
+}
+
+// Stopping returns Closing.
+func (h *Host) Stopping() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.Closing
+}
+
 // Usage returns Use.
 func (h *Host) Usage(context.Context, feature.Chat, bool) feature.Usage { return h.Use }
 
@@ -304,6 +432,30 @@ func (h *Host) React(chat feature.Chat, msg feature.Message, emoji string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.reactions = append(h.reactions, Reaction{chat, msg, emoji})
+}
+
+// Typing records chat, and that it is on until stop.
+func (h *Host) Typing(chat feature.Chat) (stop func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.typing = append(h.typing, chat)
+	h.typingOn++
+	var o sync.Once
+	return func() {
+		o.Do(func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.typingOn--
+		})
+	}
+}
+
+// Typings is the chats passed to Typing, in order, and how many of those
+// calls are still on.
+func (h *Host) Typings() ([]feature.Chat, int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.typing), h.typingOn
 }
 
 // Reactions is the reactions passed to React, in order.

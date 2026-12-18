@@ -201,6 +201,10 @@ func TestAddressing(t *testing.T) {
 		{"chatter", `{"message_id":10,` + fromA + `,` + inGroup + `,"text":"the moon is cheese"}`, "the moon is cheese", "Chatter"},
 		{"a DM", `{"message_id":10,` + fromA + `,` + inDM + `,"text":"hi"}`, "hi", "Incoming"},
 		{"a stranger's DM", `{"message_id":10,"from":{"id":2222222,"first_name":"Bob"},"chat":{"id":2222222,"type":"private"},"text":"hi"}`, "hi", "Incoming"},
+		{"a deep link's start", `{"message_id":10,` + fromA + `,` + inDM + `,"text":"/start story_list","entities":[{"type":"bot_command","offset":0,"length":6}]}`, "/story_list", "Incoming"},
+		{"a plain start", `{"message_id":10,` + fromA + `,` + inDM + `,"text":"/start","entities":[{"type":"bot_command","offset":0,"length":6}]}`, "/start", "Incoming"},
+		{"start in a group", `{"message_id":10,` + fromA + `,` + inGroup + `,"text":"/start story","entities":[{"type":"bot_command","offset":0,"length":6}]}`, "/start story", "Incoming"},
+		{"start with words", `{"message_id":10,` + fromA + `,` + inDM + `,"text":"/start a story","entities":[{"type":"bot_command","offset":0,"length":6}]}`, "/start a story", "Incoming"},
 		{"its own", `{"message_id":10,"from":{"id":777000,"is_bot":true,"first_name":"Botty"},` + inGroup + `,"text":"hi"}`, "", "none"},
 	} {
 		r, ok := c.event(parse(t, `{"update_id":1,"message":`+tc.msg+`}`))
@@ -292,6 +296,22 @@ func TestEdits(t *testing.T) {
 
 // Send writes the Markdown as entities in UTF-16 units, a link under its
 // text, a known name as a text mention; a long reply is split at 4096.
+// Link previews are off unless LINK_PREVIEWS turns them on.
+func TestSendPreviews(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	c.Send(feature.Chat{GroupID: groupS}, "see https://x.example", nil, nil, 0, nil, feature.Markup{})
+	c.preview = true
+	c.Send(feature.Chat{GroupID: groupS}, "see https://x.example", nil, nil, 0, nil, feature.Markup{})
+	got := []any{}
+	for _, m := range f.callsTo("sendMessage") {
+		got = append(got, m.Params["link_preview_options"])
+	}
+	if want := []any{map[string]any{"is_disabled": true}, map[string]any{"is_disabled": false}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("link_preview_options %v", got)
+	}
+}
+
 func TestSend(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
@@ -621,6 +641,10 @@ func TestReachable(t *testing.T) {
 	}
 	if !c.Reachable(ctx, feature.Chat{GroupID: groupS}) {
 		t.Fatal("a group")
+	}
+	// An anonymous admin, or a message sent as a channel: no one to DM.
+	if c.Reachable(ctx, feature.Chat{User: "1087968824"}) || c.Reachable(ctx, feature.Chat{User: "136817688"}) {
+		t.Fatal("an anonymous sender's DM")
 	}
 	member := func(status string) {
 		c.event(parse(t, `{"update_id":1,"my_chat_member":{`+inGroup+`,"from":{"id":2222222,"first_name":"Bob"},"old_chat_member":{"status":"member"},"new_chat_member":{"status":"`+status+`","user":{"id":777000}}}}`))
@@ -1001,5 +1025,16 @@ func TestAnyoneAnswered(t *testing.T) {
 	}
 	if n, a, m := len(f.callsTo("getChatMember")), len(f.callsTo("getChatAdministrators")), len(f.callsTo("leaveChat")); n+a+m != 0 {
 		t.Fatalf("%d member lookups, %d admin lookups, %d leaves", n, a, m)
+	}
+}
+
+// The DM link is the bot's t.me link, once getMe has said its username.
+func TestDMLink(t *testing.T) {
+	c := newFake(t).client()
+	if got := c.DMLink(); got != "" {
+		t.Errorf("before getMe: %q", got)
+	}
+	if got := connected(c).DMLink(); got != "https://t.me/botty_bot" {
+		t.Errorf("after: %q", got)
 	}
 }

@@ -26,16 +26,19 @@ import (
 
 // addonConfig is a server's "addon" block: what an addon may do, and where.
 type addonConfig struct {
-	Chats     []string     `json:"chats"` // group IDs, or "all"
-	DMs       bool         `json:"dms"`
-	Post      bool         `json:"post"`
-	React     bool         `json:"react"`
-	Watch     bool         `json:"watch"`
-	WatchMax  string       `json:"watch_max"` // how long a watch may last: 1h by default, 24h at most
-	Names     bool         `json:"names"`     // the context carries the sender's display name
-	GlobalIDs bool         `json:"global_ids"`
-	Rate      rateConfig   `json:"rate"`
-	Model     *modelConfig `json:"model"` // nil: it may not ask the bot's model
+	Chats     []string `json:"chats"` // group and channel IDs, or "all"
+	DMs       bool     `json:"dms"`
+	Post      bool     `json:"post"`
+	React     bool     `json:"react"`
+	Watch     bool     `json:"watch"`
+	WatchMax  string   `json:"watch_max"` // how long a watch may last: 1h by default, 48h at most
+	Names     bool     `json:"names"`     // the context carries the sender's display name
+	GlobalIDs bool     `json:"global_ids"`
+	// DMFromGroups: a group command's or press's context carries the
+	// sender's DM, leased, so the addon may go on there
+	DMFromGroups bool         `json:"dm_from_groups"`
+	Rate         rateConfig   `json:"rate"`
+	Model        *modelConfig `json:"model"` // nil: it may not ask the bot's model
 
 	watchMax time.Duration // WatchMax, read
 }
@@ -63,7 +66,7 @@ type rateConfig struct {
 // addonSettings are the keys an addon block may have, rateSettings its
 // rate's and modelSettings its model's.
 var (
-	addonSettings = []string{"chats", "dms", "post", "react", "watch", "watch_max", "names", "global_ids", "rate", "model"}
+	addonSettings = []string{"chats", "dms", "post", "react", "watch", "watch_max", "names", "global_ids", "dm_from_groups", "rate", "model"}
 	rateSettings  = []string{"per_minute", "burst"}
 	modelSettings = []string{"per_hour", "max_tokens"}
 )
@@ -76,7 +79,7 @@ var coreSettings = []string{
 	"DISCORD_BOT_TOKEN", "DISCORD_API_URL", "DISCORD_DM_USERS", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_API_URL", "SLACK_DM_USERS",
 	"MODEL", "MODEL_API_KEY", "MODEL_API_URL", "MODEL_REASONING", "MODEL_SEARCH", "MODEL_SYSTEM_PROMPT",
 	"CHARTS", "IMAGE_MODEL", "IMAGE_QUALITY", "DAILY_BUDGET", "DARKMODE", "FILES", "GROUP_ADMINS", "GROUP_CONTEXT", "HISTORY_MAX",
-	"INTRO", "MAX_CONCURRENCY", "MCP_CONFIG", "RSS_INTERVAL", "SCHEDULE_ALLOWED_USERS", "STATE_DIRECTORY", "TOOL_LINGER_ROUNDS", "TZ",
+	"INTRO", "LINK_PREVIEWS", "MAX_CONCURRENCY", "MCP_CONFIG", "RSS_INTERVAL", "SCHEDULE_ALLOWED_USERS", "STATE_DIRECTORY", "TOOL_LINGER_ROUNDS", "TZ",
 }
 
 // envPrefix is what an addon server's settings start with: its name in
@@ -93,14 +96,40 @@ func envPrefix(server string) string {
 	}, server) + "_"
 }
 
-// telegramGroup is a Telegram group's ID, as the bot names it.
-var telegramGroup = regexp.MustCompile(`^-[0-9]{1,20}$`)
+// The IDs the addon block's chats may list besides Signal's: a Telegram
+// group's, a negative number; a Discord channel's, its snowflake after
+// discord:; and a Slack channel's, a public (C…) or private (G…) one,
+// after slack:. Each is as the bot writes the chat's GroupID.
+var (
+	telegramGroup  = regexp.MustCompile(`^-[0-9]{1,20}$`)
+	discordChannel = regexp.MustCompile(`^discord:[0-9]{17,20}$`)
+	slackChannel   = regexp.MustCompile(`^slack:[CG][A-Z0-9]{8,20}$`)
+
+	// A Discord or Slack channel's ID without its prefix, for a hint.
+	bareSnowflake = regexp.MustCompile(`^[0-9]{17,20}$`)
+	bareSlack     = regexp.MustCompile(`^[CG][A-Z0-9]{8,20}$`)
+)
 
 // isGroupID reports whether id is a group's ID: Signal's, 32 bytes in
-// base64, or Telegram's, a negative number.
+// base64; Telegram's; or a Discord or Slack channel's, with its network's
+// prefix.
 func isGroupID(id string) bool {
 	b, err := base64.StdEncoding.DecodeString(id)
-	return err == nil && len(b) == 32 || telegramGroup.MatchString(id)
+	return err == nil && len(b) == 32 || telegramGroup.MatchString(id) || discordChannel.MatchString(id) || slackChannel.MatchString(id)
+}
+
+// notGroupID says why id, in the addon block's chats, isn't a group's ID,
+// with a hint for a Discord or Slack channel's ID written without its
+// prefix.
+func notGroupID(id string) error {
+	shown := txt.Clamp(id, 60)
+	switch {
+	case bareSnowflake.MatchString(id):
+		return fmt.Errorf(`addon chats: %q isn't a group ID; for a Discord channel, write discord:%s`, shown, shown)
+	case bareSlack.MatchString(id):
+		return fmt.Errorf(`addon chats: %q isn't a group ID; for a Slack channel, write slack:%s`, shown, shown)
+	}
+	return fmt.Errorf(`addon chats: %q isn't a group ID; copy the group's ID as Signal or Telegram shows it, or a channel's as discord:<channel ID> or slack:<channel ID>, or use "all"`, shown)
 }
 
 // check checks an addon block, whose raw keys are entry, and fills in its
@@ -124,21 +153,27 @@ func (a *addonConfig) check(entry map[string]json.RawMessage) error {
 		case c == "all" && len(a.Chats) > 1:
 			return errors.New(`addon chats: "all" goes alone`)
 		case c != "all" && !isGroupID(c):
-			return fmt.Errorf(`addon chats: %q isn't a group ID; copy the group's ID as Signal or Telegram shows it, or use "all"`, txt.Clamp(c, 60))
+			return notGroupID(c)
 		}
+	}
+	switch {
+	case a.DMFromGroups && !a.DMs:
+		return errors.New(`addon dm_from_groups: it needs "dms": true, as what it starts goes on in the person's DM`)
+	case a.DMFromGroups && !a.Post:
+		return errors.New(`addon dm_from_groups: it needs "post": true, as it reaches the person's DM by posting there`)
 	}
 	a.watchMax = time.Hour
 	if a.WatchMax != "" {
 		d, err := time.ParseDuration(a.WatchMax)
-		if err != nil || d <= 0 || d > 24*time.Hour {
-			return fmt.Errorf("addon watch_max: %q isn't a time from 1s to 24h, such as 1h or 30m", txt.Clamp(a.WatchMax, 40))
+		if err != nil || d <= 0 || d > maxWatchMax {
+			return fmt.Errorf("addon watch_max: %q isn't a time from 1s to 48h, such as 1h or 30m", txt.Clamp(a.WatchMax, 40))
 		}
 		a.watchMax = d
 	}
 	if a.Rate.PerMinute < 0 || a.Rate.Burst < 0 {
 		return errors.New("addon rate: per_minute and burst can't be below 0")
 	}
-	a.Rate.PerMinute, a.Rate.Burst = cmp.Or(a.Rate.PerMinute, 20), cmp.Or(a.Rate.Burst, 5)
+	a.Rate.PerMinute, a.Rate.Burst = cmp.Or(a.Rate.PerMinute, 40), cmp.Or(a.Rate.Burst, 10)
 	if m := a.Model; m != nil {
 		switch {
 		case m.PerHour < 0 || m.MaxTokens < 0:
@@ -257,6 +292,9 @@ var encoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPaddin
 // placeholder is a {u_…} an addon writes for a person's name.
 var placeholder = regexp.MustCompile(`\{u_[a-z2-7]{26}\}`)
 
+// chatPseudonym is a chat pseudonym's shape, c_….
+var chatPseudonym = regexp.MustCompile(`^c_[a-z2-7]{26}$`)
+
 // Kept for: a ref, and a sender's last-seen name.
 const (
 	refLife  = 24 * time.Hour
@@ -277,15 +315,16 @@ type addon struct {
 	networks bool            // the bot is on several networks: each context names its chat's
 	busy     chan struct{}   // a place for each direct call in flight
 	now      func() time.Time
-	host     feature.Host  // where it posts and reacts; set before it runs
-	changed  func()        // its saved state changed: save it soon, without waiting
-	dirty    chan struct{} // its outbox has news: read it
-	up       chan struct{} // it has started again
-	settled  chan struct{} // its posts read from the outbox have all been sent or dropped
-	matches  chan match    // matched messages, for the watch worker
-	posts    *limiter      // its posts and reactions, per chat
-	calls    *limiter      // the watch worker's calls, per chat
-	asks     *limiter      // its requests to the model, all chats as one; nil without the permission
+	host     feature.Host          // where it posts and reacts; set before it runs
+	changed  func()                // its saved state changed: save it soon, without waiting
+	dirty    chan struct{}         // its outbox has news: read it
+	up       chan struct{}         // it has started again
+	settled  chan struct{}         // its posts read from the outbox have all been sent or dropped
+	matches  chan match            // matched messages, for the watch worker
+	posts    *limiter              // its posts and reactions, per chat
+	calls    *limiter              // the watch worker's calls, per chat
+	asks     *limiter              // its requests to the model, all chats as one; nil without the permission
+	cmds     map[string]commandRun // its direct chat commands and their aliases, by name, for a DM pass; set before the bot runs
 
 	mu      sync.Mutex
 	refs    map[string]ref         // by ref
@@ -302,9 +341,12 @@ type addon struct {
 	done    map[string]bool        // applied, as a set
 	sending map[string]bool        // the IDs of post ops held or in a mailbox
 	failed  map[string]failure     // post ops dropped before they were sent, by ID
+	typing  map[string]*typingOn   // by chat pseudonym: the typing a typing op started there
 	waiting map[string][]*outgoing // by chat pseudonym, while a post of its waits in the chat's mailbox: those held to send after it, in turn
 	posted  map[string]posted      // the post ops it sent, by ID, for a later post's replyTo
-	presses []pressPost            // its direct answers with buttons, oldest first; in memory only
+	presses []pressPost            // its direct answers with buttons, oldest first
+	held    map[string][]ext.Op    // buttons ops for a post still being sent, by its post op's ID, in turn
+	offers  map[string]*offer      // DM passes offered, not given yet, by the DM's pseudonym; in memory only
 }
 
 // ref is the message a ref stands for: who sent it, where and when.
@@ -325,10 +367,11 @@ func newAddon(server, title string, cfg addonConfig, secret []byte, c conn, bot 
 	return &addon{server: server, title: title, cfg: cfg, key: mac.Sum(nil), conn: c, bot: bot,
 		busy: make(chan struct{}, maxDirect), now: time.Now, changed: func() {}, dirty: make(chan struct{}, 1),
 		up: make(chan struct{}, 1), settled: make(chan struct{}, 1),
-		matches: make(chan match, maxMatches), posts: newLimiter(cfg.Rate), calls: newLimiter(watchRate), asks: hourly(cfg.Model),
+		matches: make(chan match, maxMatches), posts: newLimiter(cfg.Rate), calls: newLimiter(watchRate), asks: hourly(cfg.Model), cmds: map[string]commandRun{},
 		refs: map[string]ref{}, names: map[string]seen{}, watches: map[string][]*watch{}, claims: map[claimKey]claim{},
 		leases: map[string]lease{}, tombs: map[string]time.Time{}, done: map[string]bool{},
-		sending: map[string]bool{}, failed: map[string]failure{}, waiting: map[string][]*outgoing{}, posted: map[string]posted{}}
+		sending: map[string]bool{}, failed: map[string]failure{}, waiting: map[string][]*outgoing{}, typing: map[string]*typingOn{}, posted: map[string]posted{}, held: map[string][]ext.Op{},
+		offers: map[string]*offer{}}
 }
 
 // logFor is the log for a line about chat, outside the core's work for it
@@ -345,8 +388,37 @@ func (a *addon) allows(chat feature.Chat) bool {
 	if chat.GroupID == "" {
 		return a.cfg.DMs
 	}
-	group, _, _ := strings.Cut(chat.GroupID, "/") // a Telegram topic is in its group
-	return slices.Contains(a.cfg.Chats, "all") || slices.Contains(a.cfg.Chats, chat.GroupID) || slices.Contains(a.cfg.Chats, group)
+	return slices.Contains(a.cfg.Chats, "all") || slices.Contains(a.cfg.Chats, chat.GroupID) || slices.Contains(a.cfg.Chats, a.groupOf(chat))
+}
+
+// mayAllow reports whether the addon may be used in chat, or may be once
+// its network says what chat is in: a Discord thread is known to be in a
+// channel only once the gateway has said so, which at startup, when the
+// saved state is restored, it hasn't yet. What is kept on that doubt is
+// checked with allows again when used, so an unlisted thread's watch or
+// button only waits out its time.
+func (a *addon) mayAllow(chat feature.Chat) bool {
+	if a.allows(chat) {
+		return true
+	}
+	if !strings.HasPrefix(chat.GroupID, "discord:") || a.host == nil || a.host.Within(chat) != "" {
+		return false
+	}
+	return slices.ContainsFunc(a.cfg.Chats, discordChannel.MatchString)
+}
+
+// groupOf is the group chat, a group chat, is part of, as the addon
+// block's chats would list it: a Telegram topic's group, a Slack thread's
+// channel, a Discord thread's channel (Host.Within, while Discord has
+// said it); else chat's own.
+func (a *addon) groupOf(chat feature.Chat) string {
+	if a.host != nil {
+		if g := a.host.Within(chat); g != "" {
+			return g
+		}
+	}
+	group, _, _ := strings.Cut(chat.GroupID, "/")
+	return group
 }
 
 // pseudonym is prefix and HMAC(key, data), cut to 128 bits.
@@ -398,6 +470,7 @@ func (a *addon) context(m feature.Message, at time.Time) ext.Context {
 	}
 	if a.host != nil {
 		c.Buttons = a.host.Net(m.Chat).Caps.Buttons
+		c.Keyboard = m.Chat.GroupID == "" && a.host.Net(m.Chat).Caps.Keyboard
 	}
 	if m.Edited != 0 {
 		c.Edited = c.Sent

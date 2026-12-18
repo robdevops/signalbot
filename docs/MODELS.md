@@ -18,7 +18,7 @@ MODEL_REASONING=none
 What differs from OpenRouter:
 
 - OpenRouter's extras are sent only to OpenRouter: the request not to use providers that collect data, and the request for the cost. Read your provider's own data policy.
-- `MODEL_REASONING` goes as the standard `reasoning_effort`. Some APIs reject it for a model that doesn't reason; set `none` to leave it out.
+- `MODEL_REASONING` goes as the standard `reasoning_effort`. Some APIs reject it for a model that doesn't reason; set `none` to leave it out. An addon's sampling request that asks for no reasoning still gets this setting here, since leaving it out would give the model's own default, which may be more; only on OpenRouter is reasoning turned off for it.
 - Only OpenRouter's model list says what a model supports, so elsewhere the bot assumes the model takes images and can call tools, as the startup log says. If the API rejects a request with images (a 400 or 422), the bot logs a warning, answers that message without them (the model is told it can't see them) and sends no more images until it restarts; the same goes for tools, and chat commands then answer that they need tools. Usually only that first rejected request is wasted; when a message carried both and the tools were the problem, two are, and images stay on.
 - OpenRouter's web search runs only on OpenRouter; elsewhere it is left out, with a warning at startup.
 - An `https://` API must offer TLS 1.3. A local one can be plain `http://`.

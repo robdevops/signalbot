@@ -46,6 +46,38 @@ func (b *Bot) Command(name string, fn func(context.Context, feature.Message, str
 	return nil
 }
 
+func (b *Bot) OnPassed(hooks feature.PassHooks) error {
+	switch {
+	case hooks.Passed == nil:
+		return errors.New("a DM pass needs Passed")
+	case b.pass.Passed != nil:
+		return errors.New("a DM pass is already set")
+	}
+	b.pass = hooks
+	return nil
+}
+
+// Passable reports whether chat, a DM, could hold a DM pass: unless its
+// network says it can't (DMPasser).
+func (b *Bot) Passable(chat feature.Chat) bool {
+	if chat.GroupID != "" || chat.User == "" {
+		return false
+	}
+	p, ok := b.on(chat).(DMPasser)
+	return !ok || p.Passable(chat)
+}
+
+// Within is the group chat is part of, where its network says (Nester).
+func (b *Bot) Within(chat feature.Chat) string {
+	if chat.GroupID == "" {
+		return ""
+	}
+	if n, ok := b.on(chat).(Nester); ok {
+		return n.Within(chat)
+	}
+	return ""
+}
+
 func (b *Bot) Fallback(fn func(context.Context, feature.Message, string, string) feature.Action) error {
 	if b.fallback != nil {
 		return errors.New("a catch-all for unknown commands is already set")
@@ -227,6 +259,15 @@ func (b *Bot) Deliver(msg feature.Message) {
 	}
 }
 
+// Reachable asks chat's network whether the bot may post there on its own
+// now, as say does before it sends; false while the bot stops.
+func (b *Bot) Reachable(ctx context.Context, chat feature.Chat) bool {
+	return !b.closing.Load() && b.net.Reachable(ctx, chat)
+}
+
+// Stopping reports whether shutdown has begun.
+func (b *Bot) Stopping() bool { return b.closing.Load() }
+
 // Post sends p from the bot, in its chat's mailbox. Its OnSent is called
 // once, whatever happens to it.
 func (b *Bot) Post(p feature.Post) {
@@ -255,14 +296,15 @@ func once(onSent func(sent []int64, dropped bool)) func(sent []int64, dropped bo
 	}
 }
 
-// say sends a post in its chat's slot, if the bot may still post there,
-// with @Name linked to the chat's known names. With a label, history keeps
-// it as the bot's own entry, "[Label] text", clamped, unless the send
-// fails; without one, nothing.
+// say sends a post in its chat's slot, if the bot may still post there
+// (or, for one marked Pass, while its DM holds a DM pass, or one being
+// given: PassHooks.Sends), with @Name linked to the chat's known names.
+// With a label, history keeps it as the bot's own entry, "[Label] text",
+// clamped, unless the send fails; without one, nothing.
 func (b *Bot) say(ctx context.Context, p feature.Post) {
 	defer p.OnSent(nil, true) // if it is never sent
 	l := logx.Ctx(ctx)
-	if !b.net.Reachable(ctx, p.Chat) {
+	if !(p.Pass && b.passSends(p.Chat)) && !b.net.Reachable(ctx, p.Chat) { // a pass first: no lookup
 		l.Infof("dropped a post: its chat isn't reachable")
 		return
 	}
@@ -350,6 +392,16 @@ func (b *Bot) React(chat feature.Chat, msg feature.Message, emoji string) {
 	if err := b.chats.PostLow(chat.Key(), add, merge); err != nil {
 		b.dropped(add, err)
 	}
+}
+
+// Typing shows the bot typing in chat until stop is called.
+func (b *Bot) Typing(chat feature.Chat) (stop func()) {
+	if b.closing.Load() {
+		return func() {}
+	}
+	var o sync.Once
+	s := b.net.Typing(chat)
+	return func() { o.Do(s) }
 }
 
 // mergeReactions adds m's reactions to those waiting: one on a message

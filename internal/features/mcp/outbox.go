@@ -204,7 +204,8 @@ type failure struct {
 }
 
 // apply does what o asks, once, and returns why it was dropped, if it was.
-// A post counts as applied only once it is sent.
+// A post counts as applied only once it is sent; a buttons op for a post
+// still being sent is held until it is.
 func (a *addon) apply(o ext.Op) (why string) {
 	if o.ID == "" {
 		return "without an id"
@@ -219,6 +220,11 @@ func (a *addon) apply(o ext.Op) (why string) {
 		again, a.missed = true, true // not yet: a later read posts it
 	case o.Op == "post" && a.waitsToPost(o.ReplyTo):
 		again, a.missed = true, true // after the post it replies to
+	case o.Op == "buttons" && o.Post != "" && (a.sending[o.Post] || a.waitsToPost(o.Post)):
+		again = true // after its post is sent, once
+		if !slices.ContainsFunc(a.held[o.Post], func(h ext.Op) bool { return h.ID == o.ID }) {
+			a.held[o.Post] = append(a.held[o.Post], o)
+		}
 	case o.Op != "post":
 		a.remember(o.ID)
 	}
@@ -228,12 +234,26 @@ func (a *addon) apply(o ext.Op) (why string) {
 	}
 	switch o.Op {
 	case "post":
-		why = a.post(o, failed)
+		reports := o.Report != "" && a.only[o.Report]
+		if o.Report != "" && !reports {
+			why = "posts with a report that isn't one of its tools for the bot alone"
+		} else {
+			why = a.post(o, failed)
+		}
 		if why != "" {
 			a.mu.Lock()
 			a.remember(o.ID)
 			delete(a.failed, o.ID)
+			delete(a.held, o.ID) // never sent: a later read applies them, to nothing
+			l := a.leases[o.Chat]
 			a.mu.Unlock()
+			if reports {
+				r := ext.Report{Op: o.ID, Reason: ext.ReportRefused}
+				if chatPseudonym.MatchString(o.Chat) {
+					r.Chat = o.Chat // else not one the bot gives, such as a typo: left out
+				}
+				a.report(r, l.Chat, o.Report, nil)
+			}
 		}
 		return why
 	case "react":
@@ -247,6 +267,8 @@ func (a *addon) apply(o ext.Op) (why string) {
 		if why := a.react(msg, o.Emoji); why != "" {
 			return "reactions " + why
 		}
+	case "typing":
+		return a.startTyping(o, now)
 	case "unwatch":
 		a.unwatch(o.Chat, o.Watch)
 	case "buttons":
@@ -290,6 +312,42 @@ func (a *addon) reactTo(o ext.Op, now time.Time) (feature.Message, string) {
 	return msg, ""
 }
 
+// maxTyping is the longest a typing op shows the bot typing.
+var maxTyping = 10 * time.Second
+
+// startTyping does a typing op: the bot shows typing in its chat once the
+// addon's posts waiting there have gone, until the addon's next post
+// there, or maxTyping. It needs what a post needs, but isn't counted
+// against the rate.
+func (a *addon) startTyping(o ext.Op, now time.Time) (why string) {
+	a.mu.Lock()
+	l, ok := a.leases[o.Chat]
+	a.mu.Unlock()
+	switch {
+	case !a.cfg.Post:
+		return "typing not allowed: it needs post"
+	case !ok || !now.Before(l.Expires) || !a.allows(l.Chat):
+		return "for a chat without a lease"
+	}
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, typing: true})
+	return ""
+}
+
+// typingOn is typing a typing op started: stop ends it.
+type typingOn struct{ stop func() }
+
+// stopTyping stops the typing a typing op started in the chat whose
+// pseudonym is id, if it is on.
+func (a *addon) stopTyping(id string) {
+	a.mu.Lock()
+	stop := a.typing[id]
+	delete(a.typing, id)
+	a.mu.Unlock()
+	if stop != nil {
+		stop.stop()
+	}
+}
+
 // waitsToPost reports whether the post op called id was dropped and waits
 // to be posted again. a.mu is held.
 func (a *addon) waitsToPost(id string) bool {
@@ -297,17 +355,35 @@ func (a *addon) waitsToPost(id string) bool {
 	return id != "" && failed && !a.sending[id]
 }
 
-// post posts o in its chat, if the addon may. One posted again, after it
-// was dropped, isn't counted against the rate again.
+// post posts o in its chat, if the addon may: one it holds a lease on, or
+// a DM a pass is offered in (offered). One posted again, after it was
+// dropped, isn't counted against the rate again.
 func (a *addon) post(o ext.Op, again bool) (why string) {
 	now := a.now()
 	a.mu.Lock()
 	l, ok := a.leases[o.Chat]
+	of := a.offered(o.Chat, now) // a DM pass offered there: its post may go, and give it
+	if of != nil {
+		// Counted at once, under the lock it was found under, so the
+		// offer isn't forgotten (callEnded's grace) while this is built.
+		of.posts++
+	}
 	a.mu.Unlock()
+	if of != nil {
+		defer func() {
+			if why != "" {
+				a.postDone(of) // refused: not sent under it after all
+			}
+		}()
+	}
+	leased := ok && now.Before(l.Expires)
+	if of != nil {
+		l.Chat, leased = of.dm, true // for this post alone: nothing is leased or kept
+	}
 	switch {
 	case !a.cfg.Post:
 		return "posts not allowed"
-	case !ok || !now.Before(l.Expires) || !a.allows(l.Chat):
+	case !leased || !a.allows(l.Chat):
 		return "for a chat without a lease"
 	}
 	var b64 []string
@@ -315,13 +391,20 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 		b64 = append(b64, im.Data)
 	}
 	out := &outgoing{Post: feature.Post{Chat: l.Chat, Label: a.title, Text: txt.Clamp(a.fill(l.Chat, strings.TrimSpace(o.Text)), maxAnswer), Pictures: a.pictures(a.logFor(l.Chat), b64)},
-		ops: []string{o.ID}, replyTo: o.ReplyTo}
+		ops: []string{o.ID}, replyTo: o.ReplyTo, report: o.Report, offer: of}
 	if o.Audio != nil {
 		clip, err := base64.StdEncoding.DecodeString(o.Audio.Data)
 		if err != nil || o.Audio.MimeType != "audio/mpeg" || len(clip) == 0 || len(clip) > maxPictureBytes {
 			return "audio that isn't an MP3 of at most 2 MB"
 		}
 		out.Audio = clip
+	}
+	if len(o.Buttons) > 0 || o.OnPress != "" {
+		out.Markup, out.tool = a.markup(a.logFor(l.Chat), l.Chat, o.Buttons, o.OnPress)
+	}
+	out.Markup.Silent = o.Silent
+	if why := a.keyboardOf(l.Chat, o, out); why != "" {
+		return why
 	}
 	switch {
 	case out.Text == "" && len(out.Pictures) == 0 && len(out.Audio) == 0:
@@ -333,21 +416,56 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	return ""
 }
 
-// outgoing is a post of the addon's, the ops it carries, and the ID of
-// the post op it replies to, if any.
+// keyboardOf puts o's reply keyboard, or its taking away, on out, in a
+// DM whose network shows one and on a post without buttons; elsewhere it
+// is left off. It is why o's keyboard can't be one, or "".
+func (a *addon) keyboardOf(chat feature.Chat, o ext.Op, out *outgoing) string {
+	switch {
+	case len(o.Keyboard) > maxRows:
+		return fmt.Sprintf("a keyboard of more than %d keys", maxRows)
+	case slices.ContainsFunc(o.Keyboard, func(k string) bool { return !label(k) }):
+		return fmt.Sprintf("a keyboard key that isn't a label (up to %d characters)", maxLabel)
+	case len(o.Keyboard) == 0 && !o.NoKeyboard:
+		return ""
+	}
+	out.keyboard = true // a message of its own, as it sets the chat's keyboard
+	if chat.GroupID != "" || len(out.Markup.Buttons) > 0 || a.host == nil || !a.host.Net(chat).Caps.Keyboard {
+		return ""
+	}
+	for _, k := range o.Keyboard {
+		out.Markup.Keyboard = append(out.Markup.Keyboard, []feature.Key{{Label: k}})
+	}
+	out.Markup.NoKeyboard = len(o.Keyboard) == 0
+	return ""
+}
+
+// outgoing is a post of the addon's, the ops it carries, the ID of the
+// post op it replies to, if any, the tool its buttons' presses call, if
+// it has buttons, its report tool, if it has one, and the DM pass it may
+// give, if one is offered in its chat.
 type outgoing struct {
 	feature.Post
-	ops     []string
-	replyTo string
+	ops      []string
+	replyTo  string
+	tool     string
+	report   string
+	typing   bool   // not a post: typing shown until the next
+	keyboard bool   // sets or takes away the chat's reply keyboard
+	offer    *offer // the DM pass offered in its DM, which its sending, or its report, may give
 }
 
 // fits reports whether p can join o in one post: their pictures, and
 // their texts whole, so a merge never cuts a post that fit on its own.
 // A reply joins no other post, and none joins it, so it stays a message
-// of its own and a later post a new one.
+// of its own and a later post a new one; so does a post with buttons, one
+// with a report, which is one op's alone, and one under a DM pass offered.
 func (o *outgoing) fits(p *outgoing) bool {
-	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 {
-		return false // a reply, or a clip, is a message of its own
+	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" || o.typing || p.typing ||
+		o.report != "" || p.report != "" || o.offer != nil || p.offer != nil || o.keyboard || p.keyboard {
+		return false // a reply, a clip, buttons, a report or a DM pass offered make a message of its own
+	}
+	if o.Markup.Silent != p.Markup.Silent {
+		return false // a post that notifies is never folded into a silent one, or the reverse
 	}
 	size := 0
 	for _, pic := range append(slices.Clone(o.Pictures), p.Pictures...) {
@@ -393,16 +511,38 @@ func (a *addon) send(id string, out *outgoing) {
 // before this one is remembered by now. A reply to a post that was dropped
 // and waits to be posted again waits too, and is posted after it.
 func (a *addon) mail(id string, out *outgoing) {
+	a.stopTyping(id) // a post ends it; so does a new typing op
+	if out.typing {
+		on := &typingOn{a.host.Typing(out.Chat)}
+		a.mu.Lock()
+		a.typing[id] = on
+		a.mu.Unlock()
+		time.AfterFunc(maxTyping, func() {
+			on.stop()
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.typing[id] == on {
+				delete(a.typing, id)
+			}
+		})
+		a.mailNext(id)
+		return
+	}
 	p := out.Post
 	if out.replyTo != "" {
 		a.mu.Lock()
 		pending, retry := a.waitsToPost(out.replyTo), a.failed[out.replyTo].retry
 		if t, ok := a.posted[out.replyTo]; ok && t.Chat == id && a.now().Before(t.Expires) {
 			p.ReplyTo = t.Sent
+		} else if sent, ok := a.pressPosted(id, out.replyTo); ok {
+			p.ReplyTo = sent
 		}
 		a.mu.Unlock()
 		if pending {
 			a.postpone(out.ops, retry)
+			if out.offer != nil {
+				a.postDone(out.offer) // read again later, under the offer if still open
+			}
 			a.mailNext(id)
 			return
 		}
@@ -414,9 +554,44 @@ func (a *addon) mail(id string, out *outgoing) {
 				a.guardPosted(p.Chat, sent)
 			}
 			a.rememberPosted(id, out.ops, sent)
+			if out.tool != "" && len(sent) > 0 {
+				// its buttons are under its last message
+				a.keepPress(pressPost{Chat: p.Chat, Sent: sent[len(sent)-1], Tool: out.tool, Post: out.ops[0],
+					Text: p.Text, Single: len(sent) == 1, Pics: len(p.Pictures) > 0})
+			}
 		}
-		a.sent(a.logFor(p.Chat), out.ops, !dropped)
+		// A post with a report is tried once, unless it was dropped as the
+		// bot stops: that one is posted after the restart, and reported then.
+		report := out.report != "" && (!dropped || !a.host.Stopping())
+		// A DM pass offered is given by the post sent, before the ops held
+		// for it (buttons) are applied, so they go under the pass; or else,
+		// maybe, by its report's answer.
+		if out.offer != nil && !dropped {
+			a.taken(id, out.offer)
+		}
+		a.sent(a.logFor(p.Chat), out.ops, !dropped, report)
+		var of *offer
+		switch {
+		case out.offer == nil:
+		case !dropped:
+			a.postDone(out.offer)
+		case report:
+			of = out.offer
+		default:
+			a.postDone(out.offer)
+		}
+		if report {
+			r := ext.Report{Op: out.ops[0], Chat: id, Sent: !dropped}
+			if dropped {
+				r.Reason = ext.ReportFailed
+			}
+			a.report(r, p.Chat, out.report, of)
+		}
 		a.mailNext(id)
+	}
+	p = a.passOn(p)
+	if out.offer != nil {
+		p.Pass = true // to a DM a pass is offered in (PassHooks.Sends)
 	}
 	a.host.Post(p)
 }
@@ -468,6 +643,20 @@ func (a *addon) rememberPosted(chat string, ops []string, sent []int64) {
 	a.mu.Unlock()
 }
 
+// pressPosted is when the post op postID, with buttons, went out in the
+// chat whose pseudonym is chat, from the presses kept for it: a post with
+// buttons stays a reply's target as long as its buttons work, past
+// postedLife and the last maxPosted. a.mu is held.
+func (a *addon) pressPosted(chat, postID string) (int64, bool) {
+	now := a.now()
+	for _, x := range a.presses {
+		if x.Post == postID && x.ChatID == chat && now.Before(x.Expires) {
+			return x.Sent, true
+		}
+	}
+	return 0, false
+}
+
 // trimPosted forgets the posts that expire soonest past maxPosted. a.mu is
 // held.
 func (a *addon) trimPosted() {
@@ -484,10 +673,13 @@ func (a *addon) trimPosted() {
 
 // sent records that the post carrying ops was sent, or dropped before it
 // was: a dropped one is read and posted again later, until it has been
-// tried maxPostTries times.
-func (a *addon) sent(log logx.L, ops []string, ok bool) {
+// tried maxPostTries times, or at once if once. The buttons ops held for
+// it are applied once it is sent, and dropped with it once it is given
+// up.
+func (a *addon) sent(log logx.L, ops []string, ok, once bool) {
 	now := a.now()
 	given, retries := 0, map[time.Duration]bool{}
+	var held, gone []ext.Op
 	a.mu.Lock()
 	for _, id := range ops {
 		delete(a.sending, id)
@@ -496,28 +688,64 @@ func (a *addon) sent(log logx.L, ops []string, ok bool) {
 		case ok:
 			a.remember(id)
 			delete(a.failed, id)
-		case f.tries+1 >= maxPostTries:
+			held = append(held, a.held[id]...)
+			delete(a.held, id)
+		case once || f.tries+1 >= maxPostTries:
 			a.remember(id)
 			delete(a.failed, id)
-			given++
+			if !once {
+				given++
+			}
+			gone = append(gone, a.held[id]...)
+			delete(a.held, id)
 		default:
 			retry := min(retryDelay<<f.tries, maxRetryDelay)
 			a.failed[id] = failure{f.tries + 1, now.Add(retry)}
 			a.missed, retries[retry] = true, true
 		}
 	}
+	for _, o := range slices.Concat(held, gone) {
+		a.remember(o.ID)
+	}
 	a.settle()
 	settled := len(a.sending) == 0
 	a.mu.Unlock()
+	// Buttons ops held for a post sent are applied now that its buttons
+	// are remembered.
+	for _, o := range held {
+		if why := a.rebutton(o); why != "" {
+			log.Warnf("addon %s: dropped 1 op: %s", a.server, why)
+		}
+	}
 	a.changed()
 	if given > 0 {
 		log.Warnf("addon %s: %d posts dropped: not sent after %d tries", a.server, given, maxPostTries)
+	}
+	if len(gone) > 0 {
+		log.Warnf("addon %s: dropped %d buttons ops: their post was dropped", a.server, len(gone))
 	}
 	for retry := range retries {
 		time.AfterFunc(retry, a.poke)
 	}
 	if settled {
 		a.signalSettled()
+	}
+}
+
+// report queues the call of a post op's report tool with r, for the watch
+// worker: once, within the rate of chat, the post's chat (zero if the
+// addon has no lease on it). A sent post's report's result may start a
+// watch in chat; a failed post's under of, a DM pass offered in its DM,
+// may give the pass.
+func (a *addon) report(r ext.Report, chat feature.Chat, tool string, of *offer) {
+	log := a.logFor(chat)
+	select {
+	case a.matches <- match{msg: feature.Message{Chat: chat}, tool: tool, at: a.now(), report: &r, offer: of, log: log}:
+	default:
+		log.Warnf("addon %s: watch queue full, a post's report dropped", a.server)
+		if of != nil {
+			a.postDone(of)
+		}
 	}
 }
 

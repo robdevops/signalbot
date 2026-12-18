@@ -189,14 +189,12 @@ func Register(h feature.Host) error {
 				return "", false
 			})
 		}
-		h.OnEvent(func(ctx context.Context, e feature.Event) string {
-			for _, a := range k.addons {
-				if a.reacted(ctx, e) {
-					break
-				}
+		h.OnEvent(k.event)
+		if slices.ContainsFunc(k.addons, func(a *addon) bool { return a.cfg.DMFromGroups }) {
+			if err := h.OnPassed(feature.PassHooks{Passed: k.passed, Sends: k.sends, Message: k.passMessage, Press: k.passPress, Event: k.passEvent}); err != nil {
+				logx.Errorf("addons' DM passes are off: %v", err)
 			}
-			return ""
-		})
+		}
 		h.Go(k.run)
 	}
 	return nil
@@ -389,7 +387,14 @@ type botInfo struct {
 	networks []string // every network, when on more than one
 	addon    bool     // the server has an addon block: offer what addons get
 	buttons  bool     // a network of the bot's shows buttons under a post
+	keyboard bool     // a network of the bot's shows a DM's reply keyboard
 	sample   bool     // the addon may ask the bot's model: offer sampling
+	// dmFromGroups is the addon's dm_from_groups: a group command's
+	// context may carry the sender's DM
+	dmFromGroups bool
+	// openRouter is the model's API being OpenRouter's, the only one where
+	// a sampling request's "no reasoning" can turn reasoning off for sure
+	openRouter bool
 }
 
 // initialize performs the MCP handshake, as self, offering signalbot's
@@ -398,7 +403,8 @@ type botInfo struct {
 // server said of itself.
 func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	caps := map[string]any{"experimental": map[string]any{
-		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons},
+		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons, Keyboard: self.addon && self.keyboard, NoReasoning: self.sample && self.openRouter, Reports: self.addon,
+			DMFromGroups: self.addon && self.dmFromGroups},
 	}}
 	if self.sample {
 		caps["sampling"] = map[string]any{}
@@ -480,7 +486,7 @@ func modelName(server, tool string) string {
 // run addons as plain servers; each addon started joins it.
 func start(ctx context.Context, h feature.Host, path string, servers map[string]server, k *keeper, again *reruns, fd *feeds) error {
 	info := h.Info()
-	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons}
+	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons, keyboard: info.Caps.Keyboard, openRouter: info.Provider == "openrouter"}
 	if len(info.Networks) > 1 {
 		base.networks = info.Networks
 	}
@@ -507,6 +513,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			// Sampling only where it can be answered: with a model, and
 			// addon features on.
 			self.addon, self.sample = true, cfg.Addon.Model != nil && info.Model != "" && k != nil
+			self.dmFromGroups = cfg.Addon.DMFromGroups && k != nil
 		}
 		var c conn = &httpConn{url: cfg.URL, headers: cfg.Headers, client: httpx.Client(2), bot: self}
 		var gt *gate
@@ -559,6 +566,9 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			a.host, a.changed, a.dirty = h, k.changed, c.(*stdioConn).updated
 			a.networks = len(info.Networks) > 1
 			a.restore(k.doc.Addons[name])
+			if a.cfg.DMFromGroups && slices.Contains(a.cfg.Chats, "all") {
+				logx.Warnf("MCP server %s: dm_from_groups with chats \"all\" gives no DM pass: only people <NETWORK>_DM_USERS lets DM the bot get the DM; list the groups or channels by ID", name)
+			}
 			gt.open(a)
 			k.addons = append(k.addons, a)
 		}
@@ -784,6 +794,9 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		logx.Warnf("MCP server %s: chat command skipped: %v", server, err)
 		return ""
 	}
+	if c.Direct && a != nil {
+		a.cmds[name] = run // what a DM pass lets its holder run
+	}
 	if c.Fallback && c.Direct && a == nil {
 		fallback := func(ctx context.Context, m feature.Message, word, args string) feature.Action {
 			switch {
@@ -814,6 +827,9 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		}
 		h.Describe(alias, "") // the menus list the command once, by its own name
 		aliases = append(aliases, "/"+alias)
+		if c.Direct && a != nil {
+			a.cmds[alias] = run
+		}
 	}
 	if c.Direct && plain != nil && plain.again != nil {
 		plain.again.add(plain, name, c)
@@ -1000,5 +1016,7 @@ type toolResult struct {
 		React   string         `json:"io.github.robdevops.signalbot/react"`   // an emoji to put on the message
 		Buttons [][]ext.Button `json:"io.github.robdevops.signalbot/buttons"` // a direct command's, under its answer
 		OnPress string         `json:"io.github.robdevops.signalbot/onPress"` // the tool their presses call
+		// LinkOffered, a failed DM post's report's: the addon offered the DM link instead
+		LinkOffered bool `json:"io.github.robdevops.signalbot/linkOffered"`
 	} `json:"_meta"`
 }

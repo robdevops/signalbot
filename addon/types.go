@@ -29,7 +29,7 @@ const (
 // the _meta keys on a call (the context), a tool (who may call it), a
 // result (a watch to start, a reaction to put on the message, buttons
 // under the answer and the tool their presses call) and a sampling request
-// (the chat that pays).
+// (the chat that pays, and whether to reason).
 const (
 	KeyAddon      = Vendor + "addon"
 	KeyContext    = Vendor + "context"
@@ -39,9 +39,13 @@ const (
 	KeyButtons    = Vendor + "buttons"
 	KeyOnPress    = Vendor + "onPress"
 	KeyChat       = Vendor + "chat"
+	KeyReasoning  = Vendor + "reasoning"
 	// KeyScheduled is in a plain server's direct call's _meta, true, when
 	// a schedule made the call rather than a person typing the command.
 	KeyScheduled = Vendor + "scheduled"
+	// KeyLinkOffered is a report call's result's _meta key
+	// (ResultMeta.LinkOffered).
+	KeyLinkOffered = Vendor + "linkOffered"
 	// KeyFallback is in a plain server's direct call's _meta, true, when the
 	// call is the bot's catch-all for a /word no command takes (a chat
 	// command's "fallback"): the word is first in the text, and an empty
@@ -62,6 +66,23 @@ type Capability struct {
 	// (Telegram, Discord, Slack); on several networks, any of them. The bot
 	// leaves them off in a chat whose network has none.
 	Buttons bool `json:"buttons,omitempty"`
+	// NoReasoning is the bot's, with sampling where its model's API can
+	// turn reasoning off (OpenRouter's): a sampling request's _meta may ask
+	// for no reasoning (SampleMeta.Reasoning).
+	NoReasoning bool `json:"noReasoning,omitempty"`
+	// Reports is the bot's: a post op may name a report tool (Op.Report),
+	// called once the post has been sent, or won't be. A bot without it
+	// (older) ignores Op.Report and tries the post as any other, so send
+	// one only to a bot that offers it (Server.Reports).
+	Reports bool `json:"reports,omitempty"`
+	// DMFromGroups is the bot's, offered only to an addon whose block has
+	// dm_from_groups: a group direct command's or press's context may
+	// carry the sender's DM (Context.DM) and the network's DM link
+	// (Context.DMLink).
+	DMFromGroups bool `json:"dmFromGroups,omitempty"`
+	// Keyboard is the bot's: a network of its shows a DM's reply keyboard
+	// (Telegram), which a post op may set (Op.Keyboard).
+	Keyboard bool `json:"keyboard,omitempty"`
 }
 
 // Context is the message a call the bot makes came from, in the call's
@@ -84,6 +105,47 @@ type Context struct {
 	// see. On a bot on several networks, Server.Buttons is any of them;
 	// this is the chat's own.
 	Buttons bool `json:"buttons,omitempty"`
+	// Keyboard is whether this chat is a DM on a network with a reply
+	// keyboard (Telegram), which a post op may set (Op.Keyboard).
+	Keyboard bool `json:"keyboard,omitempty"`
+	// DM is a group direct command's or press's, with the addon block's
+	// dm_from_groups (Server.DMFromGroups): c_…, the pseudonym of the
+	// sender's (or presser's) DM with the bot, the Chat the addon sees
+	// when they write there, leased to the addon for 24 hours as the
+	// call's own chat is, so it may post there, such as to go on with
+	// what the command started where the group isn't disturbed. Post
+	// there with a report (Op.Report): the network may refuse a first DM
+	// (on Telegram until the person has started the bot; on Discord if
+	// they turned off DMs from the server's members). Someone the bot's
+	// <NETWORK>_DM_USERS doesn't let DM it gets one only in a group or
+	// channel the addon block's chats lists by ID (never "all"), or a
+	// topic or thread in one, and then it is
+	// offered, not yet leased: a DM pass, with which what they send there
+	// reaches this addon alone (its direct commands, buttons and
+	// watches), for 24 hours from their last use of it, is given only if
+	// the addon uses the DM: a post op to DM, read from the outbox while
+	// the call runs or within 15 seconds after it, is sent there, or it
+	// isn't sent and the post's report call's result says the addon
+	// offered them DMLink instead (ResultMeta.LinkOffered). Otherwise
+	// nothing of it is kept, and a later post there is dropped. So post
+	// there with a report, during the call. Once they hold a pass, each
+	// use renews it, and DM is leased as for anyone else.
+	// Absent where the bot may not DM them, in a DM, for a message a
+	// schedule delivered, and in every other call.
+	DM string `json:"dm,omitempty"`
+	// DMLink is a group direct command's or press's, with dm_from_groups,
+	// whether or not DM is there: a link that opens a DM with the bot,
+	// where the network has one; "" elsewhere (Signal), where the addon
+	// says it in words. For telling someone how to reach the bot when a
+	// DM couldn't be sent, or DM is absent. On Telegram it is
+	// https://t.me/<bot>, which opens the bot's chat with its Start
+	// button; add ?start=<command> (letters, digits and _, as Telegram
+	// allows) and pressing Start sends /<command> there, so the person
+	// needn't type it. On Discord it is https://discord.com/users/<bot
+	// id>, the bot's profile, with its Message button. On Slack it is
+	// https://slack.com/app_redirect?app=<app id>&team=<workspace id>,
+	// the bot's App Home, whose Messages tab is its DM.
+	DMLink string `json:"dmLink,omitempty"`
 }
 
 // Watch is what a direct command's result asks for, in its _meta under
@@ -141,7 +203,12 @@ type Result struct {
 
 // ResultMeta is what a result asks of the bot besides its content.
 type ResultMeta struct {
-	Watch *Watch `json:"io.github.robdevops.signalbot/watch,omitempty"` // a direct command's only
+	// Watch, a direct command's, an OnPress call's, a watch's call's, or a
+	// sent post's report call's, in that call's chat (a report's: the
+	// post's): one with the ID of a live watch in the chat replaces it,
+	// keeping the addon's messages it knows, so a game can keep its watch
+	// going.
+	Watch *Watch `json:"io.github.robdevops.signalbot/watch,omitempty"`
 	React string `json:"io.github.robdevops.signalbot/react,omitempty"` // a watch's call's only: an emoji for the message it took
 	// Buttons, a direct command's only: at most 5 rows of 5 under the
 	// answer's last message, where the chat's network shows them (the
@@ -152,11 +219,24 @@ type ResultMeta struct {
 	// the bot alone, called with each press, with Press as its arguments
 	// and the presser's context in _meta.
 	OnPress string `json:"io.github.robdevops.signalbot/onPress,omitempty"`
+	// Toast, an OnPress call's: with no content, shown to the presser for
+	// a moment (at most 200 characters), the post left as it was; such as
+	// why the press can't be done. An addon's press says so in its text.
+	Toast string `json:"io.github.robdevops.signalbot/toast,omitempty"`
+	// LinkOffered, a report call's only, for a post to a group context's
+	// DM (Context.DM) that the network didn't take (Report.Reason
+	// ReportFailed): true when the addon, instead, has offered the person
+	// a way into that DM: the context's DMLink, or, on a network with
+	// none, words saying how to open it, such as in a post to the group.
+	// For someone the bot's <NETWORK>_DM_USERS doesn't let DM it, this is
+	// what gives the DM pass the DM was for, as a post sent to the DM
+	// does; with neither, no pass is given. Ignored on any other call.
+	LinkOffered bool `json:"io.github.robdevops.signalbot/linkOffered,omitempty"`
 }
 
 // Button is a button under a direct command's answer.
 type Button struct {
-	Label     string `json:"label"`               // what it shows: 1 to 32 characters, with no space around them
+	Label     string `json:"label"`               // what it shows: 1 to 40 characters, with no space around them
 	Data      string `json:"data"`                // what a press passes to OnPress: 1 to 64 bytes
 	Highlight bool   `json:"highlight,omitempty"` // shown highlighted where the network can, such as the choice shown now
 }
@@ -175,29 +255,93 @@ func Text(s string) Result { return Result{Content: []Content{{Type: "text", Tex
 
 // Op is one thing an addon's outbox asks the bot to do.
 type Op struct {
-	ID      string  `json:"id"`
-	Op      string  `json:"op"`                // "post", "react", "unwatch" or "buttons"
-	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's or reaction-to-a-post's chat pseudonym
+	ID string `json:"id"`
+	// Op is "post", "react", "unwatch", "buttons" or "typing": the bot shown
+	// typing in Chat, once the addon's posts waiting there have gone, until
+	// its next post there or 10 seconds at most, such as before a line of a
+	// story; it needs what a post needs.
+	Op      string  `json:"op"`
+	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's, typing op's or reaction-to-a-post's chat pseudonym
 	Text    string  `json:"text,omitempty"`    // a post's, with {u_…} placeholders the bot fills in with names; or a buttons op's: its answer's new text
 	Images  []Image `json:"images,omitempty"`  // a post's: at most 2, 2 MB in all
 	Ref     string  `json:"ref,omitempty"`     // a reaction's message: a context's ref; or else Post
 	Emoji   string  `json:"emoji,omitempty"`   // a reaction's
-	Watch   string  `json:"watch,omitempty"`   // the ID of the watch an unwatch ends, or whose answer a buttons op is for
+	Watch   string  `json:"watch,omitempty"`   // the ID of the watch an unwatch ends, or whose answer a buttons op is for (or Post)
 	ReplyTo string  `json:"replyTo,omitempty"` // a post's: the ID of an earlier post of the addon's in the same chat, which it is sent as a reply to
 	Audio   *Audio  `json:"audio,omitempty"`   // a post's: one clip to play, MP3, at most 2 MB
 	// Post is a reaction's, in place of Ref: the ID of an earlier post of
 	// the addon's in Chat, as ReplyTo names it, so the bot reacts to its
-	// own message, such as ⏰ on a question whose time runs out.
+	// own message, such as ⏰ on a question whose time runs out. Or a
+	// buttons op's, in place of Watch: the post whose buttons it replaces.
 	Post string `json:"post,omitempty"`
-	// Buttons is a buttons op's: at most 5 rows of 5 that replace the
-	// buttons under the addon's direct answer whose result started Watch
-	// in Chat and had buttons, its presses still calling its OnPress and
+	// Buttons is a post's: at most 5 rows of 5 under it, by the same rules
+	// as ResultMeta.Buttons, with OnPress; a post with buttons is a message
+	// of its own. Or a buttons op's: at most 5 rows of 5 that replace the
+	// buttons under the addon's direct answer whose result started Watch,
+	// or its post op Post, in Chat, its presses still calling its OnPress and
 	// its text kept unless the op has Text, which replaces it (filled in
 	// and clamped as a post's, and kept by later buttons ops), such as a lobby's Start once enough players have joined.
-	// An answer the bot doesn't remember, such as after a restart or where
-	// its network shows no buttons, is left as it is.
+	// An answer the bot doesn't remember, such as one sent where its
+	// network shows no buttons, is left as it is; so is one after a
+	// restart, which keeps its buttons but not its text, unless the op has
+	// Text.
 	Buttons [][]Button `json:"buttons,omitempty"`
+	// OnPress is a post's, with Buttons and only with them: one of the
+	// addon's tools for the bot alone, called as ResultMeta.OnPress is.
+	OnPress string `json:"onPress,omitempty"`
+	// Silent is a post's: sent without a notification where the network
+	// can (Telegram, Discord); elsewhere it notifies as any post. A silent
+	// post and one that isn't are never merged.
+	Silent bool `json:"silent,omitempty"`
+	// Report is a post's: one of the addon's tools for the bot alone,
+	// called once the post has been sent, or won't be, with Report as its
+	// arguments, such as to react to a command once its answer went to
+	// another chat, or say something else when it didn't. A post with a
+	// report is tried once, never again later, and never merged with
+	// another post. Send it only to a bot whose Capability has Reports.
+	Report string `json:"report,omitempty"`
+	// Keyboard is a post's, in a DM on a network with a reply keyboard
+	// (Context.Keyboard, Capability.Keyboard): the DM's keyboard from this
+	// post on, a key a row, at most 5 keys, each a label as a button's.
+	// Pressing a key sends its label as the person's message, as if typed,
+	// so it reaches the addon as any message would, such as through a
+	// watch. A post with Buttons can't carry it, as a message has one or
+	// the other: the keyboard is left off. Elsewhere it is left off, and
+	// the post is sent without it. NoKeyboard is a post's: the DM's
+	// keyboard taken away, such as once its question is answered; it
+	// takes away any keyboard, the bot's own too.
+	Keyboard   []string `json:"keyboard,omitempty"`
+	NoKeyboard bool     `json:"noKeyboard,omitempty"`
 }
+
+// Report is the arguments of a post's Report tool: the post op's ID, its
+// chat, and whether it was sent. When it wasn't, Reason says why:
+// ReportRefused or ReportFailed; treat any other as not sent. A report
+// call has no context in its _meta, since no one did anything; its
+// result may start a watch in Chat when Sent (ResultMeta.Watch), may say,
+// when a DM failed, that the addon offered the DM link instead
+// (ResultMeta.LinkOffered), and is otherwise ignored.
+type Report struct {
+	Op string `json:"op"` // the post op's ID
+	// Chat is c_…, the post's chat: always there when Sent; absent on a
+	// refused post whose chat isn't a pseudonym at all, such as a typo.
+	Chat   string `json:"chat,omitempty"`
+	Sent   bool   `json:"sent"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Report reasons.
+const (
+	// ReportRefused: the bot wouldn't send it, such as with no post
+	// permission, no lease on its chat, over the rate, or empty.
+	ReportRefused = "refused"
+	// ReportFailed: the network didn't take it, such as a first DM to
+	// someone it won't let the bot message (on Telegram, someone who never
+	// started the bot; on Discord, someone who turned off DMs from the
+	// server's members), a chat no longer reachable, a full mailbox, or an
+	// outage.
+	ReportFailed = "failed"
+)
 
 // Audio is a clip in a post, sent to play, with no title of its own: on
 // Telegram a voice message, on Signal an attachment named clip.mp3.
@@ -241,7 +385,18 @@ type SampleRequest struct {
 // SampleMeta is a sampling request's _meta.
 type SampleMeta struct {
 	Chat string `json:"io.github.robdevops.signalbot/chat"` // c_…, the chat that pays, one the addon may post in now
+	// Reasoning "none" (ReasoningNone) asks the bot's model to answer
+	// without reasoning: faster and cheaper, for a short classification.
+	// "" or any other value leaves the bot's own setting, so a request can
+	// lower reasoning, never raise it. A bot whose capability has
+	// noReasoning (Server.NoReasoning) takes it; one without (older, or on
+	// an API that can't turn reasoning off) ignores it and reasons as set,
+	// as it also does for a model whose reasoning can't be turned off.
+	Reasoning string `json:"io.github.robdevops.signalbot/reasoning,omitempty"`
 }
+
+// ReasoningNone is SampleMeta.Reasoning asking for no reasoning.
+const ReasoningNone = "none"
 
 // SampleMessage is one message of a sampling request: what the user or the
 // assistant said.

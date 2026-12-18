@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 	"time"
+
+	"github.com/robdevops/signalbot/internal/feature"
 )
 
 // The permissions that make someone a server's admin or mod, as Discord
@@ -85,6 +87,18 @@ func (c *Client) mayDM(ctx context.Context, uid string) bool {
 
 // refuseDM logs a DM refused, by its sender's ID only, once per sender.
 func (c *Client) refuseDM(uid string) { c.refused.Log(prefix + uid) }
+
+// RefuseDM logs a DM the core refused, as no DM pass's hook took it, as
+// the gate logs one.
+func (c *Client) RefuseDM(chat feature.Chat) { c.refused.Log(chat.User) }
+
+// passed reports whether the DM of uid, whom DISCORD_DM_USERS refuses,
+// holds a DM pass now (Watch.Passed): what they send there is then handed
+// on marked Pass, for the pass's holder alone. It never blocks.
+func (c *Client) passed(uid string) bool {
+	p := c.pass.Load()
+	return uid != "" && p != nil && (*p)(feature.Chat{User: prefix + uid})
+}
 
 // serverRoles reports whether uid is an admin or a mod of any server the
 // bot is in, by their server-wide permissions (@everyone's and their

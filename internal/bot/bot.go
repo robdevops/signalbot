@@ -81,8 +81,14 @@ type Network interface {
 
 // Watch is what the network should look out for, set once before Run.
 type Watch struct {
-	Events   bool      // a feature has an OnEvent hook
+	Events   bool      // a feature has an OnEvent hook, or a DM pass's Event hook
 	Commands []Command // the commands features registered
+	// Passed, if set, says whether a DM whose person the DM gate refuses
+	// holds a DM pass now (feature.PassHooks): the network then hands on
+	// what they send there, a message, edit, press or reaction, marked
+	// Pass, instead of refusing it. It never blocks. nil: no feature gives
+	// passes.
+	Passed func(feature.Chat) bool
 }
 
 // Command is a command a feature registered: its name, lowercase, without
@@ -132,8 +138,9 @@ type Bot struct {
 	stores     []string          // the names of the saved states features opened
 	events     []func(context.Context, feature.Event) string
 	presses    []func(context.Context, feature.Press) (string, bool)
-	now        func() time.Time // the clock history and the budget go by
-	keys       *keyboards       // each DM's reply keyboard
+	pass       feature.PassHooks // OnPassed's; Passed nil: none
+	now        func() time.Time  // the clock history and the budget go by
+	keys       *keyboards        // each DM's reply keyboard
 }
 
 // New makes the bot on net and reads what the model can do, so features
@@ -190,7 +197,11 @@ func (b *Bot) Run() {
 	for _, n := range b.commands.Names() {
 		cmds = append(cmds, Command{Name: n, About: b.about[n], Hidden: b.unlisted[n]})
 	}
-	b.net.Watch(Watch{Events: len(b.events) > 0, Commands: cmds})
+	w := Watch{Events: len(b.events) > 0 || b.pass.Event != nil, Commands: cmds}
+	if b.pass.Passed != nil {
+		w.Passed = b.passed
+	}
+	b.net.Watch(w)
 	b.net.Run(b.ctx, b.handle)
 	b.stopTimers()
 	b.running.Wait()
@@ -236,12 +247,12 @@ func (b *Bot) handle(r Received) {
 	case Chatter:
 		b.overhear(b.chatCtx(r.Message.Chat), r.Message)
 	case Happened:
-		if len(b.events) > 0 { // with no hook, nothing would read it
+		if r.Event.Pass && b.pass.Event != nil || !r.Event.Pass && len(b.events) > 0 { // with no hook, nothing would read it
 			b.post(r)
 		}
 	case Pressed:
 		r.Answer = onceAnswer(r.Answer)
-		if len(b.presses) == 0 { // with no hook, nothing would take it
+		if r.Press.Pass && b.pass.Press == nil || !r.Press.Pass && len(b.presses) == 0 { // with no hook, nothing would take it
 			r.Answer("")
 			return
 		}
@@ -415,7 +426,8 @@ func abandon(rs []Received) {
 // messages are answered together, as one turn, so "actually" and "forget
 // it" get one reply that sees both; each run stays within one message's
 // picture limits. On its own goes a message a hook acts on (a command or
-// an answer), a delivered one, a post, the bot's reactions, a press, and one that
+// an answer), a delivered one, a post, the bot's reactions, a press, a
+// message a DM pass let in (to the pass's hooks alone), and one that
 // waited for the bot's ID and was not addressed after all. A panic loses
 // only the message or turn that caused it, and nothing new starts once
 // shutdown begins; a post left waiting then, or a hook's answer not yet
@@ -451,7 +463,11 @@ func (b *Bot) work(rs []Received) {
 			var p Incoming
 			switch r := r.(type) {
 			case Happened:
-				alone(func() { b.event(ctx, r.Event) })
+				if r.Event.Pass {
+					alone(func() { b.passEvent(ctx, r.Event) })
+				} else {
+					alone(func() { b.event(ctx, r.Event) })
+				}
 				return
 			case Posted:
 				alone(func() { b.delivered(ctx, r.Message) })
@@ -464,7 +480,11 @@ func (b *Bot) work(rs []Received) {
 				alone(func() { b.react(r) })
 				return
 			case Pressed:
-				alone(func() { b.pressed(ctx, r) })
+				if r.Press.Pass {
+					alone(func() { b.passPress(ctx, r) })
+				} else {
+					alone(func() { b.pressed(ctx, r) })
+				}
 				r.Answer("") // if shutdown began first
 				return
 			case Incoming:
@@ -475,6 +495,8 @@ func (b *Bot) work(rs []Received) {
 			msg, ok := b.load(ctx, p)
 			switch {
 			case !ok:
+			case msg.Pass: // never batched, overheard or shown to the model
+				alone(func() { b.passMessage(ctx, msg) })
 			case !msg.Addressed:
 				alone(func() { b.overhear(ctx, msg) })
 			default:
@@ -581,23 +603,27 @@ func merge(msgs []feature.Message) (feature.Message, string) {
 func (b *Bot) load(ctx context.Context, r Incoming) (feature.Message, bool) {
 	key := r.Chat.Key()
 	l := logx.Ctx(ctx)
-	msg, ok := r.Load(ctx, func(name, id string) { b.chats.Learn(key, name, id) })
+	var names [][2]string // learnt once it is known not to be a pass's, which never reaches the model
+	msg, ok := r.Load(ctx, func(name, id string) { names = append(names, [2]string{name, id}) })
+	if !msg.Pass {
+		for _, n := range names {
+			b.chats.Learn(key, n[0], n[1])
+		}
+	}
 	if !ok || !msg.Addressed {
 		return msg, ok // only one that arrived before the bot's ID was known can be unaddressed
 	}
 	if msg.Chat.GroupID == "" && msg.Edited == 0 && len(msg.Media) == 0 {
-		if cmd, ok := b.keys.command(key, msg.Text); ok { // a key of the DM's keyboard
+		if cmd, ok := b.keys.command(key, msg.Text); ok && cmd != "" { // a key of the DM's keyboard; an addon's key is its label, as typed
 			msg.Text = cmd
 		}
 	}
-	edit := ""
-	if msg.Edited != 0 {
-		edit = " (edit)"
-	}
-	if msg.Chat.GroupID != "" {
-		l.Infof("received group chat%s", edit)
-	} else {
-		l.Infof("received dm%s", edit)
+	switch {
+	case msg.Pass: // logged once a pass's hook takes it; else the network logs it as refused
+	case msg.Chat.GroupID != "":
+		l.Infof("received group chat%s", editNote(msg))
+	default:
+		l.Infof("received dm%s", editNote(msg))
 	}
 	// Neither a renamed sender nor two different photos are a repeat.
 	id := msg.Sender + "\x00" + msg.Name + "\x00" + msg.Text
@@ -641,6 +667,11 @@ const slowHooks = time.Second
 // typing until they do, as it would while the model answers; quick ones
 // show nothing.
 func (b *Bot) hooked(ctx context.Context, msg feature.Message) feature.Action {
+	return b.hookedBy(ctx, msg, b.onMessage)
+}
+
+// hookedBy is hooked with hooks in place of the OnMessage hooks.
+func (b *Bot) hookedBy(ctx context.Context, msg feature.Message, hooks func(context.Context, feature.Message) feature.Action) feature.Action {
 	var mu sync.Mutex
 	var stop func()
 	done := false
@@ -660,7 +691,7 @@ func (b *Bot) hooked(ctx context.Context, msg feature.Message) feature.Action {
 			stop()
 		}
 	}()
-	act := b.onMessage(ctx, msg)
+	act := hooks(ctx, msg)
 	if act.OnSent != nil {
 		act.OnSent = once(act.OnSent)
 	}

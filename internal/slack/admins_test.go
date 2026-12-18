@@ -433,3 +433,67 @@ func TestDMEditGated(t *testing.T) {
 		t.Fatalf("Alice: %s", got)
 	}
 }
+
+// A DM, slash command, reaction or press from someone SLACK_DM_USERS
+// refuses, whose DM holds a DM pass (Watch.Passed), is handed on marked
+// Pass, decided on the reader or in the slot; without it, refused as ever.
+func TestDMPass(t *testing.T) {
+	logs := captureLogs(t)
+	f := newFake(t)
+	c := connected(f.client(t))
+	c.dm = allow.Parse("") // admins: Alice isn't one, and a lookup decides
+	c.watch.Store(true)
+	holding := true
+	c.Watch(bot.Watch{Events: true, Passed: func(ch feature.Chat) bool { return holding && ch == feature.Chat{User: "slack:" + alice} }})
+	c.mu.Lock()
+	c.noteIM(alice, "D0ALICEDM1")
+	c.mu.Unlock()
+	loaded := func(rs []bot.Received) feature.Message {
+		t.Helper()
+		if len(rs) != 1 {
+			t.Fatalf("got %+v", rs)
+		}
+		m, ok := rs[0].(bot.Incoming).Load(context.Background(), func(string, string) {})
+		if !ok {
+			t.Fatal("refused")
+		}
+		return m
+	}
+	if m := loaded(c.events(dmFrom(alice, 1))); !m.Pass || !m.Addressed { // in the slot
+		t.Fatalf("a passed DM %+v", m)
+	}
+	if m := loaded(c.events(dmFrom(alice, 2))); !m.Pass { // on the reader, known refused
+		t.Fatalf("a passed DM, decided on the reader %+v", m)
+	}
+	slash := envelope{Type: "slash_commands", EnvelopeID: "e1", Payload: json.RawMessage(`{"command":"/story","channel_id":"D0ALICEDM1","user_id":"` + alice + `"}`)}
+	if m := loaded(c.events(slash)); !m.Pass || m.Text != "/story" {
+		t.Fatalf("a passed slash command %+v", m)
+	}
+	react := func() []bot.Received {
+		return c.events(ev(`{"type":"reaction_added","user":"` + alice + `","reaction":"thumbsup","item_user":"UBOT00001","item":{"type":"message","channel":"D0ALICEDM1","ts":"1700000100.000001"}}`))
+	}
+	press := func() []bot.Received {
+		return c.events(envelope{Type: "interactive", Payload: json.RawMessage(`{"type":"block_actions","user":{"id":"` + alice + `","name":"alice"},"channel":{"id":"D0ALICEDM1"},
+			"container":{"message_ts":"1700000100.000001"},"actions":[{"value":"x"}]}`)})
+	}
+	if rs := react(); len(rs) != 1 || !rs[0].(bot.Happened).Event.Pass {
+		t.Fatalf("a passed reaction %+v", rs)
+	}
+	if rs := press(); len(rs) != 1 || !rs[0].(bot.Pressed).Press.Pass {
+		t.Fatalf("a passed press %+v", rs)
+	}
+	if strings.Contains(logs.String(), "a DM from") {
+		t.Fatalf("logged %q", logs)
+	}
+	c.RefuseDM(feature.Chat{User: "slack:" + alice})
+	if !strings.Contains(logs.String(), "Slack: a DM from slack:"+alice+" ignored: SLACK_DM_USERS doesn't allow it") {
+		t.Fatalf("RefuseDM logged %q", logs)
+	}
+	holding = false
+	if got := load(t, c.events(dmFrom(alice, 3))); got != "none" {
+		t.Fatalf("a DM with no pass: %s", got)
+	}
+	if len(react()) != 0 || len(press()) != 0 {
+		t.Fatal("a reaction or press with no pass handed on")
+	}
+}
