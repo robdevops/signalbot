@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"regexp"
 	"slices"
@@ -57,12 +58,14 @@ type rpcMsg struct {
 		Message string `json:"message"`
 	} `json:"error"`
 	Envelope *envelope `json:"envelope"` // in a receive's params
+	Account  string    `json:"account"`  // in a receive's params: the number it came to
 	tooLong  bool      // the response was skipped, being over maxLine
 }
 
 // Client is a JSON-RPC client for a signal-cli daemon socket.
 type Client struct {
 	addr         string
+	account      string        // SIGNAL_ACCOUNT: the number every request names, or "" for signal-cli's only one
 	dm           allow.Policy  // who may DM the bot (SIGNAL_DM_USERS)
 	groupIDs     groupSet      // the groups the bot answers in (SIGNAL_GROUP_IDS)
 	ignored      ignored       // the unlisted groups a message was ignored in, logged once each
@@ -91,7 +94,8 @@ type Client struct {
 // New makes the client its settings say: SIGNALCLI_SOCKET, host:port
 // (signal-cli's daemon --tcp on this host by default) or a unix socket path,
 // SIGNAL_DM_USERS, who may DM the bot: by default a group's admins, and
-// SIGNAL_GROUP_IDS, the groups it answers in: by default any.
+// SIGNAL_GROUP_IDS, the groups it answers in: by default any, and
+// SIGNAL_ACCOUNT, the number the bot is when signal-cli serves several.
 func New(test *config.Test) *Client {
 	addr := config.Env("SIGNALCLI_SOCKET", "127.0.0.1:7583")
 	dm := allow.Parse(config.Env("SIGNAL_DM_USERS", ""))
@@ -99,6 +103,7 @@ func New(test *config.Test) *Client {
 		log.Warnf("DMs are off: SIGNAL_DM_USERS is none; the bot answers only in groups")
 	}
 	c := newClient(addr, dm, test)
+	c.account = strings.TrimSpace(config.Env("SIGNAL_ACCOUNT", ""))
 	c.groupIDs = parseGroups(config.Env("SIGNAL_GROUP_IDS", "all"))
 	c.report.Store(true) // once connected, the groups it is in
 	switch {
@@ -293,6 +298,9 @@ func (c *Client) dispatch(line []byte, handle func(bot.Received)) {
 		if json.Unmarshal(m.Params, &p) != nil || p.Envelope == nil {
 			return
 		}
+		if c.account != "" && p.Account != "" && p.Account != c.account {
+			return // another bot's: signal-cli serves several numbers
+		}
 		if r, ok := c.event(p.Envelope); ok {
 			handle(r)
 		}
@@ -328,6 +336,9 @@ func unmatched(m *rpcMsg) {
 // connection, so that Run reconnects.
 func (c *Client) write(id int64, method string, params any) error {
 	req := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+	if c.account != "" && method != "listAccounts" {
+		params = WithAccount(params, c.account)
+	}
 	if params != nil {
 		req["params"] = params
 	}
@@ -380,7 +391,8 @@ func (c *Client) call(ctx context.Context, method string, params, out any) error
 	}
 }
 
-// listAccounts returns the account's ACI, else its number.
+// listAccounts returns the account's ACI, else its number: SIGNAL_ACCOUNT's,
+// or the first signal-cli lists.
 func (c *Client) listAccounts(ctx context.Context) (string, error) {
 	var accts []struct {
 		Number string `json:"number"`
@@ -389,10 +401,35 @@ func (c *Client) listAccounts(ctx context.Context) (string, error) {
 	if err := c.call(ctx, "listAccounts", nil, &accts); err != nil {
 		return "", err
 	}
+	if c.account != "" {
+		for _, a := range accts {
+			if a.Number == c.account {
+				return cmp.Or(a.ACI, a.Number), nil
+			}
+		}
+		return "", errors.New("SIGNAL_ACCOUNT isn't an account signal-cli has registered")
+	}
 	if len(accts) == 0 || cmp.Or(accts[0].ACI, accts[0].Number) == "" {
 		return "", errors.New("no account registered")
 	}
 	return cmp.Or(accts[0].ACI, accts[0].Number), nil
+}
+
+// WithAccount is params with "account" added, which signal-cli needs on every
+// request when its daemon serves several numbers. params is nil, a map, or a
+// struct that encodes as a JSON object; a map is copied, not changed.
+func WithAccount(params any, account string) any {
+	out := map[string]any{}
+	switch p := params.(type) {
+	case nil:
+	case map[string]any:
+		maps.Copy(out, p)
+	default:
+		b, _ := json.Marshal(p)
+		_ = json.Unmarshal(b, &out)
+	}
+	out["account"] = account
+	return out
 }
 
 // Media fetches msg.Media[i] from signal-cli, waiting at most 15s: an image
