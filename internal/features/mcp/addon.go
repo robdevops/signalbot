@@ -222,7 +222,8 @@ func addonEnv(prefix, stateDir string) []string {
 	// A blank <prefix>STATE_DIR counts as unset, as the bot's own settings do.
 	own := strings.TrimSpace(os.Getenv(prefix+"STATE_DIR")) != ""
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, prefix) {
+		// StoryEngine uses this one setting outside its usual STORY_ namespace.
+		if !strings.HasPrefix(kv, prefix) && !(prefix == "STORY_" && strings.HasPrefix(kv, "STORYENGINE_KEYBOARD=")) {
 			continue
 		}
 		if !own && stateDir != "" && strings.HasPrefix(kv, prefix+"STATE_DIR=") {
