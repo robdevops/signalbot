@@ -119,7 +119,12 @@ func checkedRows(btns [][]ext.Button, limit int) (feature.Markup, string) {
 				return feature.Markup{}, "two buttons with the same data"
 			}
 			seen[b.Data] = true
-			out = append(out, feature.Button{Label: b.Label, Data: b.Data, Highlight: b.Highlight})
+			var style string
+			switch b.Style {
+			case ext.ButtonSuccess, ext.ButtonDanger:
+				style = string(b.Style)
+			}
+			out = append(out, feature.Button{Label: b.Label, Data: b.Data, Highlight: b.Highlight, Style: style})
 		}
 		mk.Buttons = append(mk.Buttons, out)
 	}

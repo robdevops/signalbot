@@ -236,11 +236,20 @@ type ResultMeta struct {
 	LinkOffered bool `json:"io.github.robdevops.signalbot/linkOffered,omitempty"`
 }
 
+// ButtonStyle requests a semantic color where supported.
+type ButtonStyle string
+
+const (
+	ButtonSuccess ButtonStyle = "success"
+	ButtonDanger  ButtonStyle = "danger"
+)
+
 // Button is a button under a direct command's answer.
 type Button struct {
-	Label     string `json:"label"`               // what it shows: 1 to 40 characters, with no space around them
-	Data      string `json:"data"`                // what a press passes to OnPress: 1 to 64 bytes
-	Highlight bool   `json:"highlight,omitempty"` // shown highlighted where the network can, such as the choice shown now
+	Label     string      `json:"label"`               // what it shows: 1 to 40 characters, with no space around them
+	Data      string      `json:"data"`                // what a press passes to OnPress: 1 to 64 bytes
+	Highlight bool        `json:"highlight,omitempty"` // shown highlighted where the network can, such as the choice shown now
+	Style     ButtonStyle `json:"style,omitempty"`     // takes precedence over Highlight where supported
 }
 
 // Press is the arguments of a result's OnPress tool when one of its

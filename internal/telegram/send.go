@@ -217,8 +217,13 @@ func inlineKeyboard(buttons [][]feature.Button) map[string]any {
 	for i, row := range buttons {
 		for _, b := range row {
 			btn := map[string]string{"text": b.Label, "callback_data": b.Data}
-			if b.Highlight {
-				btn["style"] = "primary"
+			switch b.Style {
+			case "success", "danger":
+				btn["style"] = b.Style
+			default:
+				if b.Highlight {
+					btn["style"] = "primary"
+				}
 			}
 			rows[i] = append(rows[i], btn)
 		}

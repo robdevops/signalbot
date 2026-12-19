@@ -364,7 +364,10 @@ func actions(buttons [][]feature.Button) []any {
 		for j, b := range row[:min(len(row), 5)] {
 			el := map[string]any{"type": "button", "text": map[string]any{"type": "plain_text", "text": txt.Clamp(cmp.Or(b.Label, "·"), 75), "emoji": true},
 				"action_id": "b" + strconv.Itoa(i) + "_" + strconv.Itoa(j), "value": b.Data}
-			if b.Highlight {
+			switch {
+			case b.Style == "danger":
+				el["style"] = "danger"
+			case b.Style == "success" || b.Highlight:
 				el["style"] = "primary"
 			}
 			els = append(els, el)
