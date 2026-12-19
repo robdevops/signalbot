@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -37,6 +38,7 @@ func TestDMAddonProcess(t *testing.T) {
 	}
 	var ops []ext.Op
 	group, link := "", ""
+	picturePost := ""
 	queue := func(o ext.Op) {
 		o.ID = "op" + strconv.Itoa(len(ops))
 		ops = append(ops, o)
@@ -70,7 +72,7 @@ func TestDMAddonProcess(t *testing.T) {
 					"experimental": map[string]any{ext.KeyAddon: map[string]int{"version": 1}}}}
 		case "tools/list":
 			var tools []any
-			for _, name := range []string{"story", "lobby", "pressed", "report"} {
+			for _, name := range []string{"story", "lobby", "picture", "pressed", "report"} {
 				tools = append(tools, map[string]any{"name": name, "inputSchema": map[string]string{"type": "object"}, "_meta": bot})
 			}
 			result = map[string]any{"tools": tools}
@@ -87,8 +89,18 @@ func TestDMAddonProcess(t *testing.T) {
 			case "lobby":
 				result = ext.Result{Content: []ext.Content{{Type: "text", Text: "Lobby"}},
 					Meta: &ext.ResultMeta{Buttons: [][]ext.Button{{{Label: "Join", Data: "join"}}}, OnPress: "pressed"}}
+			case "picture":
+				picturePost = "op" + strconv.Itoa(len(ops))
+				queue(ext.Op{Op: "post", Chat: c.Chat, Text: "A garden.", Images: []ext.Image{{MimeType: "image/png", Data: base64.StdEncoding.EncodeToString(scenarioPNG())}},
+					OnPress: "pressed", Buttons: [][]ext.Button{{{Label: "Keep", Data: "keep"}}}})
 			case "pressed":
-				result = ext.Text("Joined")
+				var press ext.Press
+				json.Unmarshal(p.Arguments, &press)
+				if press.Press == "keep" {
+					queue(ext.Op{Op: "buttons", Chat: c.Chat, Post: picturePost, Text: "A garden.", Buttons: [][]ext.Button{{{Label: "✓ Keep", Data: "keep", Highlight: true}}}})
+				} else {
+					result = ext.Text("Joined")
+				}
 			case "report":
 				var r ext.Report
 				json.Unmarshal(p.Arguments, &r)
