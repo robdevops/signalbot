@@ -276,7 +276,8 @@ func (b *Bot) Post(p feature.Post) {
 		p.Label, p.Audio, p.ReplyTo = "", nil, 0
 	}
 	switch {
-	case b.closing.Load(), p.Text == "" && len(p.Pictures) == 0 && len(p.Audio) == 0:
+	case b.closing.Load(), p.Text == "" && len(p.Pictures) == 0 && len(p.Audio) == 0 &&
+		(p.Edit == 0 || len(p.Markup.Buttons) == 0):
 		p.OnSent(nil, true)
 	default:
 		b.post(Outgoing{Post: p})

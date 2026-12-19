@@ -95,6 +95,13 @@ func TestEditPost(t *testing.T) {
 	if r := <-got; !slices.Equal(r.sent, []int64{5001}) || r.dropped {
 		t.Fatalf("OnSent %+v", r)
 	}
+	h.b.Post(feature.Post{Chat: chat, Edit: 5001, Markup: mk, OnSent: onSent})
+	if r := <-got; !slices.Equal(r.sent, []int64{5001}) || r.dropped {
+		t.Fatalf("buttons-only edit OnSent %+v", r)
+	}
+	if s := h.nextSend(); s.edit != 5001 || s.text != "" || len(s.markup.Buttons) != 1 {
+		t.Fatalf("buttons-only edit %+v", s)
+	}
 	h.net.fail.Store(true)
 	h.b.Post(feature.Post{Chat: chat, Text: "again", Edit: 5001, OnSent: onSent})
 	if r := <-got; r.sent != nil || r.dropped {

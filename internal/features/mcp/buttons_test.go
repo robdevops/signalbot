@@ -416,12 +416,22 @@ func TestButtonsOp(t *testing.T) {
 	}
 	posts[3].OnSent([]int64{101}, false)
 
-	// An answer with pictures: the op is dropped.
+	// A picture's buttons can be edited where the network supports media edits.
 	a.mu.Lock()
 	a.presses[0].Pics = true
 	a.mu.Unlock()
 	if why := a.apply(ext.Op{ID: "p", Op: "buttons", Chat: chat, Watch: "lobby1", Buttons: start}); why != "buttons ops for an answer with pictures" || len(h.Posts()) != 4 {
 		t.Errorf("pictures: %q, %d posts", why, len(h.Posts()))
+	}
+
+	h.Bot.Caps.EditMedia = true
+	if why := a.apply(ext.Op{ID: "p2", Op: "buttons", Chat: chat, Watch: "lobby1", Text: "Leave the caption alone.", Buttons: start}); why != "" {
+		t.Fatalf("picture buttons dropped: %s", why)
+	}
+	posts = h.Posts()
+	if len(posts) != 5 || posts[4].Edit != 101 || posts[4].Text != "" || len(posts[4].Pictures) != 0 ||
+		len(posts[4].Markup.Buttons) == 0 {
+		t.Fatalf("picture edit must carry only buttons: %+v", posts)
 	}
 
 	// Where the network shows no buttons (Signal), the answer was never
