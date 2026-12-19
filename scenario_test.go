@@ -513,6 +513,7 @@ func TestScenarioLoggedValuesCannotForgeLines(t *testing.T) {
 // no request to signal-cli.
 func TestScenarioUnaddressedMessagesAreNeverLogged(t *testing.T) {
 	h := startBot(t, world{Contacts: map[string]string{idBob: "Bob"}})
+	h.waitLog("Signal: groups (") // logged once the bot has started, at its own pace: not one of these
 	lines, calls := len(h.logLines()), len(h.methods())
 	replyToBob := inGroup("I agree with that")
 	replyToBob.Quote = &quoteOf{Author: idBob, Text: "lunch at noon?"}

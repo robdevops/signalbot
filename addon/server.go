@@ -70,6 +70,7 @@ type Server struct {
 	asked        int64                  // the last request's sequence number
 	pending      map[string]chan answer // the requests to the bot awaiting an answer, by ID
 	logs         []logParams            // Log's lines before Run, sent once it starts
+	flushing     bool                   // Run is still sending logs, so Log queues behind them
 }
 
 // logParams is notifications/message's params: a log line for the bot's
@@ -90,7 +91,8 @@ func (s *Server) Log(level, text string) {
 	p := logParams{Level: level, Data: text}
 	s.mu.Lock()
 	w := s.wire
-	if w == nil {
+	if w == nil || s.flushing {
+		w = nil
 		s.logs = append(s.logs, p)
 		if len(s.logs) > maxEarlyLogs {
 			s.logs = s.logs[1:]
@@ -461,14 +463,22 @@ func (s *Server) Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	notified := make(chan struct{})
+	// The lines logged before Run go first, in order: a Log while they are
+	// being sent joins the queue behind them, and is sent from here too.
 	s.mu.Lock()
 	s.wire = w
-	early := s.logs
-	s.logs = nil
-	s.mu.Unlock()
-	for _, p := range early {
-		w.send(notification{JSONRPC: "2.0", Method: "notifications/message", Params: p})
+	s.flushing = true
+	for len(s.logs) > 0 {
+		early := s.logs
+		s.logs = nil
+		s.mu.Unlock()
+		for _, p := range early {
+			w.send(notification{JSONRPC: "2.0", Method: "notifications/message", Params: p})
+		}
+		s.mu.Lock()
 	}
+	s.flushing = false
+	s.mu.Unlock()
 	defer func() {
 		cancel() // first, so the calls in flight stop
 		s.mu.Lock()
