@@ -419,12 +419,16 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 // keyboardOf puts o's reply keyboard, or its taking away, on out, in a
 // DM whose network shows one and on a post without buttons; elsewhere it
 // is left off. It is why o's keyboard can't be one, or "".
+const maxAddonReplyKey = 128
+
 func (a *addon) keyboardOf(chat feature.Chat, o ext.Op, out *outgoing) string {
 	switch {
 	case len(o.Keyboard) > maxRows:
 		return fmt.Sprintf("a keyboard of more than %d keys", maxRows)
-	case slices.ContainsFunc(o.Keyboard, func(k string) bool { return !label(k) }):
-		return fmt.Sprintf("a keyboard key that isn't a label (up to %d characters)", maxLabel)
+	case slices.ContainsFunc(o.Keyboard, func(k string) bool {
+		return k == "" || strings.TrimSpace(k) != k || utf8.RuneCountInString(k) > maxAddonReplyKey
+	}):
+		return fmt.Sprintf("a keyboard key that isn't a label (up to %d characters)", maxAddonReplyKey)
 	case len(o.Keyboard) == 0 && !o.NoKeyboard:
 		return ""
 	}

@@ -472,6 +472,9 @@ func (a *addon) context(m feature.Message, at time.Time) ext.Context {
 	if a.host != nil {
 		c.Buttons = a.host.Net(m.Chat).Caps.Buttons
 		c.Keyboard = m.Chat.GroupID == "" && a.host.Net(m.Chat).Caps.Keyboard
+		if c.Keyboard {
+			c.KeyboardMax = maxAddonReplyKey
+		}
 	}
 	if m.Edited != 0 {
 		c.Edited = c.Sent

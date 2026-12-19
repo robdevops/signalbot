@@ -108,6 +108,8 @@ type Context struct {
 	// Keyboard is whether this chat is a DM on a network with a reply
 	// keyboard (Telegram), which a post op may set (Op.Keyboard).
 	Keyboard bool `json:"keyboard,omitempty"`
+	// KeyboardMax is the maximum length of an add-on reply key in characters.
+	KeyboardMax int `json:"keyboardMax,omitempty"`
 	// DM is a group direct command's or press's, with the addon block's
 	// dm_from_groups (Server.DMFromGroups): c_…, the pseudonym of the
 	// sender's (or presser's) DM with the bot, the Chat the addon sees
