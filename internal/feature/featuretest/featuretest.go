@@ -41,6 +41,7 @@ type Host struct {
 	mu        sync.Mutex
 	read      []string
 	messages  []func(context.Context, feature.Message) feature.Action
+	repeats   []func(feature.Message) bool
 	fallback  func(context.Context, feature.Message, string, string) feature.Action
 	turns     []func(context.Context, feature.Message) feature.Additions
 	events    []func(context.Context, feature.Event) string
@@ -76,6 +77,19 @@ var _ feature.Host = (*Host)(nil)
 
 // New is a Host with no settings.
 func New() *Host { return &Host{Settings: map[string]string{}} }
+
+func (h *Host) OnRepeat(fn func(feature.Message) bool) {
+	h.repeats = append(h.repeats, fn)
+}
+
+func (h *Host) AcceptsRepeat(m feature.Message) bool {
+	for _, fn := range h.repeats {
+		if fn(m) {
+			return true
+		}
+	}
+	return false
+}
 
 func (h *Host) OnMessage(fn func(context.Context, feature.Message) feature.Action) {
 	h.mu.Lock()

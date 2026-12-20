@@ -413,6 +413,9 @@ type Host interface {
 	// Action that isn't zero, counting only what applies to the message,
 	// wins.
 	OnMessage(func(context.Context, Message) Action)
+	// OnRepeat registers a read-only predicate for messages a feature can
+	// take even when their content matches an earlier message.
+	OnRepeat(func(Message) bool)
 	// OnTurn adds to the model's request for the addressed message being
 	// answered.
 	OnTurn(func(context.Context, Message) Additions)

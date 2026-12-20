@@ -328,6 +328,42 @@ func (a *addon) takes(w *watch, m feature.Message) bool {
 	return w.re.MatchString(m.Text)
 }
 
+// watchesReply checks whether the watch machinery would claim this text,
+// without renewing a watch or enqueueing a reply.
+func (a *addon) watchesReply(m feature.Message) bool {
+	if m.Text == "" || !a.allows(m.Chat) {
+		return false
+	}
+	now := a.now()
+	key := m.Chat.Key()
+	a.mu.Lock()
+	live := slices.Clone(a.watches[key])
+	a.mu.Unlock()
+	if len(live) == 0 && m.Edited == 0 {
+		return false
+	}
+	_, tool, _ := a.replyWatch(m, live, now)
+	return tool != ""
+}
+
+func (a *addon) replyWatch(m feature.Message, live []*watch, now time.Time) (claimKey, string, int64) {
+	c := claimKey{m.Chat.Key(), a.userID(m.Chat, m.Sender), m.Timestamp}
+	if m.Edited != 0 {
+		a.mu.Lock()
+		old, ok := a.claims[c]
+		a.mu.Unlock()
+		if ok && now.Before(old.Expires) {
+			return c, old.Tool, old.Got
+		}
+	}
+	for _, w := range live {
+		if now.Before(w.Until) && (m.Edited == 0 || m.Timestamp >= w.Since) && a.takes(w, m) {
+			return c, w.Tool, 0
+		}
+	}
+	return c, "", 0
+}
+
 // claim is the Action for m if one of the addon's watches takes it: Done,
 // with m sent to the watch worker. So is an edit of a message one took. An
 // addressed message that quotes the pictures of a watch with a guard, even
@@ -351,20 +387,8 @@ func (a *addon) claim(ctx context.Context, m feature.Message) feature.Action {
 	if m.Text == "" || len(live) == 0 && m.Edited == 0 {
 		return a.guard(m, live, now)
 	}
-	c := claimKey{key, a.userID(m.Chat, m.Sender), m.Timestamp}
-	got := match{msg: m, at: now, log: logx.Ctx(ctx)}
-	if m.Edited != 0 {
-		a.mu.Lock()
-		if old, ok := a.claims[c]; ok && now.Before(old.Expires) {
-			got.tool, got.first = old.Tool, old.Got
-		}
-		a.mu.Unlock()
-	}
-	for _, w := range live {
-		if got.tool == "" && now.Before(w.Until) && (m.Edited == 0 || m.Timestamp >= w.Since) && a.takes(w, m) {
-			got.tool = w.Tool
-		}
-	}
+	c, tool, first := a.replyWatch(m, live, now)
+	got := match{msg: m, at: now, log: logx.Ctx(ctx), tool: tool, first: first}
 	if got.tool == "" {
 		return a.guard(m, live, now)
 	}

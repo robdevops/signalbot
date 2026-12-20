@@ -26,6 +26,10 @@ func (b *Bot) OnMessage(fn func(context.Context, feature.Message) feature.Action
 	b.messages = append(b.messages, fn)
 }
 
+func (b *Bot) OnRepeat(fn func(feature.Message) bool) {
+	b.repeats = append(b.repeats, fn)
+}
+
 func (b *Bot) OnTurn(fn func(context.Context, feature.Message) feature.Additions) {
 	b.turns = append(b.turns, fn)
 }
