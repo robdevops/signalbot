@@ -85,7 +85,8 @@ const maxEarlyLogs = 64
 // Log puts a line in the bot's log, at level "debug", "info", "notice",
 // "warning" or "error": what the addon is doing, never what it was sent,
 // as the bot logs it as it is but for names and IDs it knows. Before Run
-// starts the line waits for it; while the bot is gone it is dropped.
+// starts the line waits for it; while the bot is gone it is dropped. The
+// bot logs at most 20 a minute, and only how many it left out past that.
 func (s *Server) Log(level, text string) {
 	p := logParams{Level: level, Data: text}
 	s.mu.Lock()
