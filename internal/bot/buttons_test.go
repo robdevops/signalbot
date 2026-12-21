@@ -95,6 +95,13 @@ func TestEditPost(t *testing.T) {
 	if r := <-got; !slices.Equal(r.sent, []int64{5001}) || r.dropped {
 		t.Fatalf("OnSent %+v", r)
 	}
+	h.b.Post(feature.Post{Chat: chat, Edit: 5001, Markup: mk, OnSent: onSent})
+	if r := <-got; !slices.Equal(r.sent, []int64{5001}) || r.dropped {
+		t.Fatalf("buttons-only edit OnSent %+v", r)
+	}
+	if s := h.nextSend(); s.edit != 5001 || s.text != "" || len(s.markup.Buttons) != 1 {
+		t.Fatalf("buttons-only edit %+v", s)
+	}
 	h.net.fail.Store(true)
 	h.b.Post(feature.Post{Chat: chat, Text: "again", Edit: 5001, OnSent: onSent})
 	if r := <-got; r.sent != nil || r.dropped {
@@ -154,12 +161,22 @@ func TestKeyboard(t *testing.T) {
 	if s := h.nextSend(); s.text != "ok" {
 		t.Fatalf("with the keyboard taken away, answered %q", s.text)
 	}
-	// An addon's key, with no command, is sent as its label, as if typed.
-	h.b.Post(feature.Post{Chat: alice, Text: "Left or right?", Markup: feature.Markup{Keyboard: [][]feature.Key{{{Label: "Go left"}}}}})
+	// An addon's key, with no command, is sent as its label, as if typed;
+	// its keyboard takes away the one kept, and its labels are never saved.
+	h.b.Post(feature.Post{Chat: alice, Text: "Pick one", Markup: feature.Markup{Keyboard: keys}})
+	h.nextSend()
+	h.b.Post(feature.Post{Chat: alice, Text: "Left or right?", Markup: feature.Markup{Keyboard: [][]feature.Key{{{Label: "Go left"}, {Label: "🌧 Rain"}}}}})
 	h.nextSend()
 	h.receive(dm("Go left"))
 	if s := h.nextSend(); s.text != "ok" {
 		t.Fatalf("a key with no command, answered %q", s.text)
+	}
+	h.receive(dm("🌧 Rain"))
+	if s := h.nextSend(); s.text != "ok" {
+		t.Fatalf("under an addon's keyboard, the old key answered %q", s.text)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "keyboards.json")); err != nil || strings.Contains(string(data), "Go left") || strings.Contains(string(data), "Rain") {
+		t.Fatalf("saved %s, %v", data, err)
 	}
 	h.b.Shutdown(time.Second)
 
@@ -170,6 +187,41 @@ func TestKeyboard(t *testing.T) {
 	h.receive(dm("Now"))
 	if s := h.nextSend(); s.text != "ok" {
 		t.Fatalf("on a network without keyboards, answered %q", s.text)
+	}
+}
+
+// Keys with no command that an earlier version saved stand for nothing,
+// and are dropped from the file the first time it is read.
+func TestKeyboardDropsSavedLabels(t *testing.T) {
+	dir := t.TempDir()
+	alice := feature.Chat{User: aliceID}
+	bob := feature.Chat{User: bobID}
+	saved := map[string]map[string]string{
+		hashKey(alice.Key()): {"Go left": "", "Now": "/rain"},
+		hashKey(bob.Key()):   {"Go right": ""},
+	}
+	if err := newKeyboards(dir).doc.Save(saved); err != nil {
+		t.Fatal(err)
+	}
+	h := start(t, options{buttons: true, cfg: func(c *config.Config) { c.StateDir = dir }, features: func(b *Bot) {
+		b.Command("rain", func(_ context.Context, _ feature.Message, args string) feature.Action {
+			return feature.Action{Answer: "rain " + args}
+		})
+	}})
+	h.receive(dm("Go left"))
+	if s := h.nextSend(); s.text != "ok" {
+		t.Fatalf("a saved label with no command, answered %q", s.text)
+	}
+	h.receive(dm("Now"))
+	if s := h.nextSend(); s.text != "rain " {
+		t.Fatalf("a saved key, answered %q", s.text)
+	}
+	var left map[string]map[string]string
+	if _, err := newKeyboards(dir).doc.Load(&left); err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 || len(left[hashKey(alice.Key())]) != 1 {
+		t.Fatalf("left on disk %v", left)
 	}
 }
 

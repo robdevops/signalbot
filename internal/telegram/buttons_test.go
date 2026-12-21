@@ -215,9 +215,11 @@ func TestAnswerPress(t *testing.T) {
 
 // A highlighted button is sent in Telegram's "primary" style, blue.
 func TestHighlightedButton(t *testing.T) {
-	kb := inlineKeyboard([][]feature.Button{{{Label: "On", Data: "a", Highlight: true}, {Label: "Off", Data: "b"}}})
+	kb := inlineKeyboard([][]feature.Button{{{Label: "On", Data: "a", Highlight: true}, {Label: "Off", Data: "b"},
+		{Label: "Yes", Data: "c", Style: "success", Highlight: true}, {Label: "No", Data: "d", Style: "danger"}}})
 	rows := kb["inline_keyboard"].([][]map[string]string)
-	if rows[0][0]["style"] != "primary" || rows[0][1]["style"] != "" {
+	if rows[0][0]["style"] != "primary" || rows[0][1]["style"] != "" ||
+		rows[0][2]["style"] != "success" || rows[0][3]["style"] != "danger" {
 		t.Fatalf("%+v", rows)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -121,5 +122,41 @@ func TestTelegramAddonDMPass(t *testing.T) {
 	}
 	if n := len(h.requests()); n != 0 {
 		t.Fatalf("the model was asked %d times", n)
+	}
+}
+
+func TestTelegramAddonHighlightsPictureChoice(t *testing.T) {
+	self, _ := json.Marshal(os.Args[0])
+	cfg := `{"mcpServers":{"game":{"command":` + string(self) + `,"args":["-test.run=^TestDMAddonProcess$","dmaddon"],` +
+		`"chat_commands":{"picture":{"tool":"picture","direct":true}},"addon":{"dms":true,"post":true}}}}`
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := startTelegram(t, map[string]string{"MCP_CONFIG": path})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(h.logText())
+		}
+	})
+
+	h.send("message", tgFromAlice+","+tgInDM+`,"text":"/picture"`)
+	photo := h.waitCalls("sendPhoto", 1)[0]
+	if photo.Params["caption"] != "A garden." || !strings.Contains(fmt.Sprint(photo.Params["reply_markup"]), "keep") {
+		t.Fatalf("sent picture %+v", photo)
+	}
+	h.mu.Lock()
+	h.nextID++
+	update := h.nextID
+	h.mu.Unlock()
+	h.updates <- fmt.Sprintf(`{"update_id":%d,"callback_query":{"id":"photo-choice",%s,"message":{"message_id":%d,"date":%d,%s},"data":"keep"}}`,
+		update, tgFromAlice, photo.ID, time.Now().Unix(), tgInDM)
+
+	edit := h.waitCalls("editMessageReplyMarkup", 1)[0].Params
+	wantMarkup := map[string]any{"inline_keyboard": []any{[]any{map[string]any{
+		"text": "✓ Keep", "callback_data": "keep", "style": "primary",
+	}}}}
+	if edit["message_id"] != float64(photo.ID) || !reflect.DeepEqual(edit["reply_markup"], wantMarkup) {
+		t.Fatalf("button edit %+v", edit)
 	}
 }

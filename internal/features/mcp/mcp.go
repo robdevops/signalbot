@@ -170,6 +170,13 @@ func Register(h feature.Host) error {
 	}
 	keyboard(h, servers)
 	if k != nil && len(k.addons) > 0 {
+		h.OnRepeat(func(m feature.Message) bool {
+			addons := k.addons
+			if m.Pass {
+				addons = k.holders(m.Chat)
+			}
+			return slices.ContainsFunc(addons, func(a *addon) bool { return a.watchesReply(m) })
+		})
 		// After the chat commands, so a command is never a watch's.
 		h.OnMessage(func(ctx context.Context, m feature.Message) feature.Action {
 			for _, a := range k.addons {

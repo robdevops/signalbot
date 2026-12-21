@@ -119,7 +119,12 @@ func checkedRows(btns [][]ext.Button, limit int) (feature.Markup, string) {
 				return feature.Markup{}, "two buttons with the same data"
 			}
 			seen[b.Data] = true
-			out = append(out, feature.Button{Label: b.Label, Data: b.Data, Highlight: b.Highlight})
+			var style string
+			switch b.Style {
+			case ext.ButtonSuccess, ext.ButtonDanger:
+				style = string(b.Style)
+			}
+			out = append(out, feature.Button{Label: b.Label, Data: b.Data, Highlight: b.Highlight, Style: style})
 		}
 		mk.Buttons = append(mk.Buttons, out)
 	}
@@ -148,8 +153,8 @@ func (a *addon) keepPress(p pressPost) {
 // rebutton does a buttons op: it replaces the buttons under the addon's
 // remembered direct answer whose result started o.Watch, or its post op
 // o.Post, in the chat o.Chat names, keeping its onPress, by an edit, within the network's edit
-// limits; and its text too if o has text, filled in and clamped as a
-// post's, which later buttons ops then keep. It returns why the op was dropped, if it was; one
+// limits. For a text-only post, o.Text can also replace the text.
+// Pictures and their captions are kept. It returns why the op was dropped, if it was; one
 // for an answer it doesn't remember, or can't edit now, is done with
 // nothing changed.
 func (a *addon) rebutton(o ext.Op) (why string) {
@@ -172,7 +177,7 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 	}
 	log, caps := a.logFor(p.Chat), a.host.Net(p.Chat).Caps
 	switch {
-	case p.Pics:
+	case p.Pics && !caps.EditMedia:
 		return "buttons ops for an answer with pictures"
 	case !caps.Buttons:
 		return ""
@@ -183,13 +188,16 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 		log.Debugf("MCP server %s: buttons left as they are: past the network's edit limits", a.server)
 		return ""
 	}
-	text := p.Text
-	if t := strings.TrimSpace(o.Text); t != "" {
-		text = txt.Clamp(a.fill(p.Chat, t), maxAnswer)
-	}
-	if text == "" { // its text isn't saved: after a restart, only an op with text can edit it
-		log.Debugf("MCP server %s: buttons left as they are: the answer's text was lost in a restart, and the op has none", a.server)
-		return ""
+	var text string
+	if !p.Pics { // an edit with no content changes only the picture's buttons
+		text = p.Text
+		if t := strings.TrimSpace(o.Text); t != "" {
+			text = txt.Clamp(a.fill(p.Chat, t), maxAnswer)
+		}
+		if text == "" { // its text isn't saved: after a restart, only an op with text can edit it
+			log.Debugf("MCP server %s: buttons left as they are: the answer's text was lost in a restart, and the op has none", a.server)
+			return ""
+		}
 	}
 	a.host.Post(a.passOn(feature.Post{Chat: p.Chat, Text: text, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
 		if dropped || len(sent) == 0 {
@@ -199,7 +207,9 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 		defer a.mu.Unlock()
 		if j := slices.IndexFunc(a.presses, func(x pressPost) bool { return x.Chat == p.Chat && x.Sent == p.Sent }); j >= 0 {
 			x := &a.presses[j]
-			x.Text = text
+			if !p.Pics {
+				x.Text = text
+			}
 			if last := sent[len(sent)-1]; last != x.Sent || len(sent) > 1 { // sent anew
 				x.Sent, x.Single, x.At, x.Edits = last, len(sent) == 1, a.now(), 0
 			} else {

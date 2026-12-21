@@ -128,6 +128,7 @@ type Bot struct {
 	// The hooks and tool groups, in feature order. Features register them
 	// before Run.
 	messages   []func(context.Context, feature.Message) feature.Action
+	repeats    []func(feature.Message) bool
 	fallback   func(context.Context, feature.Message, string, string) feature.Action // the catch-all for /words no command takes; nil if none
 	turns      []func(context.Context, feature.Message) feature.Additions
 	groups     []feature.ToolGroup
@@ -614,7 +615,7 @@ func (b *Bot) load(ctx context.Context, r Incoming) (feature.Message, bool) {
 		return msg, ok // only one that arrived before the bot's ID was known can be unaddressed
 	}
 	if msg.Chat.GroupID == "" && msg.Edited == 0 && len(msg.Media) == 0 {
-		if cmd, ok := b.keys.command(key, msg.Text); ok && cmd != "" { // a key of the DM's keyboard; an addon's key is its label, as typed
+		if cmd, ok := b.keys.command(key, msg.Text); ok && cmd != "" { // a key of the DM's keyboard; an addon's key is its label, as typed, so isn't kept
 			msg.Text = cmd
 		}
 	}
@@ -633,6 +634,16 @@ func (b *Bot) load(ctx context.Context, r Incoming) (feature.Message, bool) {
 	if b.gone(msg) {
 		l.Debugf("ignored a message deleted or edited before it was answered")
 		return msg, false
+	}
+	if _, _, command := feature.ParseCommand(msg.Text); !command &&
+		slices.ContainsFunc(b.repeats, func(accept func(feature.Message) bool) bool { return accept(msg) }) {
+		// Equal text is valid input to a watch. Only deduplicate by the
+		// delivery's identity, using the edit ID for a separate edit.
+		id = fmt.Sprintf("\x00watch\x00%s\x00%d\x00%d", msg.Sender, msg.Timestamp, msg.Edited)
+		if msg.Timestamp == 0 {
+			b.replaced(msg)
+			return msg, true
+		}
 	}
 	if b.chats.Repeat(key, id) {
 		l.Debugf("ignored duplicate")

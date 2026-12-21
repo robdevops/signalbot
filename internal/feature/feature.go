@@ -376,6 +376,7 @@ type Button struct {
 	Label     string
 	Data      string // at most 64 bytes
 	Highlight bool   // shown highlighted where the network can, such as a setting that is on (Telegram: blue)
+	Style     string // "success" or "danger" overrides Highlight
 }
 
 // Key is a key of a DM's reply keyboard: a message of exactly its Label is
@@ -412,6 +413,9 @@ type Host interface {
 	// Action that isn't zero, counting only what applies to the message,
 	// wins.
 	OnMessage(func(context.Context, Message) Action)
+	// OnRepeat registers a read-only predicate for messages a feature can
+	// take even when their content matches an earlier message.
+	OnRepeat(func(Message) bool)
 	// OnTurn adds to the model's request for the addressed message being
 	// answered.
 	OnTurn(func(context.Context, Message) Additions)

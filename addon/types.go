@@ -108,6 +108,8 @@ type Context struct {
 	// Keyboard is whether this chat is a DM on a network with a reply
 	// keyboard (Telegram), which a post op may set (Op.Keyboard).
 	Keyboard bool `json:"keyboard,omitempty"`
+	// KeyboardMax is the maximum length of an add-on reply key in characters.
+	KeyboardMax int `json:"keyboardMax,omitempty"`
 	// DM is a group direct command's or press's, with the addon block's
 	// dm_from_groups (Server.DMFromGroups): c_…, the pseudonym of the
 	// sender's (or presser's) DM with the bot, the Chat the addon sees
@@ -234,11 +236,20 @@ type ResultMeta struct {
 	LinkOffered bool `json:"io.github.robdevops.signalbot/linkOffered,omitempty"`
 }
 
+// ButtonStyle requests a semantic color where supported.
+type ButtonStyle string
+
+const (
+	ButtonSuccess ButtonStyle = "success"
+	ButtonDanger  ButtonStyle = "danger"
+)
+
 // Button is a button under a direct command's answer.
 type Button struct {
-	Label     string `json:"label"`               // what it shows: 1 to 40 characters, with no space around them
-	Data      string `json:"data"`                // what a press passes to OnPress: 1 to 64 bytes
-	Highlight bool   `json:"highlight,omitempty"` // shown highlighted where the network can, such as the choice shown now
+	Label     string      `json:"label"`               // what it shows: 1 to 40 characters, with no space around them
+	Data      string      `json:"data"`                // what a press passes to OnPress: 1 to 64 bytes
+	Highlight bool        `json:"highlight,omitempty"` // shown highlighted where the network can, such as the choice shown now
+	Style     ButtonStyle `json:"style,omitempty"`     // takes precedence over Highlight where supported
 }
 
 // Press is the arguments of a result's OnPress tool when one of its

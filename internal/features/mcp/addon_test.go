@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	ext "github.com/robdevops/signalbot/addon"
 	"github.com/robdevops/signalbot/internal/feature"
@@ -432,6 +433,47 @@ func TestAddonLog(t *testing.T) {
 	c.logMessage([]byte(`{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","data":"slow"}}`))
 	if got, want := log.String(), "<5>MCP server game: loaded 2 stories\n<4>MCP server game: slow\n"; got != want {
 		t.Fatalf("log %q", got)
+	}
+}
+
+// A server's notifications/message are logged at most maxLogLines a
+// minute; the rest are counted, and the count logged with the next minute's
+// first, or when the server exits. A long one is cut whole characters
+// after the names in it are hidden.
+func TestAddonLogFlood(t *testing.T) {
+	var log logx.Buffer
+	t.Cleanup(logx.SetOutput(&log, &log, true))
+	c := &stdioConn{name: "game", prefix: "GAME_", redact: func(s string) string { return strings.ReplaceAll(s, "Alice", "someone") }}
+	msg := func(text string) []byte {
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "notifications/message", "params": map[string]any{"level": "error", "data": text}})
+		return b
+	}
+	const over = 5
+	for i := range maxLogLines + over {
+		c.logMessage(msg("tick " + strconv.Itoa(i)))
+	}
+	if n := strings.Count(log.String(), "MCP server game: tick"); n != maxLogLines || strings.Contains(log.String(), "not logged") {
+		t.Fatalf("%d logged: %q", n, log.String())
+	}
+	c.logStart = c.logStart.Add(-logWindow)                             // a minute later
+	c.logMessage(msg(strings.Repeat("é", maxStderrLine/2-2) + "Alice")) // the name across the cut
+	c.logMessage(msg("Alice" + strings.Repeat("é", maxStderrLine/2)))   // the cut inside a character
+	lines := strings.Split(strings.TrimSuffix(log.String(), "\n"), "\n")
+	if want := "<4>MCP server game: " + strconv.Itoa(over) + " log messages not logged, over " + strconv.Itoa(maxLogLines) + " a minute"; lines[maxLogLines] != want {
+		t.Fatalf("count %q", lines[maxLogLines])
+	}
+	for _, l := range lines[len(lines)-2:] {
+		if !utf8.ValidString(l) || strings.Contains(l, "Ali") || !strings.HasSuffix(l, "…") {
+			t.Fatalf("long line %q", l)
+		}
+	}
+	before := len(log.String())
+	for range maxLogLines - 1 { // two of the minute's are the long lines'
+		c.logMessage(msg("tock"))
+	}
+	c.flushLog()
+	if got := log.String()[before:]; strings.Count(got, "tock") != maxLogLines-2 || !strings.HasSuffix(got, "<4>MCP server game: 1 log message not logged, over 20 a minute\n") {
+		t.Fatalf("at exit %q", got)
 	}
 }
 

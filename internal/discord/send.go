@@ -656,8 +656,15 @@ func components(buttons [][]feature.Button) []map[string]any {
 		var bs []map[string]any
 		for _, b := range row[:min(len(row), 5)] {
 			style := 2
-			if b.Highlight {
-				style = 1
+			switch b.Style {
+			case "success":
+				style = 3
+			case "danger":
+				style = 4
+			default:
+				if b.Highlight {
+					style = 1
+				}
 			}
 			bs = append(bs, map[string]any{"type": 2, "style": style, "label": txt.Clamp(b.Label, 79), "custom_id": b.Data})
 		}

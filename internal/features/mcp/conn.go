@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/robdevops/signalbot/internal/kit/logx"
 )
@@ -91,13 +92,23 @@ type stdioConn struct {
 
 	errLines, errBytes int       // an addon's stderr, since it was last logged
 	errLogged          time.Time // when it was
+
+	logMu      sync.Mutex
+	logStart   time.Time // when the current minute of its notifications/message began
+	logged     int       // its notifications/message logged in that minute
+	logDropped int       // and left out, over maxLogLines
 }
 
 const (
 	// maxLine caps a line from a server; a longer one gets it restarted.
 	maxLine = 4 << 20
-	// maxStderrLine caps what is logged of a line on a server's stderr.
+	// maxStderrLine caps what is logged of a line on a server's stderr,
+	// and of its notifications/message.
 	maxStderrLine = 4 << 10
+	// maxLogLines caps a server's notifications/message logged in
+	// logWindow; the rest are counted, and the count logged once.
+	maxLogLines = 20
+	logWindow   = time.Minute
 	// stopWait is how long a server has to exit after its stdin closes,
 	// and again after SIGTERM, before SIGKILL.
 	stopWait = 2 * time.Second
@@ -183,6 +194,7 @@ func (c *stdioConn) start(ctx context.Context) error {
 			signalGroup(cmd.Process, syscall.SIGKILL)
 		}
 		outR.Close()
+		c.flushLog()
 		<-exited
 		c.mu.Lock()
 		for id, ch := range c.pending {
@@ -639,8 +651,13 @@ func answers(m rpcMsg, id int64) bool {
 }
 
 // logMessage logs a server's notifications/message, at its level: a line
-// it chose to log, unlike its stderr, scrubbed, cut and on one line.
+// it chose to log, unlike its stderr, scrubbed, cut and on one line. At
+// most maxLogLines a minute are logged; the rest are counted, and the
+// count is logged with the next one logged, or when the server exits.
 func (c *stdioConn) logMessage(line []byte) {
+	if !c.mayLog(time.Now()) {
+		return
+	}
 	var p struct {
 		Params struct {
 			Level string          `json:"level"`
@@ -654,8 +671,14 @@ func (c *stdioConn) logMessage(line []byte) {
 	if json.Unmarshal(p.Params.Data, &text) != nil {
 		text = string(p.Params.Data)
 	}
-	text = strings.Join(strings.Fields(text), " ")
-	text = c.redact(text[:min(len(text), maxStderrLine)])
+	text = c.redact(strings.Join(strings.Fields(text), " ")) // whole, so no cut splits a name it hides
+	if len(text) > maxStderrLine {
+		n := maxStderrLine
+		for n > 0 && !utf8.RuneStart(text[n]) {
+			n--
+		}
+		text = text[:n] + "…"
+	}
 	logf := logx.Infof
 	switch p.Params.Level {
 	case "debug":
@@ -668,4 +691,45 @@ func (c *stdioConn) logMessage(line []byte) {
 		logf = logx.Errorf
 	}
 	logf("MCP server %s: %s", c.name, text)
+}
+
+// mayLog says whether a notifications/message that came at now is logged:
+// one of the first maxLogLines in its minute. It logs the count of those
+// left out in the minute before, if any.
+func (c *stdioConn) mayLog(now time.Time) bool {
+	c.logMu.Lock()
+	dropped := 0
+	if now.Sub(c.logStart) >= logWindow {
+		dropped, c.logStart, c.logged, c.logDropped = c.logDropped, now, 0, 0
+	}
+	ok := c.logged < maxLogLines
+	if ok {
+		c.logged++
+	} else {
+		c.logDropped++
+	}
+	c.logMu.Unlock()
+	c.logLeftOut(dropped)
+	return ok
+}
+
+// flushLog logs the count of notifications/message left out since the
+// last count, if any, as the server exits.
+func (c *stdioConn) flushLog() {
+	c.logMu.Lock()
+	dropped := c.logDropped
+	c.logDropped = 0
+	c.logMu.Unlock()
+	c.logLeftOut(dropped)
+}
+
+// logLeftOut logs that n notifications/message were left out, if any.
+func (c *stdioConn) logLeftOut(n int) {
+	unit := "messages"
+	if n == 1 {
+		unit = "message"
+	}
+	if n > 0 {
+		logx.Warnf("MCP server %s: %d log %s not logged, over %d a minute", c.name, n, unit, maxLogLines)
+	}
 }

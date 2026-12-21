@@ -10,7 +10,7 @@
 //
 // SIGNALCLI_SOCKET says where the daemon listens, as for the bot (default
 // 127.0.0.1:7583), and SIGNAL_ACCOUNT which number or ACI to act as when it serves
-// several. The daemon sends every connection the messages it
+// several, unless call's params name an "account". The daemon sends every connection the messages it
 // receives; signalctl skips them unread, so it never prints anyone's text.
 package main
 
@@ -34,12 +34,14 @@ const usage = `usage:
   signalctl blocked                  list blocked people and groups
   signalctl call <method> [params]   send any JSON-RPC request; params is a JSON object
 SIGNALCLI_SOCKET is the daemon's host:port or socket path (default 127.0.0.1:7583).
-SIGNAL_ACCOUNT is the number or ACI (UUID) to act as, when the daemon serves several.`
+SIGNAL_ACCOUNT is the number or ACI (UUID) to act as, when the daemon serves several;
+an "account" in call's params wins, unless it is empty.`
 
 // timeout bounds the whole request, from dialling to the reply.
 var timeout = 15 * time.Second
 
-// account is SIGNAL_ACCOUNT, which every request names when set.
+// account is SIGNAL_ACCOUNT, which every request names when set, unless
+// it names an account of its own.
 var account string
 
 func main() {
@@ -129,8 +131,9 @@ func blocked(addr string, out io.Writer) error {
 func callRaw(addr string, args []string, out io.Writer) error {
 	var params any
 	if len(args) == 2 {
-		if !json.Valid([]byte(args[1])) {
-			return errors.New("params must be JSON, such as '{\"detailed\":true}'")
+		var obj map[string]any
+		if json.Unmarshal([]byte(args[1]), &obj) != nil || obj == nil {
+			return errors.New("params must be a JSON object, such as '{\"detailed\":true}'")
 		}
 		params = json.RawMessage(args[1])
 	}
@@ -160,7 +163,7 @@ func call(addr, method string, params any) (json.RawMessage, error) {
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))
 	req := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
-	if account != "" && method != "listAccounts" {
+	if method != "listAccounts" && (account != "" || params != nil) {
 		params = withAccount(params)
 	}
 	if params != nil {
@@ -199,13 +202,26 @@ func call(addr, method string, params any) (json.RawMessage, error) {
 	return nil, fmt.Errorf("%s: signal-cli closed the connection without answering", method)
 }
 
-// withAccount is params, a JSON object or nil, with "account" added.
+// withAccount is params, a JSON object or nil, naming an account: its
+// own, if it names one, as an account given on the command line wins, or
+// else SIGNAL_ACCOUNT, if set. A UUID is sent in lowercase either way, as
+// the bot sends it; an empty account is no account.
 func withAccount(params any) any {
 	out := map[string]any{}
 	if params != nil {
 		b, _ := json.Marshal(params)
-		_ = json.Unmarshal(b, &out)
+		d := json.NewDecoder(bytes.NewReader(b))
+		d.UseNumber() // a timestamp in params stays exact
+		_ = d.Decode(&out)
 	}
-	out["account"] = strings.ToLower(account)
+	a, _ := out["account"].(string)
+	switch a = strings.TrimSpace(a); {
+	case a != "":
+		out["account"] = strings.ToLower(a)
+	case account != "":
+		out["account"] = strings.ToLower(account)
+	default:
+		delete(out, "account")
+	}
 	return out
 }

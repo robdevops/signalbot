@@ -667,3 +667,32 @@ func TestOneEmojiIsAReaction(t *testing.T) {
 		t.Fatalf("log %q", h.logs.String())
 	}
 }
+
+func TestWatchAllowsRepeatedTextFromDistinctMessages(t *testing.T) {
+	h := start(t, options{features: func(b *Bot) {
+		b.OnRepeat(func(m feature.Message) bool { return m.Text == "choose" })
+		b.OnMessage(func(_ context.Context, m feature.Message) feature.Action {
+			if m.Text == "choose" {
+				return feature.Action{Answer: "choice received"}
+			}
+			return feature.Action{}
+		})
+	}})
+	first := dm("choose")
+	first.Timestamp = 10
+	h.receive(first)
+	if got := h.nextSend().text; got != "choice received" {
+		t.Fatalf("first response %q", got)
+	}
+	h.receive(first)
+	second := first
+	second.Timestamp++
+	h.receive(second)
+	if got := h.nextSend().text; got != "choice received" {
+		t.Fatalf("distinct message with the same text got %q", got)
+	}
+	h.noSend()
+	if !strings.Contains(h.logs.String(), "<7>Fake: ignored duplicate\n") {
+		t.Fatal("the repeated delivery was not ignored")
+	}
+}

@@ -26,6 +26,10 @@ func (b *Bot) OnMessage(fn func(context.Context, feature.Message) feature.Action
 	b.messages = append(b.messages, fn)
 }
 
+func (b *Bot) OnRepeat(fn func(feature.Message) bool) {
+	b.repeats = append(b.repeats, fn)
+}
+
 func (b *Bot) OnTurn(fn func(context.Context, feature.Message) feature.Additions) {
 	b.turns = append(b.turns, fn)
 }
@@ -276,7 +280,8 @@ func (b *Bot) Post(p feature.Post) {
 		p.Label, p.Audio, p.ReplyTo = "", nil, 0
 	}
 	switch {
-	case b.closing.Load(), p.Text == "" && len(p.Pictures) == 0 && len(p.Audio) == 0:
+	case b.closing.Load(), p.Text == "" && len(p.Pictures) == 0 && len(p.Audio) == 0 &&
+		(p.Edit == 0 || len(p.Markup.Buttons) == 0):
 		p.OnSent(nil, true)
 	default:
 		b.post(Outgoing{Post: p})
