@@ -2,10 +2,13 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"strconv"
 	"strings"
@@ -119,4 +122,12 @@ func TestDMAddonProcess(t *testing.T) {
 		write(map[string]any{"jsonrpc": "2.0", "id": *req.ID, "result": result})
 	}
 	os.Exit(0)
+}
+
+// scenarioPNG is a 1×1 PNG. It is here, in a file every build tag
+// compiles, as the add-on scenarios use it whichever networks are in.
+func scenarioPNG() []byte {
+	var buf bytes.Buffer
+	png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	return buf.Bytes()
 }

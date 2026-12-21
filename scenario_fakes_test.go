@@ -1164,13 +1164,6 @@ func (h *harness) checkNoSecretsLogged() {
 
 // --- images -----------------------------------------------------------------------
 
-// scenarioPNG is a 1×1 PNG.
-func scenarioPNG() []byte {
-	var buf bytes.Buffer
-	png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1)))
-	return buf.Bytes()
-}
-
 // noisyPNG is a w by h PNG of noise, which barely compresses: about 4 bytes
 // a pixel.
 func noisyPNG(t *testing.T, w, h int) []byte {
