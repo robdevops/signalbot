@@ -11,7 +11,7 @@ import (
 )
 
 // keyboards are the reply keyboards posts set in DMs: each DM's labels and
-// the commands they stand for. They are saved in keyboards.json, under a
+// the commands they stand for (/keyboard's; an addon's keys stand for none). They are saved in keyboards.json, under a
 // hash of each chat's key, so the file holds no ID as such (a hash could
 // be matched by trying every ID, as budget.json's); it is read when first
 // needed, and a state directory that can't be written keeps them in
@@ -69,13 +69,24 @@ func (k *keyboards) command(key, text string) (string, bool) {
 }
 
 // set makes keys the keyboard of the chat whose key is key, or with none
-// takes it away, and saves them all; l is the chat's network's log.
+// takes it away, and saves them all; l is the chat's network's log. Only
+// keys that stand for a command are kept: an addon's keys are labels
+// alone, sent as typed, so a keyboard of them only takes away the one
+// kept, and its labels are never saved.
 func (k *keyboards) set(l logx.L, key string, keys [][]feature.Key) {
+	m := map[string]string{}
+	for _, row := range keys {
+		for _, key := range row {
+			if key.Command != "" {
+				m[key.Label] = key.Command
+			}
+		}
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.load()
 	h := hashKey(key)
-	if len(keys) == 0 {
+	if len(m) == 0 {
 		if _, ok := k.chats[h]; !ok {
 			return
 		}
@@ -84,12 +95,6 @@ func (k *keyboards) set(l logx.L, key string, keys [][]feature.Key) {
 		if _, ok := k.chats[h]; !ok && len(k.chats) >= maxKeyboards {
 			l.Warnf("a DM's keyboard isn't kept: %d already are", maxKeyboards)
 			return
-		}
-		m := map[string]string{}
-		for _, row := range keys {
-			for _, key := range row {
-				m[key.Label] = key.Command
-			}
 		}
 		k.chats[h] = m
 	}
