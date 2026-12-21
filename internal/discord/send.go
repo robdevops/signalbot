@@ -3,9 +3,11 @@ package discord
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -19,6 +21,7 @@ import (
 	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/img"
 	"github.com/robdevops/signalbot/internal/kit/mdstyle"
+	"github.com/robdevops/signalbot/internal/kit/mp3"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
@@ -188,15 +191,22 @@ type part struct {
 }
 
 // Send posts a reply to chat: its Markdown as Discord's, each @Name in
-// known (name to ID) a mention, split at Discord's limit; the pictures, and
-// the audio clip as an MP3 file, go first, with the reply when it fits in
-// one message; the first message replies to the bot's own message replyTo
-// if it isn't 0 (sent anyway if that message is gone). mk's buttons go on
-// the last message, and with Silent every message is sent without a
+// known (name to ID) a mention, split at Discord's limit. The audio clip,
+// an MP3, goes first as a voice message of its own (postVoice); where it
+// isn't one Discord can play, the voice message is refused (4xx), or the
+// clip and buttons are all there is, it goes instead as a file, clip.mp3,
+// after the pictures; a channel that refuses it as forbidden (403) is sent
+// files for an hour (voiceRetry). A voice message that fails otherwise (a
+// 5xx, a 429 still waiting, a dropped connection) may have gone, so the
+// text and pictures go on without the clip. The pictures go next, with
+// the reply when it fits in one message. The first message replies to the
+// bot's own message replyTo if it isn't 0 (sent anyway if that message is
+// gone). mk's buttons go on the
+// last message, and with Silent every message is sent without a
 // notification. While the core is answering a slash command (Answering),
-// the first message replaces that command's "thinking…"; any other send
-// in the chat is posted as usual. It returns the IDs of the messages sent.
-// A failure is logged.
+// the first message after the voice message replaces that command's
+// "thinking…"; any other send in the chat is posted as usual. It returns
+// the IDs of the messages sent. A failure is logged.
 func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
 	sent = c.post(ch, text, pics, known, replyTo, audio, mk, c.take(ch))
 	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0], http.MethodPut) {
@@ -253,10 +263,19 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 	}
 	msgsOf := c.reply(text, known, true)
 	files := pictures(pics)
-	if len(audio) > 0 && len(files) < maxFiles {
-		files = append(files, upload{name: "clip.mp3", mime: "audio/mpeg", data: audio})
+	clip := upload{name: "clip.mp3", mime: "audio/mpeg", data: audio}
+	var voice *mp3.Info // the clip goes as a voice message: not where it would leave the buttons no message
+	if len(audio) > 0 && (len(msgsOf) > 0 || len(files) > 0 || len(mk.Buttons) == 0) {
+		if info, err := mp3.Scan(audio); err == nil && info.Duration > 0 {
+			voice = &info
+		} else {
+			log.Warnf("the audio clip isn't an MP3 Discord can play as a voice message, so it goes as a file: %v", err)
+		}
 	}
-	if len(msgsOf) == 0 && len(files) == 0 {
+	if len(audio) > 0 && voice == nil && len(files) < maxFiles {
+		files = append(files, clip)
+	}
+	if len(msgsOf) == 0 && len(files) == 0 && voice == nil {
 		log.Warnf("empty reply, nothing sent")
 		return nil
 	}
@@ -266,6 +285,40 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 	if err != nil {
 		log.Errorf("send failed: %v", err)
 		return nil
+	}
+	if voice != nil && !c.mayVoice(chID) {
+		voice = nil
+		if len(files) < maxFiles {
+			files = append(files, clip)
+		}
+	}
+	if voice != nil { // first, in the channel, never as a slash command's answer: that is the text's
+		n, err := c.postVoice(ctx, chID, audio, *voice, replyTo, mk.Silent)
+		var ae *apiError
+		switch {
+		case errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests: // refused: it isn't there
+			if ae.Status == http.StatusForbidden {
+				c.mu.Lock()
+				c.noVoice[chID] = time.Now().Add(voiceRetry)
+				c.mu.Unlock()
+				log.Warnf("a voice message was refused (the bot needs Send Voice Messages there), so for the next %v the channel's audio clips go as files: %v", voiceRetry, err)
+			} else {
+				log.Warnf("a voice message was refused, so the audio clip goes as a file: %v", err)
+			}
+			if len(files) < maxFiles {
+				files = append(files, clip)
+			}
+		case err != nil: // it may have been sent: the rest goes without it
+			log.Errorf("the audio clip's voice message failed, so the post goes on without it: %v", err)
+		default:
+			sent, replyTo = append(sent, n), 0
+			c.mu.Lock()
+			c.noteAuthor(n, prefix+c.selfID())
+			c.mu.Unlock()
+		}
+		if len(msgsOf) == 0 && len(files) == 0 {
+			return sent
+		}
 	}
 	type msg struct {
 		packed
@@ -312,7 +365,7 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 				payload["message_reference"] = map[string]any{"message_id": id(replyTo), "fail_if_not_exists": false}
 			}
 			if mk.Silent {
-				payload["flags"] = 4096
+				payload["flags"] = suppressNotifications
 			}
 			if err = c.send(ctx, http.MethodPost, "/channels/"+chID+"/messages", payload, m.files, &out); err != nil {
 				log.Errorf("send failed: %v", err)
@@ -326,6 +379,63 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 		c.mu.Unlock()
 	}
 	return sent
+}
+
+// voiceRetry is how long a channel that refused a voice message as
+// forbidden is sent its audio clips as files instead, rather than upload
+// each twice, before a voice message is tried there again.
+const voiceRetry = time.Hour
+
+// mayVoice reports whether a voice message may be tried in the channel
+// chID: it hasn't refused one as forbidden in the last voiceRetry.
+func (c *Client) mayVoice(chID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	until, ok := c.noVoice[chID]
+	if ok && time.Now().After(until) {
+		delete(c.noVoice, chID)
+		return true
+	}
+	return !ok
+}
+
+// Discord's message flags.
+const (
+	suppressNotifications = 4096
+	isVoiceMessage        = 8192
+)
+
+// postVoice posts audio, an MP3 of info's length, to the channel chID as a
+// voice message, which Discord plays inline with its waveform: no text,
+// no embeds, the clip its one attachment, replying to the bot's message
+// replyTo if it isn't 0, and without a notification if silent. It returns
+// the message's ID.
+func (c *Client) postVoice(ctx context.Context, chID string, audio []byte, info mp3.Info, replyTo int64, silent bool) (int64, error) {
+	secs := info.Duration.Seconds()
+	n := max(1, min(256, int(secs*10))) // a sample each 100 ms, at most 256 spread over a longer clip
+	flags := isVoiceMessage
+	if silent {
+		flags |= suppressNotifications
+	}
+	payload := map[string]any{
+		"flags": flags,
+		"attachments": []map[string]any{{
+			"id":            "0",
+			"filename":      "voice.mp3",
+			"duration_secs": math.Round(secs*1000) / 1000,
+			"waveform":      base64.StdEncoding.EncodeToString(mp3.Waveform(audio, n)),
+		}},
+	}
+	if replyTo != 0 {
+		payload["message_reference"] = map[string]any{"message_id": id(replyTo), "fail_if_not_exists": false}
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := c.send(ctx, http.MethodPost, "/channels/"+chID+"/messages", payload, []upload{{name: "voice.mp3", mime: "audio/mpeg", data: audio}}, &out); err != nil {
+		return 0, err
+	}
+	return snowflake(out.ID), nil
 }
 
 // reply is text as messages in Discord's Markdown (pack): without a

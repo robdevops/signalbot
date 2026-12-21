@@ -96,17 +96,33 @@ func TestFileName(t *testing.T) {
 	}
 }
 
-// An audio clip goes as an MP3 attachment named only clip.mp3, so its file
-// gives nothing away.
+// An audio clip goes first, as a voice note of its own (voiceNote, with no
+// text), an MP3 attachment named only clip.mp3, so its file gives nothing
+// away; the text and any pictures follow as a message without the flag.
 func TestSendAudio(t *testing.T) {
 	f := newFake(t)
 	c := newClient(f.sock, only(), nil)
 	run(t, c, f)
-	c.Send(feature.Chat{User: aliceID}, "🎵 Song 1", nil, nil, 0, []byte("ID3 clip"), feature.Markup{})
-	eventually(t, "a send", func() bool { return len(f.calls("send")) == 1 })
-	att, _ := f.calls("send")[0]["attachments"].([]any)
-	if len(att) != 1 || att[0] != "data:audio/mpeg;filename=clip.mp3;base64,SUQzIGNsaXA=" {
-		t.Errorf("attachments %v", att)
+	pic := feature.Picture{Data: []byte("\x89PNG\r\n\x1a\n"), Name: "cover"}
+	sent := c.Send(feature.Chat{User: aliceID}, "🎵 Song 1", []feature.Picture{pic}, nil, 0, []byte("ID3 clip"), feature.Markup{})
+	eventually(t, "two sends", func() bool { return len(f.calls("send")) == 2 })
+	voice, rest := f.calls("send")[0], f.calls("send")[1]
+	att, _ := voice["attachments"].([]any)
+	if len(att) != 1 || att[0] != "data:audio/mpeg;filename=clip.mp3;base64,SUQzIGNsaXA=" || voice["voiceNote"] != true || voice["message"] != "" {
+		t.Errorf("voice note %v", voice)
+	}
+	att, _ = rest["attachments"].([]any)
+	if len(att) != 1 || rest["voiceNote"] != nil || rest["message"] != "🎵 Song 1" {
+		t.Errorf("text and picture %v", rest)
+	}
+	if len(sent) != 2 {
+		t.Errorf("sent %v", sent)
+	}
+	// A clip alone is the voice note only.
+	c.Send(feature.Chat{User: aliceID}, "", nil, nil, 0, []byte("ID3 clip"), feature.Markup{})
+	eventually(t, "a third send", func() bool { return len(f.calls("send")) == 3 })
+	if n := len(f.calls("send")); n != 3 || f.calls("send")[2]["voiceNote"] != true {
+		t.Errorf("%d sends, last %v", n, f.calls("send")[n-1])
 	}
 }
 

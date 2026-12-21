@@ -79,6 +79,7 @@ type Client struct {
 	joined     map[string]bool                   // the guilds the bot is in, from the first READY on; nil before
 	startup    []string                          // the first READY's guilds, in its order, until the startup line; nil after
 	arrived    map[string]string                 // the line's label of each of startup's guilds whose GUILD_CREATE came
+	noVoice    map[string]time.Time              // channels where the bot may not send voice messages, until when that is believed
 
 	test *config.Test // nil in production
 }
@@ -149,7 +150,7 @@ func newClient(base, token string, test *config.Test) *Client {
 		people: map[string]string{}, chats: map[string]map[string]string{}, seenIn: map[string]map[string]bool{},
 		channels: map[string]channel{}, guilds: map[string]*guildInfo{}, members: map[string]memberInfo{}, lists: map[string]*memberList{}, left: map[string]bool{}, dms: map[string]string{}, dmUsers: map[string]string{},
 		authors: map[int64]string{}, asked: map[string]map[int64]*interaction{},
-		answering: map[string]int64{}, unanswered: map[string]*interaction{}, botRoles: map[string]string{}, hooks: map[int64]*interaction{},
+		answering: map[string]int64{}, unanswered: map[string]*interaction{}, botRoles: map[string]string{}, hooks: map[int64]*interaction{}, noVoice: map[string]time.Time{},
 		dm: allow.Parse(""), verdicts: map[string]verdict{}, test: test,
 		refused: allow.Refused{Setting: "DISCORD_DM_USERS", L: log}}
 }

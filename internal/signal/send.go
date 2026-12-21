@@ -57,20 +57,32 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 			mime, name, strings.TrimPrefix(mime, "image/"), base64.StdEncoding.EncodeToString(p.Data)))
 		kept = append(kept, attachment{ContentType: mime, Filename: name + "." + strings.TrimPrefix(mime, "image/"), Size: len(p.Data), data: p.Data})
 	}
-	if len(audio) > 0 { // named plainly, so the file gives nothing away
-		attachments = append(attachments, "data:audio/mpeg;filename=clip.mp3;base64,"+base64.StdEncoding.EncodeToString(audio))
-	}
 	msg, ok := prepare(text, c.BotName(), mk.LinkTexts)
 	known = c.withSelf(chat, known)
-	if !ok && len(attachments) == 0 {
+	if !ok && len(attachments) == 0 && len(audio) == 0 {
 		log.Warnf("empty reply, nothing sent")
 		return nil
+	}
+	if len(audio) > 0 { // a voice note of its own, first, as Signal's apps send one; named plainly, so the file gives nothing away
+		clip := []string{"data:audio/mpeg;filename=clip.mp3;base64," + base64.StdEncoding.EncodeToString(audio)}
+		ts, err := c.postVoice(chat, clip, replyTo)
+		if err != nil {
+			log.Errorf("send failed: %v", err)
+			return nil
+		}
+		if ts != 0 {
+			sent = append(sent, ts)
+		}
+		replyTo = 0
+		if !ok && len(attachments) == 0 {
+			return sent
+		}
 	}
 	body := string(msg.Runes)
 	ts, err := c.send(chat, body, mentions(body, known), textStyles(msg), attachments, replyTo)
 	if err != nil {
 		log.Errorf("send failed: %v", err)
-		return nil
+		return sent
 	}
 	if ts != 0 {
 		sent = append(sent, ts)
@@ -160,8 +172,23 @@ func (c *Client) send(chat feature.Chat, text string, mentions, styles, attachme
 // post is send, and with edit an edit of the bot's own message sent then
 // (signal-cli's editTimestamp).
 func (c *Client) post(chat feature.Chat, text string, mentions, styles, attachments []string, quote, edit int64) (int64, error) {
+	return c.postWith(chat, text, mentions, styles, attachments, quote, edit, false)
+}
+
+// postVoice sends attachments, an audio clip, as a voice note
+// (signal-cli's voiceNote), which Signal's apps play inline as one they
+// recorded, with no text, quoting the bot's own message sent at quote if
+// it isn't 0.
+func (c *Client) postVoice(chat feature.Chat, attachments []string, quote int64) (int64, error) {
+	return c.postWith(chat, "", nil, nil, attachments, quote, 0, true)
+}
+
+func (c *Client) postWith(chat feature.Chat, text string, mentions, styles, attachments []string, quote, edit int64, voice bool) (int64, error) {
 	p := target(chat)
 	p["message"] = text
+	if voice {
+		p["voiceNote"] = true
+	}
 	if self := c.self(); quote != 0 && self != "" {
 		p["quoteTimestamp"], p["quoteAuthor"] = quote, self
 	}
