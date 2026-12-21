@@ -661,6 +661,57 @@ func TestEdit(t *testing.T) {
 	}
 }
 
+// After a restart the bot no longer remembers what it put in a message, so
+// an edit of only its buttons reads the message back from Slack, keeps its
+// picture and text as the bot sends them, and replaces the buttons; in a
+// thread it reads the thread's replies. A message Slack doesn't give back
+// isn't edited.
+func TestEditButtonsAfterRestart(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client(t))
+	ch := feature.Chat{GroupID: "slack:" + channel}
+	f.results["conversations.history"] = `"messages":[{"ts":"1700000100.000007","blocks":[
+		{"type":"image","block_id":"i1","slack_file":{"id":"F00000001"},"alt_text":"map","image_url":"https://files.example/x.png","image_width":10,"is_animated":false},
+		{"type":"section","block_id":"s1","text":{"type":"mrkdwn","text":"Pick one","verbatim":false}},
+		{"type":"actions","block_id":"row0","elements":[{"type":"button","value":"old"}]}]}]`
+	got := c.Edit(ch, 1700000100000007, "", nil, nil, feature.Markup{Buttons: [][]feature.Button{{{Label: "B", Data: "b"}}}})
+	if len(got) != 1 {
+		t.Fatalf("edit returned %v", got)
+	}
+	h := f.callsTo("conversations.history")[0].Params
+	if h["channel"] != channel || h["latest"] != "1700000100.000007" || h["oldest"] != "1700000100.000007" || h["inclusive"] != "true" {
+		t.Fatalf("history %v", h)
+	}
+	u := f.callsTo("chat.update")[0].Params
+	b, _ := json.Marshal(u["blocks"])
+	want := `[{"alt_text":"map","slack_file":{"id":"F00000001"},"type":"image"},{"text":{"text":"Pick one","type":"mrkdwn"},"type":"section"},` +
+		`{"block_id":"row0","elements":[{"action_id":"b0_0","text":{"emoji":true,"text":"B","type":"plain_text"},"type":"button","value":"b"}],"type":"actions"}]`
+	if string(b) != want || u["text"] != "Pick one" {
+		t.Fatalf("update %s %v", b, u["text"])
+	}
+	// read once: the next edit uses what it read
+	c.Edit(ch, 1700000100000007, "", nil, nil, feature.Markup{})
+	if n := len(f.callsTo("conversations.history")); n != 1 || len(f.callsTo("chat.update")) != 2 {
+		t.Fatalf("%d reads", n)
+	}
+
+	thread := feature.Chat{GroupID: "slack:" + channel + "/1700000100.000001"}
+	f.results["conversations.replies"] = `"messages":[{"ts":"1700000100.000001","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"First"}}]},
+		{"ts":"1700000100.000009","blocks":[{"type":"image","slack_file":{"id":"F00000002"},"alt_text":"pic"}]}]`
+	if got := c.Edit(thread, 1700000100000009, "", nil, nil, feature.Markup{}); len(got) != 1 {
+		t.Fatalf("thread edit returned %v", got)
+	}
+	r := f.callsTo("conversations.replies")[0].Params
+	u = f.callsTo("chat.update")[2].Params
+	if b, _ := json.Marshal(u["blocks"]); r["ts"] != "1700000100.000001" || r["latest"] != "1700000100.000009" || string(b) != `[{"alt_text":"pic","slack_file":{"id":"F00000002"},"type":"image"}]` {
+		t.Fatalf("replies %v, update %s", r, b)
+	}
+
+	if got := c.Edit(ch, 1700000100000008, "", nil, nil, feature.Markup{}); got != nil || len(f.callsTo("chat.update")) != 3 {
+		t.Fatalf("an unknown message edited: %v", got)
+	}
+}
+
 // Over the socket: every envelope is acknowledged; a press reaches the
 // core and its answer is shown to the presser alone; a slash command is a
 // message "/name args"; Slack's disconnect opens a new connection at once,

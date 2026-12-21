@@ -24,6 +24,9 @@ import (
 const (
 	maxSection = 3000 // a section block's text, in characters
 	maxBlocks  = 50   // a message's blocks
+	// repliesWithFirst is conversations.replies' messages for one reply:
+	// the thread's first message, which Slack always gives, and the reply.
+	repliesWithFirst = 2
 	// maxReply caps a whole reply, so one request can't fan out into many
 	// messages.
 	maxReply  = 8000
@@ -456,13 +459,14 @@ func (c *Client) keepBlocks(channel, ts string, blocks []any) {
 // Edit replaces the bot's own message sent, by chat.update: its pictures
 // with pics, if any, its text with text, cut to one message's, and its
 // buttons with mk's; an edit with no text and no pictures changes only the
-// buttons, keeping what the bot last put in it (if it doesn't remember,
-// the edit fails). It returns sent, or none if the edit failed, which is
-// logged.
+// buttons, keeping what the bot last put in it. If it doesn't remember
+// that, as after a restart, it reads the message back from Slack first
+// (if that fails, so does the edit). It returns sent, or none if the edit
+// failed, which is logged.
 func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	channel, _, err := c.dest(ctx, ch)
+	channel, thread, err := c.dest(ctx, ch)
 	if err != nil {
 		log.Errorf("edit failed: %v", err)
 		return nil
@@ -475,8 +479,10 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 		kept, ok := c.blocks[channel+"/"+ts]
 		c.mu.Unlock()
 		if !ok {
-			log.Errorf("edit failed: the message's content is not known")
-			return nil
+			if kept, err = c.readBlocks(ctx, channel, cmp.Or(thread, c.threadOf(channel, ts)), ts); err != nil {
+				log.Errorf("edit failed: the message's content is not known: %v", err)
+				return nil
+			}
 		}
 		blocks = append(blocks, kept...)
 	} else {
@@ -493,6 +499,74 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 	}
 	c.keepBlocks(channel, ts, blocks)
 	return []int64{sent}
+}
+
+// readBlocks reads the message ts in channel, in thread if not "", back
+// from Slack, by conversations.history or conversations.replies, and
+// returns its blocks but its buttons, in the form the bot sends them. Only
+// the blocks are used, and they are kept in memory only, as keepBlocks
+// keeps them.
+func (c *Client) readBlocks(ctx context.Context, channel, thread, ts string) ([]any, error) {
+	type message struct {
+		TS     string           `json:"ts"`
+		Blocks []map[string]any `json:"blocks"`
+	}
+	var r struct {
+		Messages []message `json:"messages"`
+	}
+	vals := url.Values{"channel": {channel}, "latest": {ts}, "oldest": {ts}, "inclusive": {"true"}, "limit": {"1"}}
+	method := "conversations.history"
+	if thread != "" && thread != ts {
+		method, vals["ts"], vals["limit"] = "conversations.replies", []string{thread}, []string{strconv.Itoa(repliesWithFirst)}
+	}
+	if err := c.form(ctx, method, c.token, vals, &r); err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(r.Messages, func(m message) bool { return m.TS == ts })
+	if i < 0 {
+		return nil, errors.New("not found")
+	}
+	var out []any
+	for _, b := range r.Messages[i].Blocks {
+		if b := resendable(b); b != nil {
+			out = append(out, b)
+		}
+	}
+	c.keepBlocks(channel, ts, out)
+	return out, nil
+}
+
+// resendable is a block Slack gave back as the bot sends it, or nil for
+// buttons: a section is only its text, and a picture only its file or
+// address and its alt text, as Slack adds fields it refuses when sent.
+// Others are kept as Slack gave them.
+func resendable(b map[string]any) any {
+	switch b["type"] {
+	case "actions":
+		return nil
+	case "section":
+		if t, ok := b["text"].(map[string]any); ok {
+			kind, _ := t["type"].(string)
+			text, _ := t["text"].(string)
+			return map[string]any{"type": "section", "text": map[string]string{"type": cmp.Or(kind, "mrkdwn"), "text": text}}
+		}
+	case "image":
+		out := map[string]any{"type": "image"}
+		if alt, ok := b["alt_text"].(string); ok {
+			out["alt_text"] = alt
+		}
+		f, _ := b["slack_file"].(map[string]any)
+		switch id, _ := f["id"].(string); {
+		case id != "":
+			out["slack_file"] = map[string]string{"id": id}
+		case f["url"] != nil:
+			out["slack_file"] = map[string]any{"url": f["url"]}
+		case b["image_url"] != nil:
+			out["image_url"] = b["image_url"]
+		}
+		return out
+	}
+	return b
 }
 
 // React puts emoji on msg, as a reaction from the bot, by Slack's name for
