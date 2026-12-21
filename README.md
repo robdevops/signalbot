@@ -83,6 +83,15 @@ Every other setting (daily budget, chart colours, history length, MCP connectors
 
 The bot runs as a dynamic user (`DynamicUser=yes`). Its schedules and budget are kept in `/var/lib/private/signalbot`, which systemd creates.
 
+To skip building, download a nightly build of `main` instead of doing steps 1 and 2. Nightly builds are untested, and each one replaces the last at [releases/tag/nightly](https://github.com/robdevops/signalbot/releases/tag/nightly) (Linux amd64 and arm64). `signalbot --version` shows the commit:
+```
+curl -fsSLO https://github.com/robdevops/signalbot/releases/download/nightly/signalbot-linux-amd64.tar.gz
+curl -fsSLO https://github.com/robdevops/signalbot/releases/download/nightly/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf signalbot-linux-amd64.tar.gz && cd signalbot-linux-amd64
+```
+Then run step 2 without the `go build` line.
+
 1. Install Go 1.27+:
    ```
    curl -fsSLO https://go.dev/dl/go1.27.3.linux-amd64.tar.gz
