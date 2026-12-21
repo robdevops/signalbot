@@ -86,6 +86,8 @@ const maxEarlyLogs = 64
 // "warning" or "error": what the addon is doing, never what it was sent,
 // as the bot logs it as it is but for names and IDs it knows. Before Run
 // starts the line waits for it; while the bot is gone it is dropped.
+// Addons should use this as their sole operational logging channel, not
+// write separate log files or log to stderr.
 func (s *Server) Log(level, text string) {
 	p := logParams{Level: level, Data: text}
 	s.mu.Lock()
