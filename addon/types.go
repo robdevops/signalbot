@@ -355,7 +355,7 @@ const (
 )
 
 // Audio is a clip in a post, sent to play, with no title of its own: on
-// Telegram a voice message, on Signal an attachment named clip.mp3.
+// Telegram, Signal and Discord a voice message.
 type Audio struct {
 	Data     string `json:"data"`     // base64
 	MimeType string `json:"mimeType"` // "audio/mpeg"

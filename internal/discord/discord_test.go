@@ -1243,11 +1243,11 @@ func TestSend(t *testing.T) {
 	if words != 1600 {
 		t.Fatalf("%d words of 1600", words)
 	}
-	sent = c.Send(ch, "a picture", []feature.Picture{{Data: []byte("p1"), Name: "Rain, 7 days"}}, nil, 0, []byte("mp3"), feature.Markup{})
+	sent = c.Send(ch, "a picture", []feature.Picture{{Data: []byte("p1"), Name: "Rain, 7 days"}}, nil, 0, voiceClip(40), feature.Markup{})
 	calls = f.callsTo("POST /channels/" + chanID + "/messages")
-	last := calls[len(calls)-1]
-	if len(sent) != 1 || last.Body["content"] != "a picture" || strings.Join(last.Files, " ") != "files[0]=Rain__7_days.png files[1]=clip.mp3" {
-		t.Fatalf("pictures %v: %+v", sent, last)
+	voice, last := calls[len(calls)-2], calls[len(calls)-1]
+	if len(sent) != 2 || strings.Join(voice.Files, " ") != "files[0]=voice.mp3" || last.Body["content"] != "a picture" || strings.Join(last.Files, " ") != "files[0]=Rain__7_days.png" {
+		t.Fatalf("pictures %v: %+v, then %+v", sent, voice, last)
 	}
 }
 
@@ -1256,6 +1256,7 @@ func TestSendJPEG(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
 	jpg := []byte("\xff\xd8\xff\xe0\x00\x10JFIF\x00")
+	// a clip that isn't an MP3 goes as a file, after the pictures
 	c.Send(feature.Chat{GroupID: group}, "", []feature.Picture{{Data: jpg, Name: "photo"}, {Data: jpg}}, nil, 0, []byte("mp3"), feature.Markup{})
 	last := f.callsTo("POST /channels/" + chanID + "/messages")[0]
 	if strings.Join(last.Files, " ") != "files[0]=photo.jpg files[1]=picture2.jpg files[2]=clip.mp3" ||
