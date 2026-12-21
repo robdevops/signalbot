@@ -75,7 +75,7 @@ var (
 // (a test keeps them in step): an addon is given the variables that start
 // with its prefix, so no prefix may start one of these.
 var coreSettings = []string{
-	"SIGNALCLI_SOCKET", "SIGNAL_DM_USERS", "SIGNAL_GROUP_IDS", "TELEGRAM_BOT_TOKEN", "TELEGRAM_API_URL", "TELEGRAM_DM_USERS",
+	"SIGNALCLI_SOCKET", "SIGNAL_ACCOUNT", "SIGNAL_DM_USERS", "SIGNAL_GROUP_IDS", "TELEGRAM_BOT_TOKEN", "TELEGRAM_API_URL", "TELEGRAM_DM_USERS",
 	"DISCORD_BOT_TOKEN", "DISCORD_API_URL", "DISCORD_DM_USERS", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_API_URL", "SLACK_DM_USERS",
 	"MODEL", "MODEL_API_KEY", "MODEL_API_URL", "MODEL_REASONING", "MODEL_SEARCH", "MODEL_SYSTEM_PROMPT",
 	"CHARTS", "IMAGE_MODEL", "IMAGE_QUALITY", "DAILY_BUDGET", "DARKMODE", "FILES", "GROUP_ADMINS", "GROUP_CONTEXT", "HISTORY_MAX",
@@ -222,7 +222,8 @@ func addonEnv(prefix, stateDir string) []string {
 	// A blank <prefix>STATE_DIR counts as unset, as the bot's own settings do.
 	own := strings.TrimSpace(os.Getenv(prefix+"STATE_DIR")) != ""
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, prefix) {
+		// StoryEngine uses this one setting outside its usual STORY_ namespace.
+		if !strings.HasPrefix(kv, prefix) && !(prefix == "STORY_" && strings.HasPrefix(kv, "STORYENGINE_KEYBOARD=")) {
 			continue
 		}
 		if !own && stateDir != "" && strings.HasPrefix(kv, prefix+"STATE_DIR=") {

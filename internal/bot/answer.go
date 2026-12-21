@@ -180,7 +180,14 @@ func (b *Bot) respond(ctx context.Context, msg feature.Message, act feature.Acti
 	p := b.pending()
 	b.chats.Add(key, start, msg.Expires, chats.Entry{Role: "user", Content: strings.TrimSpace(t.kept), Refs: refs},
 		chats.Entry{Role: "assistant", Content: kept, Refs: []chats.Ref{p}})
-	b.sendKept(key, p, msg.Chat, sent, reply.Pictures, b.chats.Names(key), pinMarkup(msg))
+	post := feature.Post{Chat: msg.Chat, Text: sent, Pictures: reply.Pictures, Markup: pinMarkup(msg)}
+	if len(reply.Pictures) == 1 && reply.Pictures[0].Post != nil {
+		reply.Pictures[0].Post(&post) // the tool's buttons, under the one picture
+	}
+	ts := b.sendKept(key, p, msg.Chat, sent, reply.Pictures, b.chats.Names(key), post.Markup)
+	if post.OnSent != nil {
+		post.OnSent(ts, len(ts) == 0)
+	}
 }
 
 // pinMarkup is what a delivered message's Pin asks of what is sent for it.

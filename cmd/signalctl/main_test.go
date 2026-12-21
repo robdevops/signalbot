@@ -156,3 +156,28 @@ func TestNoAnswerTimesOut(t *testing.T) {
 		t.Fatalf("code %d, %q", code, errOut)
 	}
 }
+
+func TestAccountNamedInEveryRequest(t *testing.T) {
+	testAccountRequests(t, "+15550002", "+15550002")
+	testAccountRequests(t, "ABCDEF00-0000-4000-8000-000000000000", "abcdef00-0000-4000-8000-000000000000")
+}
+
+func testAccountRequests(t *testing.T, selector, want string) {
+	t.Helper()
+	account = selector
+	t.Cleanup(func() { account = "" })
+	d := newDaemon(t, "unix", func(string, json.RawMessage) (any, bool) { return map[string]any{}, true })
+	for _, args := range [][]string{{"block", "+1555"}, {"call", "listGroups"}, {"call", "listContacts", `{"blocked":true}`}} {
+		if code, _, e := runCmd(t, d.addr, args...); code != 0 {
+			t.Fatalf("%v: code %d, %s", args, code, e)
+		}
+		req := <-d.got
+		p, _ := req["params"].(map[string]any)
+		if p["account"] != want {
+			t.Fatalf("%v: params %v", args, req["params"])
+		}
+		if args[0] == "block" && p["recipient"] == nil || len(args) == 3 && p["blocked"] != true {
+			t.Fatalf("%v: params lost: %v", args, p)
+		}
+	}
+}

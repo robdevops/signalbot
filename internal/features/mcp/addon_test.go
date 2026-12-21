@@ -859,3 +859,12 @@ func (c *initConn) notify(context.Context, string, any) error { return nil }
 type netHost struct{ *featuretest.Host }
 
 func (netHost) Net(feature.Chat) feature.Net { return feature.Net{Name: "telegram"} }
+
+func TestStoryKeyboardEnv(t *testing.T) {
+	t.Setenv("STORYENGINE_KEYBOARD", "on")
+	t.Setenv("STORYENGINE_SECRET", "private")
+	env := addonEnv("STORY_", "")
+	if !slices.Contains(env, "STORYENGINE_KEYBOARD=on") || slices.Contains(env, "STORYENGINE_SECRET=private") || slices.Contains(addonEnv("QUIZ_", ""), "STORYENGINE_KEYBOARD=on") {
+		t.Fatal("unexpected StoryEngine setting visibility")
+	}
+}

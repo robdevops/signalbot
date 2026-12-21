@@ -72,7 +72,7 @@ func (a *addon) markup(log logx.L, chat feature.Chat, btns [][]ext.Button, tool 
 	case !a.only[tool]:
 		return refuse("an onPress that isn't one of its tools for the bot alone")
 	}
-	mk, why := buttonRows(btns)
+	mk, why := a.addonRows(chat, btns)
 	if why != "" {
 		return refuse(why)
 	}
@@ -82,16 +82,34 @@ func (a *addon) markup(log logx.L, chat feature.Chat, btns [][]ext.Button, tool 
 	return mk, tool
 }
 
+func (a *addon) addonRows(chat feature.Chat, btns [][]ext.Button) (feature.Markup, string) {
+	if a.host != nil && a.host.Net(chat).Name == "telegram" {
+		return checkedRows(btns, maxRows*maxPerRow)
+	}
+	return buttonRows(btns)
+}
+
 // buttonRows is btns as markup, or why they break the rules. Each
 // button's data must be unique among them: Discord refuses a message
 // whose buttons repeat one.
 func buttonRows(btns [][]ext.Button) (feature.Markup, string) {
+	return checkedRows(btns, maxRows)
+}
+
+// Telegram can spread the same 25 buttons across more inline rows.
+func checkedRows(btns [][]ext.Button, limit int) (feature.Markup, string) {
 	var mk feature.Markup
 	seen := map[string]bool{}
-	if len(btns) == 0 || len(btns) > maxRows || slices.ContainsFunc(btns, func(row []ext.Button) bool { return len(row) == 0 || len(row) > maxPerRow }) {
+	if len(btns) == 0 || len(btns) > limit || slices.ContainsFunc(btns, func(row []ext.Button) bool { return len(row) == 0 || len(row) > maxPerRow }) {
+		if limit != maxRows {
+			return mk, "invalid Telegram inline button rows"
+		}
 		return mk, "more than 5 rows of 5 buttons, an empty row, or none"
 	}
 	for _, row := range btns {
+		if len(seen)+len(row) > maxRows*maxPerRow {
+			return feature.Markup{}, "more than 25 buttons"
+		}
 		var out []feature.Button
 		for _, b := range row {
 			if !label(b.Label) || b.Data == "" || len(b.Data) > maxData {
@@ -135,10 +153,6 @@ func (a *addon) keepPress(p pressPost) {
 // for an answer it doesn't remember, or can't edit now, is done with
 // nothing changed.
 func (a *addon) rebutton(o ext.Op) (why string) {
-	mk, why := buttonRows(o.Buttons)
-	if why != "" {
-		return "buttons ops with " + why
-	}
 	now := a.now()
 	a.mu.Lock()
 	i := slices.IndexFunc(a.presses, func(x pressPost) bool {
@@ -151,6 +165,10 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 	a.mu.Unlock()
 	if i < 0 || a.host == nil || !a.allows(p.Chat) {
 		return ""
+	}
+	mk, why := a.addonRows(p.Chat, o.Buttons)
+	if why != "" {
+		return "buttons ops with " + why
 	}
 	log, caps := a.logFor(p.Chat), a.host.Net(p.Chat).Caps
 	switch {

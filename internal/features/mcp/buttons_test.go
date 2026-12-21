@@ -92,6 +92,14 @@ func TestAddonMarkup(t *testing.T) {
 		}
 		return out
 	}
+	tg, h := buttonAddon(nil, true)
+	h.Bot.Network = "telegram"
+	if mk, tool := tg.markup(logx.L{}, inA, rows(9, 2), "press"); tool != "press" || len(mk.Buttons) != 9 {
+		t.Fatal("lost Telegram story rows")
+	}
+	if _, why := tg.addonRows(inA, rows(13, 2)); why == "" {
+		t.Fatal("accepted 26 buttons")
+	}
 	for _, c := range []struct {
 		name    string
 		buttons [][]ext.Button

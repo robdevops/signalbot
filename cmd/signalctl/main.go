@@ -9,7 +9,8 @@
 //	signalctl call listGroups '{"detailed":true}'
 //
 // SIGNALCLI_SOCKET says where the daemon listens, as for the bot (default
-// 127.0.0.1:7583). The daemon sends every connection the messages it
+// 127.0.0.1:7583), and SIGNAL_ACCOUNT which number or ACI to act as when it serves
+// several. The daemon sends every connection the messages it
 // receives; signalctl skips them unread, so it never prints anyone's text.
 package main
 
@@ -32,12 +33,19 @@ const usage = `usage:
   signalctl unblock <recipient>...   unblock them
   signalctl blocked                  list blocked people and groups
   signalctl call <method> [params]   send any JSON-RPC request; params is a JSON object
-SIGNALCLI_SOCKET is the daemon's host:port or socket path (default 127.0.0.1:7583).`
+SIGNALCLI_SOCKET is the daemon's host:port or socket path (default 127.0.0.1:7583).
+SIGNAL_ACCOUNT is the number or ACI (UUID) to act as, when the daemon serves several.`
 
 // timeout bounds the whole request, from dialling to the reply.
 var timeout = 15 * time.Second
 
-func main() { os.Exit(run(os.Args[1:], os.Getenv("SIGNALCLI_SOCKET"), os.Stdout, os.Stderr)) }
+// account is SIGNAL_ACCOUNT, which every request names when set.
+var account string
+
+func main() {
+	account = strings.TrimSpace(os.Getenv("SIGNAL_ACCOUNT"))
+	os.Exit(run(os.Args[1:], os.Getenv("SIGNALCLI_SOCKET"), os.Stdout, os.Stderr))
+}
 
 func run(args []string, addr string, out, errOut io.Writer) int {
 	addr = cmp.Or(strings.TrimSpace(addr), "127.0.0.1:7583")
@@ -152,6 +160,9 @@ func call(addr, method string, params any) (json.RawMessage, error) {
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))
 	req := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
+	if account != "" && method != "listAccounts" {
+		params = withAccount(params)
+	}
 	if params != nil {
 		req["params"] = params
 	}
@@ -186,4 +197,15 @@ func call(addr, method string, params any) (json.RawMessage, error) {
 		return nil, err
 	}
 	return nil, fmt.Errorf("%s: signal-cli closed the connection without answering", method)
+}
+
+// withAccount is params, a JSON object or nil, with "account" added.
+func withAccount(params any) any {
+	out := map[string]any{}
+	if params != nil {
+		b, _ := json.Marshal(params)
+		_ = json.Unmarshal(b, &out)
+	}
+	out["account"] = strings.ToLower(account)
+	return out
 }

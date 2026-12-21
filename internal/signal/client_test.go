@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	botID   = "00000000-0000-4000-8000-000000000000"
+	botID   = "abcdef00-0000-4000-8000-000000000000"
 	aliceID = "11111111-1111-4111-8111-111111111111"
 	bobID   = "22222222-2222-4222-8222-222222222222"
 	groupID = "Z3JvdXA="
@@ -739,5 +739,89 @@ func TestMembersWaitForTheBotsID(t *testing.T) {
 func TestReconnectWait(t *testing.T) {
 	if c := newClient("x", allow.Policy{}, nil); c.backoff != time.Second || c.writeTimeout != 10*time.Second {
 		t.Fatalf("backoff %v, write timeout %v", c.backoff, c.writeTimeout)
+	}
+}
+
+// With SIGNAL_ACCOUNT set, the client is that account among signal-cli's,
+// names it in every request but listAccounts, and hands on only what came
+// to it.
+func TestAccount(t *testing.T) {
+	testAccount(t, "+15550002", `"+15550002"`, "+15550001")
+}
+
+func TestAccountByACI(t *testing.T) {
+	testAccount(t, strings.ToUpper(botID), "null", aliceID)
+}
+
+func testAccount(t *testing.T, selector, numberJSON, other string) {
+	t.Helper()
+	captureLogs(t)
+	f := newFake(t)
+	f.set("listAccounts", `[{"number":"+15550001","aci":"`+aliceID+`"},{"number":`+numberJSON+`,"aci":"`+botID+`"}]`)
+	f.set("listGroups", `[]`)
+	c := newClient(f.sock, allowAll(), nil)
+	c.account = selector
+	got, conn := run(t, c, f) // fails unless the ID is the second account's
+	var gs []any
+	if err := c.call(context.Background(), "listGroups", nil, &gs); err != nil {
+		t.Fatal(err)
+	}
+	stop := c.Typing(feature.Chat{User: aliceID})
+	stop()
+	eventually(t, "typing", func() bool { return len(f.calls("sendTyping")) > 0 })
+	f.mu.Lock()
+	for _, r := range f.reqs {
+		if value, named := r.Params["account"]; named == (r.Method == "listAccounts") || (named && value != strings.ToLower(selector)) {
+			t.Errorf("%s: params %v", r.Method, r.Params)
+		}
+	}
+	f.mu.Unlock()
+	for to, from := range map[string]string{other: bobID, strings.ToLower(selector): aliceID} {
+		fmt.Fprintf(conn, `{"jsonrpc":"2.0","method":"receive","params":{"account":%q,"envelope":{"sourceUuid":%q,"dataMessage":{"message":"hi"}}}}`+"\n", to, from)
+	}
+	if r, ok := next(t, got).(bot.Incoming); !ok || r.Chat.User != aliceID {
+		t.Fatalf("got %+v", r)
+	}
+	select {
+	case r := <-got:
+		t.Fatalf("another account's message was handed on: %+v", r)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// An account signal-cli doesn't have is an error, not its first account.
+func TestAccountMissing(t *testing.T) {
+	f := newFake(t)
+	c := newClient(f.sock, allowAll(), nil)
+	c.account = "+15559999"
+	conn, err := net.Dial("unix", f.sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.conn = conn
+	go readFrames(conn, maxLine, func(line []byte) { c.dispatch(line, nil) }, c.skipped)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if id, err := c.listAccounts(ctx); err == nil || strings.Contains(err.Error(), "+1555") {
+		t.Fatalf("id %q, err %v", id, err)
+	}
+}
+
+func TestWithAccount(t *testing.T) {
+	p := map[string]any{"groupId": "g"}
+	for _, c := range []struct {
+		in   any
+		want string
+	}{
+		{nil, `{"account":"+1"}`},
+		{p, `{"account":"+1","groupId":"g"}`},
+		{sticker{"pack", 3}, `{"account":"+1","packId":"pack","stickerId":3}`},
+	} {
+		if b, _ := json.Marshal(WithAccount(c.in, "+1")); string(b) != c.want {
+			t.Errorf("%v: %s", c.in, b)
+		}
+	}
+	if len(p) != 1 {
+		t.Errorf("the map given was changed: %v", p)
 	}
 }
