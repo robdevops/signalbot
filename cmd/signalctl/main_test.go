@@ -127,7 +127,7 @@ func TestCallPassesParamsAndPrintsResult(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `"method": "listGroups"`) || !strings.Contains(out, `"detailed": true`) {
 		t.Fatalf("code %d, out %q", code, out)
 	}
-	if code, _, errOut := runCmd(t, d.addr, "call", "listGroups", "{not json"); code != 1 || !strings.Contains(errOut, "params must be JSON") {
+	if code, _, errOut := runCmd(t, d.addr, "call", "listGroups", "{not json"); code != 1 || !strings.Contains(errOut, "params must be a JSON object") {
 		t.Fatalf("bad params: code %d, %q", code, errOut)
 	}
 }
@@ -160,6 +160,29 @@ func TestNoAnswerTimesOut(t *testing.T) {
 func TestAccountNamedInEveryRequest(t *testing.T) {
 	testAccountRequests(t, "+15550002", "+15550002")
 	testAccountRequests(t, "ABCDEF00-0000-4000-8000-000000000000", "abcdef00-0000-4000-8000-000000000000")
+}
+
+// An account named in call's params wins over SIGNAL_ACCOUNT, as given.
+func TestExplicitAccountWins(t *testing.T) {
+	account = "+15550002"
+	t.Cleanup(func() { account = "" })
+	d := newDaemon(t, "unix", func(string, json.RawMessage) (any, bool) { return map[string]any{}, true })
+	if code, _, e := runCmd(t, d.addr, "call", "listGroups", `{"account":"+15550003","detailed":true}`); code != 0 {
+		t.Fatalf("code %d, %s", code, e)
+	}
+	req := <-d.got
+	if p, _ := req["params"].(map[string]any); p["account"] != "+15550003" || p["detailed"] != true {
+		t.Fatalf("params %v", req["params"])
+	}
+}
+
+// Params that aren't a JSON object are refused, not sent without them.
+func TestParamsMustBeAnObject(t *testing.T) {
+	for _, params := range []string{`["+1555"]`, `"x"`, `null`, `{`} {
+		if code, _, e := runCmd(t, "127.0.0.1:1", "call", "listGroups", params); code != 1 || !strings.Contains(e, "a JSON object") {
+			t.Fatalf("%s: code %d, %q", params, code, e)
+		}
+	}
 }
 
 func testAccountRequests(t *testing.T, selector, want string) {
