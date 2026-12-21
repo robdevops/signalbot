@@ -162,7 +162,7 @@ func TestAccountNamedInEveryRequest(t *testing.T) {
 	testAccountRequests(t, "ABCDEF00-0000-4000-8000-000000000000", "abcdef00-0000-4000-8000-000000000000")
 }
 
-// An account named in call's params wins over SIGNAL_ACCOUNT, as given.
+// An account named in call's params wins over SIGNAL_ACCOUNT.
 func TestExplicitAccountWins(t *testing.T) {
 	account = "+15550002"
 	t.Cleanup(func() { account = "" })
@@ -173,6 +173,28 @@ func TestExplicitAccountWins(t *testing.T) {
 	req := <-d.got
 	if p, _ := req["params"].(map[string]any); p["account"] != "+15550003" || p["detailed"] != true {
 		t.Fatalf("params %v", req["params"])
+	}
+	// A UUID goes in lowercase, as SIGNAL_ACCOUNT's does; an empty one is
+	// SIGNAL_ACCOUNT; a timestamp stays exact.
+	for _, c := range []struct{ params, want string }{
+		{`{"account":"ABCDEF00-0000-4000-8000-000000000000"}`, "abcdef00-0000-4000-8000-000000000000"},
+		{`{"account":" ","targetTimestamp":1700000000000123}`, "+15550002"},
+	} {
+		if code, _, e := runCmd(t, d.addr, "call", "listGroups", c.params); code != 0 {
+			t.Fatalf("code %d, %s", code, e)
+		}
+		req := <-d.got
+		if p, _ := req["params"].(map[string]any); p["account"] != c.want || p["targetTimestamp"] != nil && p["targetTimestamp"] != float64(1700000000000123) {
+			t.Fatalf("%s: params %v", c.params, req["params"])
+		}
+	}
+	// Without SIGNAL_ACCOUNT, an explicit UUID still goes in lowercase.
+	account = ""
+	if code, _, e := runCmd(t, d.addr, "call", "listGroups", `{"account":"ABCDEF00-0000-4000-8000-000000000000"}`); code != 0 {
+		t.Fatalf("code %d, %s", code, e)
+	}
+	if p, _ := (<-d.got)["params"].(map[string]any); p["account"] != "abcdef00-0000-4000-8000-000000000000" {
+		t.Fatalf("without SIGNAL_ACCOUNT, params %v", p)
 	}
 }
 

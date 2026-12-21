@@ -52,11 +52,46 @@ func (k *keyboards) load() {
 		logx.Warnf("%v, so the DMs' keyboards start empty", err)
 	case found && saved != nil:
 		k.chats = saved
+		if k.prune() {
+			k.save()
+		}
+	}
+}
+
+// prune drops the keys that stand for no command, an addon's labels that
+// an earlier version saved, and the chats left with none; it says whether
+// any were dropped. k.mu is held.
+func (k *keyboards) prune() bool {
+	pruned := false
+	for h, m := range k.chats {
+		for label, cmd := range m {
+			if cmd == "" {
+				delete(m, label)
+				pruned = true
+			}
+		}
+		if len(m) == 0 {
+			delete(k.chats, h)
+			pruned = true
+		}
+	}
+	return pruned
+}
+
+// save writes the keyboards, logging only the first of a run of failed
+// saves. k.mu is held.
+func (k *keyboards) save() {
+	switch err := k.doc.Save(k.chats); {
+	case err != nil && !k.failing:
+		logx.Warnf("the DMs' keyboards not saved, kept in memory until a save works: %v", err)
+		k.failing = true
+	case err == nil:
+		k.failing = false
 	}
 }
 
 // command is the command a message of text stands for in the chat whose
-// key is key: one of its keyboard's labels, exactly.
+// key is key: one of its keyboard's labels, exactly, that stands for one.
 func (k *keyboards) command(key, text string) (string, bool) {
 	if text == "" {
 		return "", false
@@ -64,8 +99,8 @@ func (k *keyboards) command(key, text string) (string, bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.load()
-	cmd, ok := k.chats[hashKey(key)][text]
-	return cmd, ok
+	cmd := k.chats[hashKey(key)][text]
+	return cmd, cmd != ""
 }
 
 // set makes keys the keyboard of the chat whose key is key, or with none
@@ -98,11 +133,5 @@ func (k *keyboards) set(l logx.L, key string, keys [][]feature.Key) {
 		}
 		k.chats[h] = m
 	}
-	switch err := k.doc.Save(k.chats); {
-	case err != nil && !k.failing:
-		logx.Warnf("the DMs' keyboards not saved, kept in memory until a save works: %v", err)
-		k.failing = true
-	case err == nil:
-		k.failing = false
-	}
+	k.save()
 }

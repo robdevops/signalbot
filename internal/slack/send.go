@@ -27,6 +27,14 @@ const (
 	// repliesWithFirst is conversations.replies' messages for one reply:
 	// the thread's first message, which Slack always gives, and the reply.
 	repliesWithFirst = 2
+	// historyOne is conversations.history's messages for the one asked.
+	historyOne = 1
+	// editWait bounds an edit's calls, and readWait reading the message
+	// back first, which may wait out conversations.history's and
+	// conversations.replies' limit of about a call a minute for an app not
+	// in the Slack Marketplace.
+	editWait = time.Minute
+	readWait = 2 * time.Minute
 	// maxReply caps a whole reply, so one request can't fan out into many
 	// messages.
 	maxReply  = 8000
@@ -464,7 +472,7 @@ func (c *Client) keepBlocks(channel, ts string, blocks []any) {
 // (if that fails, so does the edit). It returns sent, or none if the edit
 // failed, which is logged.
 func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), editWait)
 	defer cancel()
 	channel, thread, err := c.dest(ctx, ch)
 	if err != nil {
@@ -479,10 +487,16 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 		kept, ok := c.blocks[channel+"/"+ts]
 		c.mu.Unlock()
 		if !ok {
-			if kept, err = c.readBlocks(ctx, channel, cmp.Or(thread, c.threadOf(channel, ts)), ts); err != nil {
+			rctx, rcancel := context.WithTimeout(context.Background(), readWait)
+			kept, err = c.readBlocks(rctx, channel, cmp.Or(thread, c.threadOf(channel, ts)), ts)
+			rcancel()
+			if err != nil {
 				log.Errorf("edit failed: the message's content is not known: %v", err)
 				return nil
 			}
+			var ucancel context.CancelFunc
+			ctx, ucancel = context.WithTimeout(context.Background(), editWait) // the wait to read it back isn't the edit's
+			defer ucancel()
 		}
 		blocks = append(blocks, kept...)
 	} else {
@@ -514,7 +528,7 @@ func (c *Client) readBlocks(ctx context.Context, channel, thread, ts string) ([]
 	var r struct {
 		Messages []message `json:"messages"`
 	}
-	vals := url.Values{"channel": {channel}, "latest": {ts}, "oldest": {ts}, "inclusive": {"true"}, "limit": {"1"}}
+	vals := url.Values{"channel": {channel}, "latest": {ts}, "oldest": {ts}, "inclusive": {"true"}, "limit": {strconv.Itoa(historyOne)}}
 	method := "conversations.history"
 	if thread != "" && thread != ts {
 		method, vals["ts"], vals["limit"] = "conversations.replies", []string{thread}, []string{strconv.Itoa(repliesWithFirst)}

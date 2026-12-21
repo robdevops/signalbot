@@ -190,6 +190,41 @@ func TestKeyboard(t *testing.T) {
 	}
 }
 
+// Keys with no command that an earlier version saved stand for nothing,
+// and are dropped from the file the first time it is read.
+func TestKeyboardDropsSavedLabels(t *testing.T) {
+	dir := t.TempDir()
+	alice := feature.Chat{User: aliceID}
+	bob := feature.Chat{User: bobID}
+	saved := map[string]map[string]string{
+		hashKey(alice.Key()): {"Go left": "", "Now": "/rain"},
+		hashKey(bob.Key()):   {"Go right": ""},
+	}
+	if err := newKeyboards(dir).doc.Save(saved); err != nil {
+		t.Fatal(err)
+	}
+	h := start(t, options{buttons: true, cfg: func(c *config.Config) { c.StateDir = dir }, features: func(b *Bot) {
+		b.Command("rain", func(_ context.Context, _ feature.Message, args string) feature.Action {
+			return feature.Action{Answer: "rain " + args}
+		})
+	}})
+	h.receive(dm("Go left"))
+	if s := h.nextSend(); s.text != "ok" {
+		t.Fatalf("a saved label with no command, answered %q", s.text)
+	}
+	h.receive(dm("Now"))
+	if s := h.nextSend(); s.text != "rain " {
+		t.Fatalf("a saved key, answered %q", s.text)
+	}
+	var left map[string]map[string]string
+	if _, err := newKeyboards(dir).doc.Load(&left); err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 || len(left[hashKey(alice.Key())]) != 1 {
+		t.Fatalf("left on disk %v", left)
+	}
+}
+
 // A command's answer carries its markup to the network, and its OnSent
 // learns what it went out as.
 func TestAnswerMarkup(t *testing.T) {

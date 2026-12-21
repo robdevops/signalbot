@@ -35,7 +35,7 @@ const usage = `usage:
   signalctl call <method> [params]   send any JSON-RPC request; params is a JSON object
 SIGNALCLI_SOCKET is the daemon's host:port or socket path (default 127.0.0.1:7583).
 SIGNAL_ACCOUNT is the number or ACI (UUID) to act as, when the daemon serves several;
-an "account" in call's params wins.`
+an "account" in call's params wins, unless it is empty.`
 
 // timeout bounds the whole request, from dialling to the reply.
 var timeout = 15 * time.Second
@@ -163,7 +163,7 @@ func call(addr, method string, params any) (json.RawMessage, error) {
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))
 	req := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
-	if account != "" && method != "listAccounts" {
+	if method != "listAccounts" && (account != "" || params != nil) {
 		params = withAccount(params)
 	}
 	if params != nil {
@@ -202,16 +202,26 @@ func call(addr, method string, params any) (json.RawMessage, error) {
 	return nil, fmt.Errorf("%s: signal-cli closed the connection without answering", method)
 }
 
-// withAccount is params, a JSON object or nil, with "account" added,
-// unless it names one already: an account given on the command line wins.
+// withAccount is params, a JSON object or nil, naming an account: its
+// own, if it names one, as an account given on the command line wins, or
+// else SIGNAL_ACCOUNT, if set. A UUID is sent in lowercase either way, as
+// the bot sends it; an empty account is no account.
 func withAccount(params any) any {
 	out := map[string]any{}
 	if params != nil {
 		b, _ := json.Marshal(params)
-		_ = json.Unmarshal(b, &out)
+		d := json.NewDecoder(bytes.NewReader(b))
+		d.UseNumber() // a timestamp in params stays exact
+		_ = d.Decode(&out)
 	}
-	if a, ok := out["account"].(string); !ok || strings.TrimSpace(a) == "" {
+	a, _ := out["account"].(string)
+	switch a = strings.TrimSpace(a); {
+	case a != "":
+		out["account"] = strings.ToLower(a)
+	case account != "":
 		out["account"] = strings.ToLower(account)
+	default:
+		delete(out, "account")
 	}
 	return out
 }

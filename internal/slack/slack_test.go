@@ -710,6 +710,13 @@ func TestEditButtonsAfterRestart(t *testing.T) {
 	if got := c.Edit(ch, 1700000100000008, "", nil, nil, feature.Markup{}); got != nil || len(f.callsTo("chat.update")) != 3 {
 		t.Fatalf("an unknown message edited: %v", got)
 	}
+
+	// A read Slack rate-limits waits and is asked again.
+	f.fail("conversations.history", "ratelimited")
+	f.results["conversations.history"] = `"messages":[{"ts":"1700000100.000010","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Again"}}]}]`
+	if got := c.Edit(ch, 1700000100000010, "", nil, nil, feature.Markup{}); len(got) != 1 || len(f.callsTo("chat.update")) != 4 {
+		t.Fatalf("a rate-limited read's edit returned %v", got)
+	}
 }
 
 // Over the socket: every envelope is acknowledged; a press reaches the
