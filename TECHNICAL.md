@@ -159,7 +159,9 @@ The core's lifecycle has four stages. Each port is one stage; nothing else is a 
 - `Redact(text)`: text with every name and ID the bot knows for anyone but itself, and any UUID or phone number, replaced with "redacted", for logging text the bot doesn't control (a local MCP server's output).
 - `Go(fn)`: run `fn` for as long as the bot runs. Its ctx ends when the bot stops, which then waits for `fn` to return (MCP stops its local servers this way).
 
-<a id="audio-by-network"></a>**Audio clips by network.** A post's `Audio` is one MP3 clip of at most 2 MB. Each network keeps voice messages and audio uploads apart; what the bot sends today:
+### Audio clips by network
+
+A post's `Audio` is one MP3 clip of at most 2 MB. Each network keeps voice messages and audio uploads apart; what the bot sends today:
 
 | Network | Voice message (a voice note) | Audio upload (a file or player) | Sent today |
 |---|---|---|---|
