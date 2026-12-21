@@ -1,17 +1,20 @@
 package mp3
 
+import "math"
+
 // Waveform is b's loudness as n samples, 0 to 255, each spread evenly
 // over the clip, fewer where it has fewer granules (at least one, or none
-// for a clip Scan fails on). It is read without decoding: a Layer III
-// granule's global_gain, in its side information, sets the step its
-// audio is quantised with, so a louder granule has a larger one, in steps
-// of 1.5 dB. A sample is the loudest of its granules, each the loudest of
-// its channels; a granule with no audio coded (part2_3_length 0) is
-// silence. The samples are spread between the clip's quietest sample, 0,
-// and its loudest, 255; silence is 0, and a clip of one level is 255
-// where it isn't silent.
+// for a clip Scan fails on). It is read without decoding, from each Layer
+// III granule's side information (level): its global_gain, the step its
+// audio is quantised with, larger where it is louder, and its big_values,
+// how many of its lines are coded. It is an estimate, which orders loud
+// and quiet, not their difference in dB. A sample is the loudest of its
+// granules, each the loudest of its channels; a granule with no audio
+// coded (part2_3_length 0) is silence. The samples are spread between the
+// clip's quietest sample, 0, and its loudest, 255; silence is 0, and a
+// clip of one level is 255 where it isn't silent.
 func Waveform(b []byte, n int) []byte {
-	var levels []int // a granule's global_gain, or -1 for silence
+	var levels []int // a granule's level, or -1 for silence
 	for _, h := range frames(b) {
 		levels = append(levels, granules(b, h)...)
 	}
@@ -26,7 +29,7 @@ func Waveform(b []byte, n int) []byte {
 			buckets[i] = max(buckets[i], l)
 		}
 	}
-	floor, peak := 256, -1
+	floor, peak := math.MaxInt, -1
 	for _, v := range buckets {
 		if v >= 0 {
 			floor, peak = min(floor, v), max(peak, v)
@@ -45,8 +48,8 @@ func Waveform(b []byte, n int) []byte {
 	return out
 }
 
-// granules is each of h's granules' level: the largest global_gain of its
-// channels, or -1 if none of them has any audio coded.
+// granules is each of h's granules' level: the largest of its channels',
+// or -1 if none of them has any audio coded.
 func granules(b []byte, h header) []int {
 	nch := 2
 	if h.mono {
@@ -75,11 +78,19 @@ func granules(b []byte, h header) []int {
 		for c := range nch {
 			at := base + (g*nch+c)*each
 			if bits(side, at, 12) > 0 { // part2_3_length
-				out[g] = max(out[g], bits(side, at+21, 8)) // global_gain
+				out[g] = max(out[g], level(bits(side, at+21, 8), bits(side, at+12, 9))) // global_gain, big_values
 			}
 		}
 	}
 	return out
+}
+
+// level is a granule channel's loudness, in quarter steps, from its
+// global_gain and big_values: the gain alone can read a quiet pure tone,
+// coded finely in few lines, louder than a loud one coded coarsely in
+// many, so each doubling of the lines coded adds 8 steps (12 dB).
+func level(gain, bigValues int) int {
+	return 4*gain + int(math.Round(32*math.Log2(float64(bigValues+1))))
 }
 
 // bits is the n bits of b from bit at, most significant first.

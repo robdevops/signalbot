@@ -193,11 +193,15 @@ type part struct {
 // Send posts a reply to chat: its Markdown as Discord's, each @Name in
 // known (name to ID) a mention, split at Discord's limit. The audio clip,
 // an MP3, goes first as a voice message of its own (postVoice); where it
-// isn't one Discord can play, the voice message is refused, or the clip
-// and buttons are all there is, it goes instead as a file, clip.mp3, after
-// the pictures. The pictures go next, with the reply when it fits in one
-// message. The first message replies to the bot's own message replyTo if
-// it isn't 0 (sent anyway if that message is gone). mk's buttons go on the
+// isn't one Discord can play, the voice message is refused (4xx), or the
+// clip and buttons are all there is, it goes instead as a file, clip.mp3,
+// after the pictures; a channel that refuses it as forbidden (403) is sent
+// files for an hour (voiceRetry). A voice message that fails otherwise (a
+// 5xx, a 429 still waiting, a dropped connection) may have gone, so the
+// text and pictures go on without the clip. The pictures go next, with
+// the reply when it fits in one message. The first message replies to the
+// bot's own message replyTo if it isn't 0 (sent anyway if that message is
+// gone). mk's buttons go on the
 // last message, and with Silent every message is sent without a
 // notification. While the core is answering a slash command (Answering),
 // the first message after the voice message replaces that command's
@@ -282,26 +286,38 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 		log.Errorf("send failed: %v", err)
 		return nil
 	}
+	if voice != nil && !c.mayVoice(chID) {
+		voice = nil
+		if len(files) < maxFiles {
+			files = append(files, clip)
+		}
+	}
 	if voice != nil { // first, in the channel, never as a slash command's answer: that is the text's
 		n, err := c.postVoice(ctx, chID, audio, *voice, replyTo, mk.Silent)
 		var ae *apiError
 		switch {
-		case errors.As(err, &ae):
-			log.Warnf("a voice message was refused, so the audio clip goes as a file: %v", err)
+		case errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests: // refused: it isn't there
+			if ae.Status == http.StatusForbidden {
+				c.mu.Lock()
+				c.noVoice[chID] = time.Now().Add(voiceRetry)
+				c.mu.Unlock()
+				log.Warnf("a voice message was refused (the bot needs Send Voice Messages there), so for the next %v the channel's audio clips go as files: %v", voiceRetry, err)
+			} else {
+				log.Warnf("a voice message was refused, so the audio clip goes as a file: %v", err)
+			}
 			if len(files) < maxFiles {
 				files = append(files, clip)
 			}
-		case err != nil:
-			log.Errorf("send failed: %v", err)
-			return nil
+		case err != nil: // it may have been sent: the rest goes without it
+			log.Errorf("the audio clip's voice message failed, so the post goes on without it: %v", err)
 		default:
 			sent, replyTo = append(sent, n), 0
 			c.mu.Lock()
 			c.noteAuthor(n, prefix+c.selfID())
 			c.mu.Unlock()
-			if len(msgsOf) == 0 && len(files) == 0 {
-				return sent
-			}
+		}
+		if len(msgsOf) == 0 && len(files) == 0 {
+			return sent
 		}
 	}
 	type msg struct {
@@ -363,6 +379,24 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 		c.mu.Unlock()
 	}
 	return sent
+}
+
+// voiceRetry is how long a channel that refused a voice message as
+// forbidden is sent its audio clips as files instead, rather than upload
+// each twice, before a voice message is tried there again.
+const voiceRetry = time.Hour
+
+// mayVoice reports whether a voice message may be tried in the channel
+// chID: it hasn't refused one as forbidden in the last voiceRetry.
+func (c *Client) mayVoice(chID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	until, ok := c.noVoice[chID]
+	if ok && time.Now().After(until) {
+		delete(c.noVoice, chID)
+		return true
+	}
+	return !ok
 }
 
 // Discord's message flags.

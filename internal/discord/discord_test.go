@@ -81,6 +81,7 @@ type fake struct {
 	conns   chan *gwConn
 	noAck   bool                     // heartbeats go unanswered
 	hold    map[string]chan struct{} // "METHOD /path" to wait on before answering
+	hangUp  map[string]int           // "METHOD /path" to how many times to close the connection unanswered
 }
 
 type call struct {
@@ -101,7 +102,7 @@ type gwConn struct {
 }
 
 func newFake(t *testing.T) *fake {
-	f := &fake{t: t, results: map[string]string{}, errs: map[string][]int{}, hold: map[string]chan struct{}{}, nextID: 1300000000000000000, conns: make(chan *gwConn, 8)}
+	f := &fake{t: t, results: map[string]string{}, errs: map[string][]int{}, hold: map[string]chan struct{}{}, hangUp: map[string]int{}, nextID: 1300000000000000000, conns: make(chan *gwConn, 8)}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -153,7 +154,17 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	n := f.nextID
 	public := f.public
 	hold := f.hold[route]
+	hangUp := f.hangUp[route] > 0
+	if hangUp {
+		f.hangUp[route]--
+	}
 	f.mu.Unlock()
+	if hangUp {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			conn.Close()
+		}
+		return
+	}
 	if hold != nil {
 		<-hold
 	}

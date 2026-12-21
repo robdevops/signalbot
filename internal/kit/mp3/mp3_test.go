@@ -8,11 +8,12 @@ import (
 
 // spec is a made-up frame: its MPEG version (1, 2 or 25), bitrate and
 // sample rate indexes, channels, CRC, and each granule's global_gain by
-// channel, -1 for a granule with no audio coded.
+// channel, -1 for a granule with no audio coded, and its big_values (the
+// lines coded), 0 where lines doesn't say.
 type spec struct {
 	version, bitrate, rate int
 	mono, crc, pad         bool
-	gains                  [][]int
+	gains, lines           [][]int
 }
 
 // frame builds f's bytes: a Layer III header and side information, the
@@ -58,6 +59,9 @@ func frame(t *testing.T, f spec) []byte {
 				at := base + (g*nch+c)*each
 				set(at, 12, 100)
 				set(at+21, 8, gain)
+				if g < len(f.lines) {
+					set(at+12, 9, f.lines[g][c])
+				}
 			}
 		}
 	}
@@ -202,6 +206,17 @@ func TestWaveform(t *testing.T) {
 	b = append(bytes.Repeat(one, 5), bytes.Repeat(two, 5)...)
 	if w := Waveform(b, 2); len(w) != 2 || w[0] != 255 || w[1] != 0 {
 		t.Fatalf("stereo %v", w)
+	}
+	// a pure tone coded finely in few lines is quieter than one coded
+	// coarsely in many
+	f.gains, f.lines = [][]int{{150, 150}, {150, 150}}, [][]int{{15, 15}, {15, 15}}
+	quiet := frame(t, f)
+	f.gains, f.lines = [][]int{{140, 140}, {140, 140}}, [][]int{{67, 67}, {67, 67}}
+	loud := frame(t, f)
+	f.lines = nil
+	b = append(bytes.Repeat(quiet, 5), bytes.Repeat(loud, 5)...)
+	if w := Waveform(b, 2); len(w) != 2 || w[0] != 0 || w[1] != 255 {
+		t.Fatalf("lines coded %v", w)
 	}
 	// MPEG-2 mono, one granule a frame
 	b = clip(t, spec{version: 2, bitrate: 8, rate: 0, mono: true}, 10, func(i int) int { return 100 + i*10 })
