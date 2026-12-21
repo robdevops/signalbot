@@ -454,11 +454,17 @@ func TestReact(t *testing.T) {
 	if r := f.callsTo("setMessageReaction"); len(r) != 2 || r[1].Params["message_id"] != float64(43) {
 		t.Fatalf("reactions %v", r)
 	}
+	// Telegram spells its reactions without U+FE0F, and takes no other
+	// spelling: ✍️ goes as ✍.
+	c.React(msg.Chat, msg, "✍\uFE0F")
+	if r := f.callsTo("setMessageReaction"); len(r) != 3 || fmt.Sprint(r[2].Params["reaction"]) != fmt.Sprint([]any{map[string]any{"type": "emoji", "emoji": "✍"}}) {
+		t.Fatalf("reactions %v", r)
+	}
 	f.errs["setMessageReaction"] = `{"ok":false,"error_code":400,"description":"Bad Request: REACTION_INVALID"}`
 	if on, refused := c.React(msg.Chat, msg, "🫠"); on || !refused {
 		t.Fatalf("a refused reaction: %v, %v", on, refused)
 	}
-	if r := f.callsTo("setMessageReaction"); len(r) != 3 {
+	if r := f.callsTo("setMessageReaction"); len(r) != 4 {
 		t.Fatalf("reactions %v", r)
 	}
 	if s := f.callsTo("sendMessage"); len(s) != 0 {

@@ -588,13 +588,15 @@ func args(m match) any {
 }
 
 // react puts emoji on msg, if the addon may, and returns why not if not.
+// Reactions have a rate of their own, so a burst of them never costs the
+// addon a post.
 func (a *addon) react(msg feature.Message, emoji string) (why string) {
 	switch {
 	case !a.cfg.React:
 		return "the addon block doesn't allow react"
 	case !txt.SingleEmoji(emoji):
 		return "not one emoji"
-	case !a.posts.allow(msg.Chat.Key(), a.now()):
+	case !a.reacts.allow(msg.Chat.Key(), a.now()):
 		return "over the rate limit"
 	}
 	a.host.React(msg.Chat, msg, emoji)

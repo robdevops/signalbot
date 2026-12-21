@@ -322,7 +322,8 @@ type addon struct {
 	up       chan struct{}         // it has started again
 	settled  chan struct{}         // its posts read from the outbox have all been sent or dropped
 	matches  chan match            // matched messages, for the watch worker
-	posts    *limiter              // its posts and reactions, per chat
+	posts    *limiter              // its posts, per chat
+	reacts   *limiter              // its reactions, per chat, at the same rate as its posts
 	calls    *limiter              // the watch worker's calls, per chat
 	asks     *limiter              // its requests to the model, all chats as one; nil without the permission
 	cmds     map[string]commandRun // its direct chat commands and their aliases, by name, for a DM pass; set before the bot runs
@@ -368,7 +369,7 @@ func newAddon(server, title string, cfg addonConfig, secret []byte, c conn, bot 
 	return &addon{server: server, title: title, cfg: cfg, key: mac.Sum(nil), conn: c, bot: bot,
 		busy: make(chan struct{}, maxDirect), now: time.Now, changed: func() {}, dirty: make(chan struct{}, 1),
 		up: make(chan struct{}, 1), settled: make(chan struct{}, 1),
-		matches: make(chan match, maxMatches), posts: newLimiter(cfg.Rate), calls: newLimiter(watchRate), asks: hourly(cfg.Model), cmds: map[string]commandRun{},
+		matches: make(chan match, maxMatches), posts: newLimiter(cfg.Rate), reacts: newLimiter(cfg.Rate), calls: newLimiter(watchRate), asks: hourly(cfg.Model), cmds: map[string]commandRun{},
 		refs: map[string]ref{}, names: map[string]seen{}, watches: map[string][]*watch{}, claims: map[claimKey]claim{},
 		leases: map[string]lease{}, tombs: map[string]time.Time{}, done: map[string]bool{},
 		sending: map[string]bool{}, failed: map[string]failure{}, waiting: map[string][]*outgoing{}, typing: map[string]*typingOn{}, posted: map[string]posted{}, held: map[string][]ext.Op{},

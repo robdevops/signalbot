@@ -432,9 +432,12 @@ func (c *Client) sendVoice(ctx context.Context, ch feature.Chat, audio []byte, r
 // which the bot's own messages have too, and says whether it went on, or
 // Telegram refused the emoji. Telegram allows only some emoji as
 // reactions; one it refuses (REACTION_INVALID) sends nothing, and the
-// caller decides what to do. A 429 or a group that became a supergroup is
-// retried as a send is; any other failure is logged.
+// caller decides what to do. Telegram names each one it allows without
+// the emoji variation selector (❤, ✍, 🕊) and takes no other spelling, so
+// U+FE0F is left out: ✍️ goes on as ✍. A 429 or a group that became a
+// supergroup is retried as a send is; any other failure is logged.
 func (c *Client) React(ch feature.Chat, msg feature.Message, emoji string) (on, refused bool) {
+	emoji = strings.ReplaceAll(emoji, "\uFE0F", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	d := c.dest(ch)

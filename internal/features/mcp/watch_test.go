@@ -848,19 +848,25 @@ func TestOutboxReactToPost(t *testing.T) {
 			t.Errorf("%s: %q, want %q", c.id, why, c.why)
 		}
 	}
-	// One more within the rate (the post took a token), then none.
-	if why := react("6", idA, "q", ""); why != "" {
-		t.Fatal(why)
+	// Two more within the rate (reactions have a rate of their own, which
+	// the post didn't take), then none; and the posts' rate is untouched.
+	for _, id := range []string{"6", "6b"} {
+		if why := react(id, idA, "q", ""); why != "" {
+			t.Fatal(why)
+		}
 	}
 	if why := react("7", idA, "q", ""); why != "reactions over the rate limit" {
 		t.Fatalf("past the rate: %q", why)
+	}
+	if why := a.apply(ext.Op{ID: "q2", Op: "post", Chat: idA, Text: "Another"}); why != "" {
+		t.Fatalf("a post after the reactions: %q", why)
 	}
 	// Without a lease.
 	delete(a.leases, idA)
 	if why := react("8", idA, "q", ""); why != "for a chat without a lease" {
 		t.Fatalf("without a lease: %q", why)
 	}
-	if n := len(h.Reactions()); n != 2 {
+	if n := len(h.Reactions()); n != 3 {
 		t.Fatalf("%d reactions", n)
 	}
 	// Once the post is too old to be remembered.

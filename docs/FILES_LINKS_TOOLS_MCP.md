@@ -197,7 +197,7 @@ An addon written in Go can use the package [`github.com/robdevops/signalbot/addo
 | `watch_max` | the longest a watch may last: 1s to 48h, default 1h |
 | `names` | each call it gets carries the sender's display name. Off, it gets none |
 | `global_ids` | a person has the same ID in every chat. Off, each chat gives them a different one, so the addon can't follow someone between groups |
-| `rate` | its posts and reactions a minute in each chat (`per_minute`, default 40), with bursts of `burst` (default 10) |
+| `rate` | its posts a minute in each chat (`per_minute`, default 40), with bursts of `burst` (default 10); its reactions have the same rate, counted apart, so reactions never cost it a post |
 | `dm_from_groups` | a command or button press in a group gives it the DM of the person who used it, so it may go on there; in a group or channel `chats` lists by ID, someone `<NETWORK>_DM_USERS` doesn't let DM the bot gets a DM pass for this addon alone once the addon posts to their DM, or offers them its link when that post fails ([DMs from a group](#dms-from-a-group)). Needs `dms` and `post` |
 | `model` | it may ask the bot's model (below): at most `per_hour` requests an hour, all chats together (default 30), each answer at most `max_tokens` tokens (default 4000, at most 32000) |
 
