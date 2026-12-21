@@ -6,6 +6,8 @@
 
 **"listAccounts failed: SIGNAL_ACCOUNT isn't an account signal-cli has registered", or requests failing once signal-cli has a second number.** With several numbers, the daemon needs each request to name one: set `SIGNAL_ACCOUNT` to the bot's phone number or ACI (UUID) from `listAccounts`. See [several bots](MULTIPLE_BOTS.md#a-second-signal-number).
 
+**A DM gets no answer, and the log has no line for it.** A DM `<NETWORK>_DM_USERS` refuses is logged once per sender until the bot restarts: "a DM from <id> ignored: SIGNAL_DM_USERS doesn't allow it". Look for that line from the sender's first DM since the last start (`journalctl -u signalbot | grep ignored`), and add their ID to allow them.
+
 **"Permission denied" on the Unix socket.** See [Unix socket](SOCKET.md#permission-denied-on-the-socket).
 
 **The bot exits at startup saying it can't write its state directory.** Under systemd, the unit needs `StateDirectory=signalbot` in `[Service]` (a copy of the unit without it runs the bot in `/`, which it can't write). Under Docker, the host directory mounted at `/data` must be owned by user 65532: `sudo chown 65532 /var/lib/private/signalbot`.
