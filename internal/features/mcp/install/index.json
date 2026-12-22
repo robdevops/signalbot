@@ -46,7 +46,7 @@
         "continue": {"tool": "story", "direct": true},
         "pick": {"tool": "pick", "direct": true}
       },
-      "addon": {"chats": ["all"], "dms": true, "post": true, "react": true, "watch": true, "watch_max": "48h", "dm_from_groups": true,
+      "addon": {"chats": ["all"], "dms": true, "post": true, "react": true, "watch": true, "watch_max": "48h", "dm_from_groups": true, "names": true,
         "model": {"per_hour": 60, "max_tokens": 300}, "rate": {"per_minute": 40, "burst": 10}}
     }
   }
