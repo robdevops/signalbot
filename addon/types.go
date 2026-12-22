@@ -115,7 +115,7 @@ type Context struct {
 	Sent      int64  `json:"sent"`               // when the bot got it, in Unix seconds
 	Edited    int64  `json:"edited"`             // when the bot got the edit; 0 for an original
 	Name      string `json:"name,omitempty"`     // the sender's display name, with the names permission
-	Handle    string `json:"handle,omitempty"`   // the sender's username on networks that have one (Telegram, Discord, Slack; Signal's where its contact list has it), without the @, with the names permission
+	Handle    string `json:"handle,omitempty"`   // the sender's username on networks that have one (Telegram, Discord, Slack; Signal's where its contact list has it), without the @, with the handles permission (apart from names)
 	Deadline  int64  `json:"deadline,omitempty"` // a direct call's: when the bot stops waiting, in Unix seconds
 	Network   string `json:"network,omitempty"`  // the chat's network, when the bot is on more than one
 	// Buttons is whether this chat's network shows buttons under a post: a

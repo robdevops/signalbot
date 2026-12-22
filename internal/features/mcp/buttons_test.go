@@ -62,7 +62,7 @@ func (c *pressConn) last() map[string]any {
 func buttonAddon(c conn, buttons bool) (*addon, *featuretest.Host) {
 	h := featuretest.New()
 	h.Bot.Caps.Buttons = buttons
-	a := newAddon("game", "Game", addonConfig{DMs: true, Chats: []string{"all"}, Names: true}, bytes.Repeat([]byte{7}, secretSize), c,
+	a := newAddon("game", "Game", addonConfig{DMs: true, Chats: []string{"all"}, Names: true, Handles: true}, bytes.Repeat([]byte{7}, secretSize), c,
 		map[string]bool{"cmd": true, "press": true, "both": true})
 	a.only = map[string]bool{"cmd": true, "press": true, "both": false}
 	a.host = h

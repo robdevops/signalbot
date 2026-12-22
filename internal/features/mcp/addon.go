@@ -32,7 +32,8 @@ type addonConfig struct {
 	React     bool     `json:"react"`
 	Watch     bool     `json:"watch"`
 	WatchMax  string   `json:"watch_max"` // how long a watch may last: 1h by default, 48h at most
-	Names     bool     `json:"names"`     // the context carries the sender's display name, and their username where the network has one
+	Names     bool     `json:"names"`     // the context carries the sender's display name
+	Handles   bool     `json:"handles"`   // the context carries the sender's username, where the network has one
 	GlobalIDs bool     `json:"global_ids"`
 	// DMFromGroups: a group command's or press's context carries the
 	// sender's DM, leased, so the addon may go on there
@@ -66,7 +67,7 @@ type rateConfig struct {
 // addonSettings are the keys an addon block may have, rateSettings its
 // rate's and modelSettings its model's.
 var (
-	addonSettings = []string{"chats", "dms", "post", "react", "watch", "watch_max", "names", "global_ids", "dm_from_groups", "rate", "model"}
+	addonSettings = []string{"chats", "dms", "post", "react", "watch", "watch_max", "names", "handles", "global_ids", "dm_from_groups", "rate", "model"}
 	rateSettings  = []string{"per_minute", "burst"}
 	modelSettings = []string{"per_hour", "max_tokens"}
 )
@@ -489,7 +490,10 @@ func (a *addon) context(m feature.Message, at time.Time) ext.Context {
 		c.Edited = c.Sent
 	}
 	if a.cfg.Names {
-		c.Name, c.Handle = m.Name, m.Handle
+		c.Name = m.Name
+	}
+	if a.cfg.Handles {
+		c.Handle = m.Handle
 	}
 	return c
 }

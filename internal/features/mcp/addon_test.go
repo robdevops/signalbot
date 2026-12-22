@@ -283,7 +283,7 @@ func TestCoreSettingsAreTheDocs(t *testing.T) {
 
 func TestAddonLoad(t *testing.T) {
 	s, err := load(writeConfig(t, `{"mcpServers":{"game":`+addonServer("addon", `{"chats":["`+groupA+`","`+telegram+`","`+discordCh+`","`+slackCh+`","slack:G0PRIVATE1"],"dms":true}`, direct)+`,`+
-		`"all":`+addonServer("addon", `{"chats":["all"],"watch_max":"48h","rate":{"per_minute":6},"model":{"per_hour":5}}`, "")+`,`+
+		`"all":`+addonServer("addon", `{"chats":["all"],"watch_max":"48h","handles":true,"rate":{"per_minute":6},"model":{"per_hour":5}}`, "")+`,`+
 		`"ask":`+addonServer("addon", `{"model":{}}`, "")+`}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +292,10 @@ func TestAddonLoad(t *testing.T) {
 		!s["game"].ChatCommands["play"].Direct {
 		t.Fatalf("game: %+v", s["game"])
 	}
-	if a := s["all"].Addon; a.watchMax != 48*time.Hour || a.Rate != (rateConfig{6, 10}) || a.Model == nil || *a.Model != (modelConfig{5, 4000}) {
+	if a := s["game"].Addon; a.Names || a.Handles {
+		t.Fatalf("game's names %v, handles %v: both off unless set", a.Names, a.Handles)
+	}
+	if a := s["all"].Addon; !a.Handles || a.Names || a.watchMax != 48*time.Hour || a.Rate != (rateConfig{6, 10}) || a.Model == nil || *a.Model != (modelConfig{5, 4000}) {
 		t.Fatalf("all: %+v", a)
 	}
 	if a := s["ask"].Addon; a.Model == nil || *a.Model != (modelConfig{30, 4000}) {
@@ -303,7 +306,7 @@ func TestAddonLoad(t *testing.T) {
 		`{"mcpServers":{"geo":{"command":"x","env":{"A":"b"},"addon":{}}}}`:                                  `: MCP server "geo": an addon server takes no env block: put its settings in the bot's environment, starting with GEO_, and it gets them`,
 		`{"mcpServers":{"model":{"command":"x","addon":{}}}}`:                                                `: MCP server "model": an addon's settings start with MODEL_, as the bot's own MODEL_API_KEY does; rename the server`,
 		`{"mcpServers":{"Daily":{"command":"x","addon":{}}}}`:                                                `: MCP server "Daily": an addon's settings start with DAILY_, as the bot's own DAILY_BUDGET does; rename the server`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"chat":["all"]}}}}`:                                    `: MCP server "geo": addon: unknown setting "chat" (settings are chats, dms, post, react, watch, watch_max, names, global_ids, dm_from_groups, rate, model)`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chat":["all"]}}}}`:                                    `: MCP server "geo": addon: unknown setting "chat" (settings are chats, dms, post, react, watch, watch_max, names, handles, global_ids, dm_from_groups, rate, model)`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all"],"post":true,"dm_from_groups":true}}}}`: `: MCP server "geo": addon dm_from_groups: it needs "dms": true, as what it starts goes on in the person's DM`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all"],"dms":true,"dm_from_groups":true}}}}`:  `: MCP server "geo": addon dm_from_groups: it needs "post": true, as it reaches the person's DM by posting there`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"perMinute":1}}}}}`:                            `: MCP server "geo": addon rate: unknown setting "perMinute" (settings are per_minute, burst)`,
@@ -747,26 +750,32 @@ func TestFill(t *testing.T) {
 }
 
 // The sender's username goes in the context, as handle, only with the
-// names permission, as their display name does; none, none goes.
+// handles permission, and their display name only with names: each on
+// its own, and with no username, no handle goes.
 func TestContextHandle(t *testing.T) {
 	a := newAddon("game", "Game", addonConfig{}, bytes.Repeat([]byte{7}, secretSize), nil, nil)
 	now := time.Now()
 	m := in(inA, "/play")
 	m.Handle = "alice_a"
-	if c := a.context(m, now); c.Name != "" || c.Handle != "" {
-		t.Fatalf("without names: %+v", c)
+	sent := func() string { b, _ := json.Marshal(a.context(m, now)); return string(b) }
+	if c := a.context(m, now); c.Name != "" || c.Handle != "" || strings.Contains(sent(), "handle") {
+		t.Fatalf("with neither: %+v", c)
 	}
-	if b, _ := json.Marshal(a.context(m, now)); strings.Contains(string(b), "handle") {
-		t.Fatalf("without names, sent %s", b)
+	a.cfg.Names = true
+	if c := a.context(m, now); c.Name != "Alice" || c.Handle != "" || strings.Contains(sent(), "handle") {
+		t.Fatalf("names without handles: %+v", c)
+	}
+	a.cfg.Names, a.cfg.Handles = false, true
+	if c := a.context(m, now); c.Name != "" || c.Handle != "alice_a" || strings.Contains(sent(), `"name"`) {
+		t.Fatalf("handles without names: %+v", c)
 	}
 	a.cfg.Names = true
 	if c := a.context(m, now); c.Name != "Alice" || c.Handle != "alice_a" {
-		t.Fatalf("with names: %+v", c)
+		t.Fatalf("with both: %+v", c)
 	}
 	m.Handle = ""
-	c := a.context(m, now)
-	if b, _ := json.Marshal(c); c.Handle != "" || strings.Contains(string(b), "handle") {
-		t.Fatalf("no username, sent %s", b)
+	if c := a.context(m, now); c.Handle != "" || strings.Contains(sent(), "handle") {
+		t.Fatalf("no username, sent %s", sent())
 	}
 }
 

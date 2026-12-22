@@ -1316,10 +1316,12 @@ func TestOutboxAudio(t *testing.T) {
 
 // A reaction to one of the addon's own messages that a watch with
 // reactions knows goes to its tool, as {"reaction", "removed"}, from the
-// reactor; one to another message, or by the bot, or with no such watch,
+// reactor, with their name only with names and their username only with
+// handles; one to another message, or by the bot, or with no such watch,
 // doesn't.
 func TestWatchReactions(t *testing.T) {
 	a, now := unitAddon(everything)
+	a.cfg.Names = true
 	s := specAt("lobby", now.Add(time.Minute))
 	s.Reactions = true
 	if a.watch(t.Context(), said(inA, "alice-id", 1000, "/round"), s) == nil {
@@ -1327,7 +1329,7 @@ func TestWatchReactions(t *testing.T) {
 	}
 	a.replied(inA, []int64{555})
 	ev := func(sent int64, bot bool, removed bool) feature.Event {
-		return feature.Event{Chat: inA, By: feature.Person{ID: "bob-id", Name: "Bob"}, Reaction: &feature.Reaction{Emoji: "👍", Bot: bot, Sent: sent, Removed: removed}}
+		return feature.Event{Chat: inA, By: feature.Person{ID: "bob-id", Name: "Bob", Handle: "bob_b"}, Reaction: &feature.Reaction{Emoji: "👍", Bot: bot, Sent: sent, Removed: removed}}
 	}
 	if !a.reacted(t.Context(), ev(555, true, false)) {
 		t.Fatal("a reaction to the addon's message wasn't taken")
@@ -1335,6 +1337,13 @@ func TestWatchReactions(t *testing.T) {
 	m := <-a.matches
 	if m.tool != "guess" || m.msg.Sender != "bob-id" || m.msg.Timestamp != 555 {
 		t.Errorf("match %+v", m)
+	}
+	if c := a.context(m.msg, m.at); c.Name != "Bob" || c.Handle != "" {
+		t.Errorf("names without handles: %+v", c)
+	}
+	a.cfg.Handles = true
+	if c := a.context(m.msg, m.at); c.Name != "Bob" || c.Handle != "bob_b" {
+		t.Errorf("with handles: %+v", c)
 	}
 	if got := args(m).(map[string]any); got["reaction"] != "👍" || got["removed"] != false {
 		t.Errorf("args %v", got)

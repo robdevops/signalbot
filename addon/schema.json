@@ -45,7 +45,7 @@
         "sent": {"description": "When the bot got the message, in Unix seconds.", "type": "integer", "minimum": 0},
         "edited": {"description": "When the bot got the edit, in Unix seconds; 0 for an original.", "type": "integer", "minimum": 0},
         "name": {"description": "The sender's display name, with the addon block's names permission.", "type": "string"},
-        "handle": {"description": "The sender's username on networks that have one (Telegram, Discord, Slack; Signal's where the bot's contact list has it), without the @, with the addon block's names permission; absent where there is none.", "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,80}$"},
+        "handle": {"description": "The sender's username on networks that have one (Telegram, Discord, Slack; Signal's where the bot's contact list has it), without the @, with the addon block's handles permission, which is apart from names; absent where there is none.", "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,80}$"},
         "network": {"description": "The chat's network, when the bot is on more than one (Capability's networks).", "type": "string", "examples": ["signal", "telegram"]},
         "buttons": {"description": "Whether this chat's network shows buttons under a post; Capability's buttons is whether any of the bot's networks does.", "type": "boolean"},
         "keyboardMax": {"type": "integer", "minimum": 1, "description": "Maximum characters in an add-on reply key."},
