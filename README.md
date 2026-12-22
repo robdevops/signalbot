@@ -150,6 +150,8 @@ Charts and their fonts can be left out of the binary (about 0.7 MB of 10 MB) wit
 While the bot runs, signal-cli's daemon owns the account, so `signal-cli` itself can't be run alongside it. `signalctl` sends one request over the same socket the bot uses (`SIGNALCLI_SOCKET`):
 
 ```
+go run ./cmd/signalctl accounts                 # the daemon's accounts: number, then ACI
+go run ./cmd/signalctl contacts                 # the account's contacts; -all adds everyone it knows of
 go run ./cmd/signalctl block +15551234567 group:Z3JvdXA=
 go run ./cmd/signalctl unblock +15551234567
 go run ./cmd/signalctl blocked
@@ -158,7 +160,7 @@ go run ./cmd/signalctl call listGroups '{"detailed":true}'
 
 With Docker, it is in the image: `docker exec signalbot /signalctl blocked`. Under systemd, run it as a user that can reach the socket (anyone on TCP; the `signal-cli` group for the [Unix socket](docs/SOCKET.md)), for example `sudo -u signal-cli SIGNALCLI_SOCKET=/run/signal-cli/socket ./signalctl blocked`.
 
-A block is Signal's own, as on a phone: signal-cli drops everything from that person or group from then on, including their deletes of messages the bot already holds, and the block syncs to linked devices. `call` sends any method in signal-cli's [JSON-RPC docs](https://github.com/AsamK/signal-cli/blob/master/man/signal-cli-jsonrpc.5.adoc). The daemon also sends signalctl's connection the messages it receives; signalctl skips them unread, so it never prints anyone's text.
+A block is Signal's own, as on a phone: signal-cli drops everything from that person or group from then on, including their deletes of messages the bot already holds, and the block syncs to linked devices. Where the daemon serves several accounts, `-account <number or ACI>` names the one to act as, before or after the command, over `SIGNAL_ACCOUNT` ([several bots](docs/MULTIPLE_BOTS.md)). `call` sends any method in signal-cli's [JSON-RPC docs](https://github.com/AsamK/signal-cli/blob/master/man/signal-cli-jsonrpc.5.adoc). The daemon also sends signalctl's connection the messages it receives; signalctl skips them unread, so it never prints anyone's text.
 
 ### Telegram
 

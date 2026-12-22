@@ -55,9 +55,9 @@ Each bot's env file names its account, and both keep the same `SIGNALCLI_SOCKET`
 SIGNAL_ACCOUNT=+15550001   # /etc/signalbot.env
 SIGNAL_ACCOUNT=+15550002   # /etc/signalbot-finance.env
 ```
-For a login-based account with `"number": null`, use the `aci` from `listAccounts`, for example `SIGNAL_ACCOUNT=abcdef00-0000-4000-8000-000000000000`. Both the bot and `signalctl` send UUIDs in lowercase. The daemon must accept the UUID as the JSON-RPC `account` and identify incoming messages by that UUID when serving multiple accounts.
+For a login-based account with `"number": null`, use the `aci` from `listAccounts` (`signalctl accounts` lists each account's number and ACI), for example `SIGNAL_ACCOUNT=abcdef00-0000-4000-8000-000000000000`. Both the bot and `signalctl` send UUIDs in lowercase. The daemon must accept the UUID as the JSON-RPC `account` and identify incoming messages by that UUID when serving multiple accounts.
 
-Without `SIGNAL_ACCOUNT`, a bot takes the first account signal-cli lists and names none in its requests, which a daemon serving several accounts may refuse. `signalctl` reads `SIGNAL_ACCOUNT` too, unless `call`'s params name an `account`, which wins: `signalctl call listGroups '{"account":"+15550003"}'`.
+Without `SIGNAL_ACCOUNT`, a bot takes the first account signal-cli lists and names none in its requests, which a daemon serving several accounts may refuse. `signalctl` reads `SIGNAL_ACCOUNT` too, and `-account` wins over it for one run: `signalctl -account +15550003 contacts`. An `account` in `call`'s params wins over both: `signalctl call listGroups '{"account":"+15550003"}'`.
 
 Startup logs `connected as <ID>`: check that each bot's is its own account ID.
 

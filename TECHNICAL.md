@@ -95,7 +95,7 @@ internal/kit/*          code with two or more users and no bot knowledge
 internal/arch/          the guardrail tests and the sizes report
 internal/features/mcp/install/ "signalbot addon": the add-on index (index.json, embedded and fetched from main), downloads checked against SHA256SUMS, and the MCP server files it writes, enables and disables
 addon/                  signalbot's MCP addon extension, for the bot and any addon written in Go: its wire format, a ready stdio server, and schema.json for addons in other languages; public, standard library only
-cmd/signalctl/          a small client for signal-cli's daemon socket, for one-off chores such as blocking; not part of the bot
+cmd/signalctl/          a small client for signal-cli's daemon socket, for one-off chores such as listing accounts and contacts, or blocking; not part of the bot
 ```
 
 - Core packages are concrete and call each other directly, with no interfaces between them. Files by role, no line limit.
