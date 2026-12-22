@@ -482,7 +482,7 @@ func initializeSampling(c *client) {
 	c.result("initialize", map[string]any{
 		"protocolVersion": Protocol,
 		"capabilities": map[string]any{"sampling": map[string]any{},
-			"experimental": map[string]any{KeyAddon: Capability{Version: Version, Network: "signal", WatchReplies: true, NoReasoning: true, Reports: true, DMFromGroups: true}}},
+			"experimental": map[string]any{KeyAddon: Capability{Version: Version, Network: "signal", WatchReplies: true, NoReasoning: true, Reports: true, DMFromGroups: true, Edits: true}}},
 	}, nil)
 }
 
@@ -519,14 +519,14 @@ func TestCanSample(t *testing.T) {
 	s := New(Config{Name: "game"})
 	c := start(t, s)
 	initialize(c, "signal")
-	if s.CanSample() || s.WatchReplies() || s.NoReasoning() || s.Reports() || s.DMFromGroups() {
+	if s.CanSample() || s.WatchReplies() || s.NoReasoning() || s.Reports() || s.DMFromGroups() || s.Edits() {
 		t.Errorf("without them: sample %v, replies %v, no reasoning %v, reports %v", s.CanSample(), s.WatchReplies(), s.NoReasoning(), s.Reports())
 	}
 	if _, err := s.Sample(context.Background(), "c_one", question); err == nil {
 		t.Error("Sample worked with no sampling offered")
 	}
 	initializeSampling(c)
-	if !s.CanSample() || !s.WatchReplies() || !s.NoReasoning() || !s.Reports() || !s.DMFromGroups() || s.Network() != "signal" {
+	if !s.CanSample() || !s.WatchReplies() || !s.NoReasoning() || !s.Reports() || !s.DMFromGroups() || !s.Edits() || s.Network() != "signal" {
 		t.Errorf("with them: sample %v, replies %v, no reasoning %v, reports %v, network %q", s.CanSample(), s.WatchReplies(), s.NoReasoning(), s.Reports(), s.Network())
 	}
 }

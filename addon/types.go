@@ -83,7 +83,24 @@ type Capability struct {
 	// Keyboard is the bot's: a network of its shows a DM's reply keyboard
 	// (Telegram), which a post op may set (Op.Keyboard).
 	Keyboard bool `json:"keyboard,omitempty"`
+	// Edits is the bot's: it takes edit ops (Op "edit"), which replace an
+	// earlier post's text in place, and each call's context says what its
+	// chat's network can edit and show (Context.Edit, Context.Styles). A
+	// bot without it (older) drops an edit op, so send one only to a bot
+	// that offers it (Server.Edits).
+	Edits bool `json:"edits,omitempty"`
 }
+
+// The text styles a network may show from a post's Markdown
+// (Context.Styles): **bold**, *italic*, ~~struck through~~, `monospace`
+// and ||spoiler||.
+const (
+	StyleBold    = "bold"
+	StyleItalic  = "italic"
+	StyleStrike  = "strike"
+	StyleMono    = "mono"
+	StyleSpoiler = "spoiler"
+)
 
 // Context is the message a call the bot makes came from, in the call's
 // _meta under KeyContext: pseudonyms for its chat and sender, a handle for
@@ -110,6 +127,21 @@ type Context struct {
 	Keyboard bool `json:"keyboard,omitempty"`
 	// KeyboardMax is the maximum length of an add-on reply key in characters.
 	KeyboardMax int `json:"keyboardMax,omitempty"`
+	// Edit is whether an edit op (Op "edit") can replace the text of the
+	// addon's posts in this chat in place, with a bot that takes them
+	// (Capability.Edits): true on all four networks. EditLimit is how
+	// many times one message may be edited, 0 for no limit (Signal: 10),
+	// and EditWindow how long after it was sent, in seconds: the
+	// network's limit (Signal: a day) or how long the bot remembers a
+	// post's text for edits (a day), whichever is shorter.
+	Edit       bool  `json:"edit,omitempty"`
+	EditLimit  int   `json:"editLimit,omitempty"`
+	EditWindow int64 `json:"editWindow,omitempty"`
+	// Styles are the text styles this chat's network shows from a post's
+	// Markdown, of StyleBold, StyleItalic, StyleStrike, StyleMono and
+	// StyleSpoiler, in that order; one it can't show goes as plain text
+	// (Slack shows no spoilers). Absent from an older bot.
+	Styles []string `json:"styles,omitempty"`
 	// DM is a group direct command's or press's, with the addon block's
 	// dm_from_groups (Server.DMFromGroups): c_…, the pseudonym of the
 	// sender's (or presser's) DM with the bot, the Chat the addon sees
@@ -267,13 +299,28 @@ func Text(s string) Result { return Result{Content: []Content{{Type: "text", Tex
 // Op is one thing an addon's outbox asks the bot to do.
 type Op struct {
 	ID string `json:"id"`
-	// Op is "post", "react", "unwatch", "buttons" or "typing": the bot shown
-	// typing in Chat, once the addon's posts waiting there have gone, until
-	// its next post there or 10 seconds at most, such as before a line of a
-	// story; it needs what a post needs.
+	// Op is "post", "react", "unwatch", "buttons", "edit" or "typing": the
+	// bot shown typing in Chat, once the addon's posts waiting there have
+	// gone, until its next post there or 10 seconds at most, such as before
+	// a line of a story; it needs what a post needs.
+	//
+	// An edit op replaces the text of the addon's earlier post op Post in
+	// Chat with Text, filled in and clamped as a post's, by an edit of its
+	// message in place, such as a draft struck through and then its final
+	// words: offer it only to a bot whose Capability has Edits. It needs
+	// what a post needs, isn't counted against the rate, and keeps its
+	// place among the addon's posts and typing ops in the chat, after
+	// those read before it. Only a post of text alone that went in one
+	// message can be edited (one merged with others keeps their text as
+	// it is), within the network's limits (Context.EditLimit,
+	// Context.EditWindow) and while the bot remembers its text, which is
+	// in memory only: after a restart an edit of an earlier post is
+	// refused. A post with buttons is edited by a buttons op with Text
+	// instead. An edit that can't be done is dropped, never sent as a new
+	// message; with Report, its report says so.
 	Op      string  `json:"op"`
-	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's, typing op's or reaction-to-a-post's chat pseudonym
-	Text    string  `json:"text,omitempty"`    // a post's, with {u_…} placeholders the bot fills in with names; or a buttons op's: its answer's new text
+	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's, edit op's, typing op's or reaction-to-a-post's chat pseudonym
+	Text    string  `json:"text,omitempty"`    // a post's, with {u_…} placeholders the bot fills in with names; or a buttons op's: its answer's new text; or an edit op's: the post's new text
 	Images  []Image `json:"images,omitempty"`  // a post's: at most 2, 2 MB in all
 	Ref     string  `json:"ref,omitempty"`     // a reaction's message: a context's ref; or else Post
 	Emoji   string  `json:"emoji,omitempty"`   // a reaction's
@@ -284,6 +331,7 @@ type Op struct {
 	// the addon's in Chat, as ReplyTo names it, so the bot reacts to its
 	// own message, such as ⏰ on a question whose time runs out. Or a
 	// buttons op's, in place of Watch: the post whose buttons it replaces.
+	// Or an edit op's: the post whose text it replaces.
 	Post string `json:"post,omitempty"`
 	// Buttons is a post's: buttons under it, by the same rules
 	// as ResultMeta.Buttons, with OnPress; a post with buttons is a message
@@ -310,6 +358,8 @@ type Op struct {
 	// another chat, or say something else when it didn't. A post with a
 	// report is tried once, never again later, and never merged with
 	// another post. Send it only to a bot whose Capability has Reports.
+	// Or an edit op's: called once the edit has been made, or won't be,
+	// as a post's is (Sent is then whether the message was edited).
 	Report string `json:"report,omitempty"`
 	// Keyboard is a post's, in a DM on a network with a reply keyboard
 	// (Context.Keyboard, Capability.Keyboard): the DM's keyboard from this
@@ -325,15 +375,15 @@ type Op struct {
 	NoKeyboard bool     `json:"noKeyboard,omitempty"`
 }
 
-// Report is the arguments of a post's Report tool: the post op's ID, its
-// chat, and whether it was sent. When it wasn't, Reason says why:
+// Report is the arguments of a post's Report tool, or an edit op's: the
+// op's ID, its chat, and whether it was sent (an edit: made). When it wasn't, Reason says why:
 // ReportRefused or ReportFailed; treat any other as not sent. A report
 // call has no context in its _meta, since no one did anything; its
 // result may start a watch in Chat when Sent (ResultMeta.Watch), may say,
 // when a DM failed, that the addon offered the DM link instead
 // (ResultMeta.LinkOffered), and is otherwise ignored.
 type Report struct {
-	Op string `json:"op"` // the post op's ID
+	Op string `json:"op"` // the post op's ID, or the edit op's
 	// Chat is c_…, the post's chat: always there when Sent; absent on a
 	// refused post whose chat isn't a pseudonym at all, such as a typo.
 	Chat   string `json:"chat,omitempty"`
@@ -344,7 +394,9 @@ type Report struct {
 // Report reasons.
 const (
 	// ReportRefused: the bot wouldn't send it, such as with no post
-	// permission, no lease on its chat, over the rate, or empty.
+	// permission, no lease on its chat, over the rate, or empty; or
+	// wouldn't make an edit, such as of a post it doesn't remember, or
+	// past the network's edit limits.
 	ReportRefused = "refused"
 	// ReportFailed: the network didn't take it, such as a first DM to
 	// someone it won't let the bot message (on Telegram, someone who never

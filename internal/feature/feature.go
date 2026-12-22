@@ -243,6 +243,7 @@ type Caps struct {
 	Keyboard   bool          // a DM's reply keyboard of commands (Markup.Keyboard)
 	Silent     bool          // a post that doesn't notify (Markup.Silent)
 	EditMedia  bool          // an edit can replace a post's picture in place; otherwise it is sent anew
+	Edit       bool          // an edit replaces a text post's text in place, keeping the message
 	EditLimit  int           // how many times a message may be edited; 0 for no limit
 	EditWindow time.Duration // how long after it is sent a message may be edited; 0 for no limit
 	Caption    int           // the longest text one picture carries in its own message, in UTF-16 units; 0 for no limit
@@ -254,7 +255,24 @@ type Caps struct {
 	// Net.Fits, which knows the chat's names.
 	Fits func(text string, known map[string]string) bool
 	Pin  bool // a post can be pinned in its chat (Markup.Pin), where the bot is allowed to
+	// Styles are the Markdown text styles the network shows as styles, of
+	// StyleBold, StyleItalic, StyleStrike, StyleMono and StyleSpoiler, in
+	// that order; a style it can't show is sent as plain text.
+	Styles []string
 }
+
+// The text styles a network may show (Caps.Styles): **bold**, *italic*,
+// ~~struck through~~, `monospace` and ||spoiler||.
+const (
+	StyleBold    = "bold"
+	StyleItalic  = "italic"
+	StyleStrike  = "strike"
+	StyleMono    = "mono"
+	StyleSpoiler = "spoiler"
+)
+
+// AllStyles is every text style, in Caps.Styles' order.
+var AllStyles = []string{StyleBold, StyleItalic, StyleStrike, StyleMono, StyleSpoiler}
 
 // Info is what the core knows about itself. All but Name and Tools are
 // known when features register, though Images, Audio, PDFs and CallsTools turn off for

@@ -98,7 +98,7 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 
 // Buttons reports that Signal shows no Markup.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{EditLimit: maxEdits, EditWindow: editWindow}
+	return feature.Caps{Edit: true, EditLimit: maxEdits, EditWindow: editWindow, Styles: feature.AllStyles}
 }
 
 // Signal's apps show at most maxEdits edits of a message, and only within

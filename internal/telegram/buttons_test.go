@@ -223,3 +223,25 @@ func TestHighlightedButton(t *testing.T) {
 		t.Fatalf("%+v", rows)
 	}
 }
+
+// An edit keeps a post's struck-through words struck through, as a
+// strikethrough entity, and Telegram says it can edit and strike through.
+func TestEditStrikethrough(t *testing.T) {
+	captureLogs(t)
+	f := newFake(t)
+	c := connected(f.client())
+	if caps := c.Caps(); !caps.Edit || caps.EditLimit != 0 || caps.EditWindow != 0 || !slices.Contains(caps.Styles, feature.StyleStrike) {
+		t.Fatalf("caps %+v", caps)
+	}
+	if got := c.Edit(feature.Chat{User: "1111111"}, 500, "**Draft:** I like ~~tea~~ coffee", nil, nil, feature.Markup{}); !reflect.DeepEqual(got, []int64{500}) {
+		t.Fatalf("edit %v", got)
+	}
+	e := f.callsTo("editMessageText")
+	if len(e) != 1 || e[0].Params["text"] != "Draft: I like tea coffee" {
+		t.Fatalf("editMessageText %+v", e)
+	}
+	ents, _ := json.Marshal(e[0].Params["entities"])
+	if !strings.Contains(string(ents), `{"length":3,"offset":14,"type":"strikethrough"}`) || !strings.Contains(string(ents), `"type":"bold"`) {
+		t.Errorf("entities %s", ents)
+	}
+}

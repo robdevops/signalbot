@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -140,10 +141,18 @@ func (j *joined) Edit(chat feature.Chat, sent int64, text string, pics []feature
 // prepare for buttons at all. A chat's own are its network's.
 func (j *joined) Caps() feature.Caps {
 	var c feature.Caps
+	var styles []string
 	for _, n := range j.all {
 		nc := n.Caps()
 		c.Buttons, c.Keyboard, c.Silent, c.EditMedia = c.Buttons || nc.Buttons, c.Keyboard || nc.Keyboard, c.Silent || nc.Silent, c.EditMedia || nc.EditMedia
 		c.EditLimit, c.EditWindow, c.Caption = max(c.EditLimit, nc.EditLimit), max(c.EditWindow, nc.EditWindow), max(c.Caption, nc.Caption)
+		c.Edit = c.Edit || nc.Edit
+		styles = append(styles, nc.Styles...)
+	}
+	for _, st := range feature.AllStyles { // any network's, in their order
+		if slices.Contains(styles, st) {
+			c.Styles = append(c.Styles, st)
+		}
 	}
 	return c
 }

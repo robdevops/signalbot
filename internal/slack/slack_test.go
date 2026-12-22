@@ -1352,3 +1352,23 @@ func TestDMLink(t *testing.T) {
 		t.Fatalf("an odd app ID: %q", c.DMLink())
 	}
 }
+
+// An edit keeps a post's struck-through words struck through, in Slack's
+// mrkdwn, and Slack says it can edit and strike through, but shows no
+// spoilers.
+func TestEditStrikethrough(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client(t))
+	if caps := c.Caps(); !caps.Edit || caps.EditLimit != 0 || caps.EditWindow != 0 || !slices.Contains(caps.Styles, feature.StyleStrike) || slices.Contains(caps.Styles, feature.StyleSpoiler) {
+		t.Fatalf("caps %+v", caps)
+	}
+	ch := feature.Chat{GroupID: "slack:" + channel}
+	sent := c.Send(ch, "**Draft:** I like tea", nil, nil, 0, nil, feature.Markup{})
+	if got := c.Edit(ch, sent[0], "**Draft:** I like ~~tea~~ coffee", nil, nil, feature.Markup{}); !reflect.DeepEqual(got, sent) {
+		t.Fatalf("edit returned %v", got)
+	}
+	u := f.callsTo("chat.update")[0].Params
+	if b, _ := json.Marshal(u["blocks"]); !strings.Contains(string(b), `*Draft:* I like ~tea~ coffee`) {
+		t.Errorf("update %s, text %v", b, u["text"])
+	}
+}

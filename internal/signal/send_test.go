@@ -2,8 +2,10 @@ package signal
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/robdevops/signalbot/internal/feature"
 )
@@ -152,5 +154,26 @@ func TestEdit(t *testing.T) {
 	eventually(t, "the new message", func() bool { return len(f.calls("send")) == 2 })
 	if s := f.calls("send")[1]; s["editTimestamp"] != nil || s["attachments"] == nil {
 		t.Errorf("an edit with a picture %v", s)
+	}
+}
+
+// An edit keeps a post's struck-through words struck through, as Signal's
+// STRIKETHROUGH style, and Signal says it can edit and strike through.
+func TestEditStrikethrough(t *testing.T) {
+	captureLogs(t)
+	f := newFake(t)
+	c := newClient(f.sock, only(), nil)
+	run(t, c, f)
+	caps := c.Caps()
+	if !caps.Edit || caps.EditLimit != 10 || caps.EditWindow != 24*time.Hour || !slices.Contains(caps.Styles, feature.StyleStrike) {
+		t.Fatalf("caps %+v", caps)
+	}
+	if ts := c.Edit(feature.Chat{GroupID: groupID}, 900, "**Draft:** I like ~~tea~~ coffee", nil, nil, feature.Markup{}); len(ts) != 1 || ts[0] != 900 {
+		t.Fatalf("edit %v", ts)
+	}
+	eventually(t, "the edit", func() bool { return len(f.calls("send")) == 1 })
+	s := f.calls("send")[0]
+	if s["editTimestamp"] != float64(900) || s["message"] != "Draft: I like tea coffee" || fmt.Sprint(s["textStyle"]) != "[0:6:BOLD 14:3:STRIKETHROUGH]" {
+		t.Errorf("edit %v", s)
 	}
 }

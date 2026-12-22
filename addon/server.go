@@ -61,6 +61,7 @@ type Server struct {
 	buttons      bool // the bot's network shows buttons under a post
 	noReasoning  bool // the bot takes SampleMeta.Reasoning
 	reports      bool // the bot takes Op.Report
+	edits        bool // the bot takes edit ops
 	keyboard     bool // a network of the bot's shows a DM's reply keyboard
 	dmFromGroups bool // a group context may carry the sender's DM
 	subscribed   bool
@@ -273,6 +274,17 @@ func (s *Server) Reports() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reports
+}
+
+// Edits reports whether the bot said in initialize that it takes edit ops
+// (Op "edit"), which replace an earlier post's text in place. One that
+// didn't drops them: decide by this, and per chat by Context.Edit and
+// Context.Styles, such as to refuse a story whose drafts are shown struck
+// through where it can't edit them.
+func (s *Server) Edits() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.edits
 }
 
 // DMFromGroups reports whether the bot said in initialize that a group
@@ -786,6 +798,7 @@ func (s *Server) methods() map[string]handler {
 			s.buttons = addon.Buttons
 			s.noReasoning = addon.NoReasoning
 			s.reports = addon.Reports
+			s.edits = addon.Edits
 			s.keyboard = addon.Keyboard
 			s.dmFromGroups = addon.DMFromGroups
 			s.sampling = p.Capabilities.Sampling != nil

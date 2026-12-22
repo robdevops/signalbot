@@ -76,8 +76,8 @@ func (n *stubNet) Redact(text string) string { return strings.ReplaceAll(text, n
 // it, the first if none does; Run, Watch and WaitID go to all; Caps is
 // what any can do.
 func TestJoin(t *testing.T) {
-	a := &stubNet{name: "a", prefix: "a", caps: feature.Caps{Caption: 10}, known: make(chan struct{})}
-	z := &stubNet{name: "z", prefix: "z", caps: feature.Caps{Buttons: true, Caption: 1024}, known: make(chan struct{}), idv: "zid"}
+	a := &stubNet{name: "a", prefix: "a", caps: feature.Caps{Caption: 10, Edit: true, Styles: []string{feature.StyleBold, feature.StyleSpoiler}}, known: make(chan struct{})}
+	z := &stubNet{name: "z", prefix: "z", caps: feature.Caps{Buttons: true, Caption: 1024, Styles: []string{feature.StyleBold, feature.StyleStrike}}, known: make(chan struct{}), idv: "zid"}
 	if Join(a) != Network(a) {
 		t.Fatal("one network isn't itself")
 	}
@@ -90,6 +90,9 @@ func TestJoin(t *testing.T) {
 	}
 	if !slices.Equal(a.got(), []string{"send to a", "send unowned"}) || !slices.Equal(z.got(), []string{"send to z", "groups z1"}) {
 		t.Fatalf("a %q, z %q", a.got(), z.got())
+	}
+	if c := j.Caps(); !c.Edit || strings.Join(c.Styles, ",") != "bold,strike,spoiler" {
+		t.Errorf("styles and edits of either: %+v", c)
 	}
 	if c := j.Caps(); !c.Buttons || c.Caption != 1024 || j.Name() != "a" || j.BotName() != "abot" {
 		t.Errorf("caps %+v, name %q", c, j.Name())

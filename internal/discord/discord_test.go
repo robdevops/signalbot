@@ -2217,3 +2217,21 @@ func TestMemberGone(t *testing.T) {
 		}
 	}
 }
+
+// An edit keeps a post's struck-through words struck through, in
+// Discord's Markdown, and Discord says it can edit and strike through.
+func TestEditStrikethrough(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
+	if caps := c.Caps(); !caps.Edit || caps.EditLimit != 0 || caps.EditWindow != 0 || !slices.Contains(caps.Styles, feature.StyleStrike) {
+		t.Fatalf("caps %+v", caps)
+	}
+	ch := feature.Chat{GroupID: group}
+	if got := c.Edit(ch, 1200000000000000007, "**Draft:** I like ~~tea~~ coffee", nil, nil, feature.Markup{}); len(got) != 1 || got[0] != 1200000000000000007 {
+		t.Fatalf("Edit %v", got)
+	}
+	e := f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[0]
+	if e.Body["content"] != "**Draft:** I like ~~tea~~ coffee" {
+		t.Errorf("edit %+v", e.Body)
+	}
+}

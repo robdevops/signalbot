@@ -220,7 +220,8 @@ func (a *addon) apply(o ext.Op) (why string) {
 		again, a.missed = true, true // not yet: a later read posts it
 	case o.Op == "post" && a.waitsToPost(o.ReplyTo):
 		again, a.missed = true, true // after the post it replies to
-	case o.Op == "buttons" && o.Post != "" && (a.sending[o.Post] || a.waitsToPost(o.Post)):
+	case o.Op == "buttons" && o.Post != "" && (a.sending[o.Post] || a.waitsToPost(o.Post)),
+		o.Op == "edit" && a.waitsToPost(o.Post): // an edit of a post still being sent waits in line behind it
 		again = true // after its post is sent, once
 		if !slices.ContainsFunc(a.held[o.Post], func(h ext.Op) bool { return h.ID == o.ID }) {
 			a.held[o.Post] = append(a.held[o.Post], o)
@@ -273,6 +274,8 @@ func (a *addon) apply(o ext.Op) (why string) {
 		a.unwatch(o.Chat, o.Watch)
 	case "buttons":
 		return a.rebutton(o)
+	case "edit":
+		return a.edit(o)
 	default:
 		return "of an unknown kind"
 	}
@@ -392,6 +395,7 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	}
 	out := &outgoing{Post: feature.Post{Chat: l.Chat, Label: a.title, Text: txt.Clamp(a.fill(l.Chat, strings.TrimSpace(o.Text)), maxAnswer), Pictures: a.pictures(a.logFor(l.Chat), b64)},
 		ops: []string{o.ID}, replyTo: o.ReplyTo, report: o.Report, offer: of}
+	out.texts = []string{out.Text}
 	if o.Audio != nil {
 		clip, err := base64.StdEncoding.DecodeString(o.Audio.Data)
 		if err != nil || o.Audio.MimeType != "audio/mpeg" || len(clip) == 0 || len(clip) > maxPictureBytes {
@@ -453,9 +457,13 @@ type outgoing struct {
 	replyTo  string
 	tool     string
 	report   string
-	typing   bool   // not a post: typing shown until the next
-	keyboard bool   // sets or takes away the chat's reply keyboard
-	offer    *offer // the DM pass offered in its DM, which its sending, or its report, may give
+	typing   bool     // not a post: typing shown until the next
+	keyboard bool     // sets or takes away the chat's reply keyboard
+	offer    *offer   // the DM pass offered in its DM, which its sending, or its report, may give
+	texts    []string // each op's text, in turn, as merged into Text
+	// edit is not a post but an edit op's: the ID of the post op whose
+	// text it replaces with Text; editOp is the edit op's own.
+	edit, editOp string
 }
 
 // fits reports whether p can join o in one post: their pictures, and
@@ -464,7 +472,7 @@ type outgoing struct {
 // of its own and a later post a new one; so does a post with buttons, one
 // with a report, which is one op's alone, and one under a DM pass offered.
 func (o *outgoing) fits(p *outgoing) bool {
-	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" || o.typing || p.typing ||
+	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" || o.typing || p.typing || o.edit != "" || p.edit != "" ||
 		o.report != "" || p.report != "" || o.offer != nil || p.offer != nil || o.keyboard || p.keyboard {
 		return false // a reply, a clip, buttons, a report or a DM pass offered make a message of its own
 	}
@@ -498,6 +506,7 @@ func (a *addon) send(id string, out *outgoing) {
 			last.Text = merged(last.Text, out.Text)
 			last.Pictures = append(last.Pictures, out.Pictures...)
 			last.ops = append(last.ops, out.ops...)
+			last.texts = append(last.texts, out.texts...)
 		} else {
 			a.waiting[id] = append(held, out)
 		}
@@ -532,6 +541,10 @@ func (a *addon) mail(id string, out *outgoing) {
 		a.mailNext(id)
 		return
 	}
+	if out.edit != "" {
+		a.mailEdit(id, out)
+		return
+	}
 	p := out.Post
 	if out.replyTo != "" {
 		a.mu.Lock()
@@ -558,6 +571,7 @@ func (a *addon) mail(id string, out *outgoing) {
 				a.guardPosted(p.Chat, sent)
 			}
 			a.rememberPosted(id, out.ops, sent)
+			a.keepEditable(id, out, sent)
 			if out.tool != "" && len(sent) > 0 {
 				// its buttons are under its last message
 				a.keepPress(pressPost{Chat: p.Chat, Sent: sent[len(sent)-1], Tool: out.tool, Post: out.ops[0],
@@ -717,8 +731,17 @@ func (a *addon) sent(log logx.L, ops []string, ok, once bool) {
 	// Buttons ops held for a post sent are applied now that its buttons
 	// are remembered.
 	for _, o := range held {
-		if why := a.rebutton(o); why != "" {
+		apply := a.rebutton
+		if o.Op == "edit" {
+			apply = a.edit
+		}
+		if why := apply(o); why != "" {
 			log.Warnf("addon %s: dropped 1 op: %s", a.server, why)
+		}
+	}
+	for _, o := range gone {
+		if o.Op == "edit" && o.Report != "" && a.only[o.Report] {
+			a.report(ext.Report{Op: o.ID, Chat: o.Chat, Reason: ext.ReportRefused}, feature.Chat{}, o.Report, nil)
 		}
 	}
 	a.changed()
@@ -726,7 +749,7 @@ func (a *addon) sent(log logx.L, ops []string, ok, once bool) {
 		log.Warnf("addon %s: %d posts dropped: not sent after %d tries", a.server, given, maxPostTries)
 	}
 	if len(gone) > 0 {
-		log.Warnf("addon %s: dropped %d buttons ops: their post was dropped", a.server, len(gone))
+		log.Warnf("addon %s: dropped %d buttons or edit ops: their post was dropped", a.server, len(gone))
 	}
 	for retry := range retries {
 		time.AfterFunc(retry, a.poke)
