@@ -462,8 +462,9 @@ type outgoing struct {
 	offer    *offer   // the DM pass offered in its DM, which its sending, or its report, may give
 	texts    []string // each op's text, in turn, as merged into Text
 	// edit is not a post but an edit op's: the ID of the post op whose
-	// text it replaces with Text; editOp is the edit op's own.
-	edit, editOp string
+	// text it replaces with Text; editOp is the edit op itself.
+	edit   string
+	editOp ext.Op
 }
 
 // fits reports whether p can join o in one post: their pictures, and

@@ -233,6 +233,36 @@ func TestEditOpHeld(t *testing.T) {
 	}
 }
 
+// An edit queued behind its post while the post is still being sent,
+// which the post's failure then leaves waiting to be posted again, is
+// held until the post goes out, and made then.
+func TestEditOpQueuedBeforeFailure(t *testing.T) {
+	a, h, chat := editAddon(editCaps)
+	retryDelay = time.Hour
+	t.Cleanup(func() { retryDelay = 10 * time.Second })
+	d1 := ext.Op{ID: "d1", Op: "post", Chat: chat, Text: "Draft"}
+	a.apply(d1)
+	if why := a.apply(ext.Op{ID: "e1", Op: "edit", Chat: chat, Post: "d1", Text: "Final"}); why != "" {
+		t.Fatalf("%q", why)
+	}
+	h.Posts()[0].OnSent(nil, true) // dropped, with the edit queued behind it
+	if posts := h.Posts(); len(posts) != 1 {
+		t.Fatalf("posts %+v", posts)
+	}
+	a.mu.Lock()
+	held := len(a.held["d1"])
+	a.failed["d1"] = failure{tries: 1} // due now
+	a.mu.Unlock()
+	if held != 1 {
+		t.Fatalf("%d held", held)
+	}
+	a.apply(d1)
+	h.Posts()[1].OnSent([]int64{100}, false)
+	if posts := h.Posts(); len(posts) != 3 || posts[2].Edit != 100 || posts[2].Text != "Final" {
+		t.Fatalf("posts %+v", posts)
+	}
+}
+
 // The bot offers edits in initialize, and each context says what its
 // chat's network can edit and show.
 func TestEditCapabilities(t *testing.T) {

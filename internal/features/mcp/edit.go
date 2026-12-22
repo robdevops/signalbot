@@ -144,7 +144,7 @@ func (a *addon) edit(o ext.Op) (why string) {
 		}
 		return why
 	}
-	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat, Text: text}, edit: o.Post, editOp: o.ID, report: o.Report})
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat, Text: text}, edit: o.Post, editOp: o, report: o.Report})
 	return ""
 }
 
@@ -152,12 +152,23 @@ func (a *addon) edit(o ext.Op) (why string) {
 // id: the post's message edited in place, with its new text, if the
 // network can, within its limits, and the text fits in one message;
 // otherwise it is dropped, never sent anew. Its report, if any, says
-// which. The chat's next post is mailed after it.
+// which. An edit of a post that was dropped after the edit was queued,
+// and waits to be posted again, is held until that post goes out (sent
+// applies it then, or reports it refused if the post is given up). The
+// chat's next post is mailed after it.
 func (a *addon) mailEdit(id string, out *outgoing) {
 	now := a.now()
 	log := a.logFor(out.Chat)
 	a.mu.Lock()
 	r, ok := a.editables[out.edit]
+	if !ok && a.waitsToPost(out.edit) {
+		if !slices.ContainsFunc(a.held[out.edit], func(h ext.Op) bool { return h.ID == out.editOp.ID }) {
+			a.held[out.edit] = append(a.held[out.edit], out.editOp)
+		}
+		a.mu.Unlock()
+		a.mailNext(id)
+		return
+	}
 	var text string
 	var e editable
 	if ok {
@@ -185,7 +196,7 @@ func (a *addon) mailEdit(id string, out *outgoing) {
 	}
 	finish := func(edited, failed bool) {
 		if out.report != "" {
-			rep := ext.Report{Op: out.editOp, Chat: id, Sent: edited}
+			rep := ext.Report{Op: out.editOp.ID, Chat: id, Sent: edited}
 			switch {
 			case failed:
 				rep.Reason = ext.ReportFailed
