@@ -1,16 +1,18 @@
 // Command signalctl sends one request to signal-cli's daemon, over the
 // socket the bot uses, for one-off chores while the daemon owns the
-// account: blocking someone, listing who is blocked, or any other
-// JSON-RPC method. It is not part of the bot.
+// account: listing its accounts and contacts, blocking someone, listing
+// who is blocked, or any other JSON-RPC method. It is not part of the bot.
 //
-//	signalctl block +15551234567 group:Z3JvdXA=
+//	signalctl accounts
+//	signalctl contacts -all
+//	signalctl -account +15551234567 block +15557654321 group:Z3JvdXA=
 //	signalctl unblock 3f9a…
 //	signalctl blocked
 //	signalctl call listGroups '{"detailed":true}'
 //
 // SIGNALCLI_SOCKET says where the daemon listens, as for the bot (default
-// 127.0.0.1:7583), and SIGNAL_ACCOUNT which number or ACI to act as when it serves
-// several, unless call's params name an "account". The daemon sends every connection the messages it
+// 127.0.0.1:7583), and -account or SIGNAL_ACCOUNT which number or ACI to
+// act as when it serves several, unless call's params name an "account". The daemon sends every connection the messages it
 // receives; signalctl skips them unread, so it never prints anyone's text.
 package main
 
@@ -28,14 +30,18 @@ import (
 	"time"
 )
 
-const usage = `usage:
+const usage = `usage: signalctl [-account <number or ACI>] <command>
+  signalctl accounts                 list the daemon's accounts: number, then ACI
+  signalctl contacts [-all]          list the account's contacts; -all adds everyone
+                                     it knows of, such as fellow group members
   signalctl block <recipient>...     block people (number or ACI) or groups (group:<ID>)
   signalctl unblock <recipient>...   unblock them
   signalctl blocked                  list blocked people and groups
   signalctl call <method> [params]   send any JSON-RPC request; params is a JSON object
 SIGNALCLI_SOCKET is the daemon's host:port or socket path (default 127.0.0.1:7583).
-SIGNAL_ACCOUNT is the number or ACI (UUID) to act as, when the daemon serves several;
-an "account" in call's params wins, unless it is empty.`
+-account, or else SIGNAL_ACCOUNT, is the number or ACI (UUID) to act as, when the
+daemon serves several (accounts lists them); an "account" in call's params wins,
+unless it is empty. -account may also come after the command.`
 
 // timeout bounds the whole request, from dialling to the reply.
 var timeout = 15 * time.Second
@@ -51,12 +57,26 @@ func main() {
 
 func run(args []string, addr string, out, errOut io.Writer) int {
 	addr = cmp.Or(strings.TrimSpace(addr), "127.0.0.1:7583")
+	args, acct, ok := accountFlag(args)
+	if !ok {
+		fmt.Fprintln(errOut, usage)
+		return 2
+	}
+	if acct != "" {
+		old := account
+		account = acct
+		defer func() { account = old }()
+	}
 	if len(args) == 0 {
 		fmt.Fprintln(errOut, usage)
 		return 2
 	}
 	var err error
 	switch cmd, rest := args[0], args[1:]; {
+	case cmd == "accounts" && len(rest) == 0:
+		err = accounts(addr, out)
+	case cmd == "contacts" && (len(rest) == 0 || len(rest) == 1 && (rest[0] == "-all" || rest[0] == "--all")):
+		err = contacts(addr, len(rest) == 1, out)
 	case (cmd == "block" || cmd == "unblock") && len(rest) > 0:
 		err = block(addr, cmd, rest, out)
 	case cmd == "blocked" && len(rest) == 0:
@@ -72,6 +92,93 @@ func run(args []string, addr string, out, errOut io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// accountFlag takes -account <a> (or --account, or -account=<a>) out of
+// args, wherever it is, before call's params. It reports false if the flag
+// has no value or comes twice.
+func accountFlag(args []string) (rest []string, acct string, ok bool) {
+	seen := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if len(rest) > 0 && rest[0] == "call" && len(rest) >= 2 {
+			rest = append(rest, args[i:]...) // call's method and params are its own
+			break
+		}
+		name, value, eq := strings.Cut(a, "=")
+		if name != "-account" && name != "--account" {
+			rest = append(rest, a)
+			continue
+		}
+		if !eq {
+			if i+1 >= len(args) {
+				return nil, "", false
+			}
+			i++
+			value = args[i]
+		}
+		if seen || strings.TrimSpace(value) == "" {
+			return nil, "", false
+		}
+		seen, acct = true, strings.TrimSpace(value)
+	}
+	return rest, acct, true
+}
+
+// accounts lists the daemon's accounts, one per line: the number, or
+// "(no number)" for one that has none, then the ACI.
+func accounts(addr string, out io.Writer) error {
+	raw, err := call(addr, "listAccounts", nil)
+	if err != nil {
+		return err
+	}
+	var list []struct{ Number, ACI, UUID string }
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return fmt.Errorf("listAccounts: %w", err)
+	}
+	for _, a := range list {
+		fmt.Fprintf(out, "%s\t%s\n", cmp.Or(a.Number, "(no number)"), cmp.Or(a.ACI, a.UUID, "(no ACI)"))
+	}
+	return nil
+}
+
+// person is a contact as listContacts gives it.
+type person struct {
+	Number, UUID, Name, GivenName, Username string
+	IsBlocked                               bool
+	Profile                                 struct{ GivenName, FamilyName string }
+}
+
+// name is the contact's name, or its profile's, or "(no name)".
+func (p person) name() string {
+	return cmp.Or(p.Name, p.GivenName, strings.TrimSpace(p.Profile.GivenName+" "+p.Profile.FamilyName), "(no name)")
+}
+
+// contacts lists the account's contacts, one per line: the ACI (or the
+// number, without one), the number, the name, and "blocked" if they are.
+// With all, signal-cli's allRecipients adds everyone it knows of, not
+// only contacts, such as members of the account's groups.
+func contacts(addr string, all bool, out io.Writer) error {
+	var params any
+	if all {
+		params = map[string]any{"allRecipients": true}
+	}
+	raw, err := call(addr, "listContacts", params)
+	if err != nil {
+		return err
+	}
+	var people []person
+	if err := json.Unmarshal(raw, &people); err != nil {
+		return fmt.Errorf("listContacts: %w", err)
+	}
+	for _, p := range people {
+		line := cmp.Or(p.UUID, p.Number) + "\t" + cmp.Or(p.Number, "-") + "\t" + p.name()
+		if p.IsBlocked {
+			line += "\tblocked"
+		}
+		fmt.Fprintln(out, line)
+	}
+	return nil
 }
 
 // block blocks or unblocks recipients: people by number or ACI, groups as
@@ -98,15 +205,12 @@ func blocked(addr string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var people []struct {
-		Number, UUID, Name, GivenName string
-		Profile                       struct{ GivenName string }
-	}
+	var people []person
 	if err := json.Unmarshal(raw, &people); err != nil {
 		return fmt.Errorf("listContacts: %w", err)
 	}
 	for _, p := range people {
-		fmt.Fprintf(out, "person\t%s\t%s\n", cmp.Or(p.UUID, p.Number), cmp.Or(p.Name, p.GivenName, p.Profile.GivenName, "(no name)"))
+		fmt.Fprintf(out, "person\t%s\t%s\n", cmp.Or(p.UUID, p.Number), p.name())
 	}
 	if raw, err = call(addr, "listGroups", nil); err != nil {
 		return err

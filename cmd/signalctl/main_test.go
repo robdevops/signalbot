@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
 	"path/filepath"
 	"strings"
@@ -223,6 +224,85 @@ func testAccountRequests(t *testing.T, selector, want string) {
 		}
 		if args[0] == "block" && p["recipient"] == nil || len(args) == 3 && p["blocked"] != true {
 			t.Fatalf("%v: params lost: %v", args, p)
+		}
+	}
+}
+
+func TestAccountsListsNumbersAndACIs(t *testing.T) {
+	d := newDaemon(t, "unix", func(method string, params json.RawMessage) (any, bool) {
+		if method != "listAccounts" || params != nil {
+			return "bad request " + method + string(params), false
+		}
+		return []any{map[string]any{"number": "+1555", "aci": "3f9a"}, map[string]any{"number": nil, "aci": "abcd"}}, true
+	})
+	old := account
+	account = "+1555" // listAccounts never names one
+	defer func() { account = old }()
+	code, out, errOut := runCmd(t, d.addr, "-account", "+1666", "accounts")
+	if code != 0 || out != "+1555\t3f9a\n(no number)\tabcd\n" {
+		t.Fatalf("code %d, out %q, err %q", code, out, errOut)
+	}
+	if req := <-d.got; req["params"] != nil {
+		t.Errorf("listAccounts named an account: %v", req)
+	}
+}
+
+func TestContactsListsThemAllRecipientsWithAll(t *testing.T) {
+	d := newDaemon(t, "unix", func(method string, params json.RawMessage) (any, bool) {
+		return []any{
+			map[string]any{"number": "+1555", "uuid": "3f9a", "name": "Bob B", "isBlocked": true},
+			map[string]any{"number": nil, "uuid": "abcd", "profile": map[string]any{"givenName": "Carol", "familyName": "C"}},
+			map[string]any{"number": "+1777"},
+		}, true
+	})
+	want := "3f9a\t+1555\tBob B\tblocked\nabcd\t-\tCarol C\n+1777\t+1777\t(no name)\n"
+	for args, params := range map[string]string{"contacts": "<nil>", "contacts -all": `map[allRecipients:true]`, "contacts --all": `map[allRecipients:true]`} {
+		code, out, errOut := runCmd(t, d.addr, strings.Fields(args)...)
+		if code != 0 || out != want {
+			t.Fatalf("%s: code %d, out %q, err %q", args, code, out, errOut)
+		}
+		if req := <-d.got; req["method"] != "listContacts" || fmt.Sprint(req["params"]) != params {
+			t.Errorf("%s: request %v", args, req)
+		}
+	}
+	if code, _, _ := runCmd(t, d.addr, "contacts", "-some"); code != 2 {
+		t.Errorf("contacts -some: code %d", code)
+	}
+}
+
+func TestAccountFlagNamesTheAccount(t *testing.T) {
+	d := newDaemon(t, "unix", func(string, json.RawMessage) (any, bool) { return []any{}, true })
+	old := account
+	account = "+1999"
+	defer func() { account = old }()
+	for _, args := range [][]string{
+		{"-account", "+1555", "contacts", "-all"},
+		{"contacts", "--account", "+1555", "-all"},
+		{"--account=+1555", "contacts", "-all"},
+	} {
+		if code, _, errOut := runCmd(t, d.addr, args...); code != 0 {
+			t.Fatalf("%q: code %d, %s", args, code, errOut)
+		}
+		if req := <-d.got; fmt.Sprint(req["params"]) != "map[account:+1555 allRecipients:true]" {
+			t.Errorf("%q: request %v", args, req)
+		}
+	}
+	if account != "+1999" {
+		t.Errorf("-account outlived its run: %q", account)
+	}
+	runCmd(t, d.addr, "blocked")
+	if req := <-d.got; fmt.Sprint(req["params"]) != "map[account:+1999 blocked:true]" {
+		t.Errorf("SIGNAL_ACCOUNT without -account: %v", req)
+	}
+	<-d.got // its listGroups
+	// call's params are its own, even one that looks like the flag.
+	runCmd(t, d.addr, "-account", "3F9A", "call", "listGroups", `{"x":"-account"}`)
+	if req := <-d.got; fmt.Sprint(req["params"]) != "map[account:3f9a x:-account]" {
+		t.Errorf("call: %v", req)
+	}
+	for _, args := range [][]string{{"-account"}, {"accounts", "-account"}, {"-account", "", "accounts"}, {"-account=a", "-account=b", "accounts"}} {
+		if code, _, errOut := runCmd(t, d.addr, args...); code != 2 || !strings.HasPrefix(errOut, "usage:") {
+			t.Errorf("%q: code %d, %q", args, code, errOut)
 		}
 	}
 }
