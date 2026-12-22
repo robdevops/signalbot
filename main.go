@@ -27,10 +27,17 @@ func buildVersion() string {
 	return version
 }
 
+// commands are a feature's own subcommands, each a chore that runs instead
+// of the bot and gives the exit status, such as "signalbot addon list".
+var commands = map[string]func(args []string) int{}
+
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "-version" || os.Args[1] == "--version") {
 		fmt.Println("signalbot", buildVersion())
 		return
+	}
+	if len(os.Args) > 1 && commands[os.Args[1]] != nil {
+		os.Exit(commands[os.Args[1]](os.Args[2:]))
 	}
 	if len(os.Args) > 1 && networkFlags[os.Args[1]] != nil {
 		networkFlags[os.Args[1]]()

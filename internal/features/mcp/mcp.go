@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -212,7 +213,55 @@ func plainDirects(s server) bool {
 	return s.Addon == nil && slices.ContainsFunc(slices.Collect(maps.Values(s.ChatCommands)), func(c chatCommand) bool { return c.Direct })
 }
 
-func load(path string) (map[string]server, error) {
+// load reads MCP_CONFIG: one file, a directory, whose *.json files are
+// read in name order, or a glob, such as systemd's credentials of a
+// directory (%d/mcp.d_*.json). Every file has the same {"mcpServers": …}
+// shape, and a server's name may be in only one of them.
+func load(config string) (map[string]server, error) {
+	files := []string{config}
+	if fi, err := os.Stat(config); err == nil && fi.IsDir() {
+		files, _ = filepath.Glob(filepath.Join(config, "*.json"))
+	} else if err != nil && strings.ContainsAny(config, "*?[") {
+		if files, err = filepath.Glob(config); err != nil {
+			return nil, fmt.Errorf("MCP_CONFIG %s: %v", config, err)
+		}
+	}
+	slices.Sort(files)
+	if len(files) == 0 {
+		logx.Noticef("MCP_CONFIG %s has no .json files, so no MCP servers were started", config)
+	}
+	servers := map[string]server{}
+	from := map[string]string{} // each server's file
+	for _, path := range files {
+		s, err := loadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		for name, srv := range s {
+			if other, dup := from[name]; dup {
+				return nil, fmt.Errorf("MCP server %q is in both %s and %s", txt.Clamp(name, 40), other, path)
+			}
+			servers[name], from[name] = srv, path
+		}
+	}
+	var fallbacks []string // the chat commands with fallback, as "server /name"
+	for name, s := range servers {
+		for n, cc := range s.ChatCommands {
+			if cc.Fallback {
+				fallbacks = append(fallbacks, txt.Clamp(name, 40)+" /"+txt.Clamp(n, 40))
+			}
+		}
+	}
+	if len(fallbacks) > 1 {
+		slices.Sort(fallbacks)
+		return nil, fmt.Errorf("%s: only one chat command may have fallback, not %s", config, strings.Join(fallbacks, " and "))
+	}
+	return servers, nil
+}
+
+// loadFile reads and checks the servers of one file of MCP_CONFIG,
+// leaving out those disabled.
+func loadFile(path string) (map[string]server, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -240,7 +289,6 @@ func load(path string) (map[string]server, error) {
 		Servers map[string]map[string]json.RawMessage `json:"mcpServers"`
 	}
 	json.Unmarshal(data, &raw) // it decoded above, into the same shape
-	var fallbacks []string     // the chat commands with fallback, as "server /name"
 	for name, s := range f.Servers {
 		if s.Disabled {
 			delete(f.Servers, name) // not started, and not checked, so it can be parked half-written
@@ -271,9 +319,6 @@ func load(path string) (map[string]server, error) {
 				return nil, bad("chat command %q needs a tool", txt.Clamp(n, 40))
 			case cc.Fallback && (!cc.Direct || s.Addon != nil):
 				return nil, bad("chat command %q: fallback is for a direct command of a server without an addon block", txt.Clamp(n, 40))
-			}
-			if cc.Fallback {
-				fallbacks = append(fallbacks, txt.Clamp(name, 40)+" /"+txt.Clamp(n, 40))
 			}
 			if cc.Allowed != nil {
 				cc.allowed = allow.Parse(*cc.Allowed)
@@ -327,10 +372,6 @@ func load(path string) (map[string]server, error) {
 			return nil, bad("%v", err)
 		}
 		f.Servers[name] = s
-	}
-	if len(fallbacks) > 1 {
-		slices.Sort(fallbacks)
-		return nil, fmt.Errorf("%s: only one chat command may have fallback, not %s", path, strings.Join(fallbacks, " and "))
 	}
 	return f.Servers, nil
 }

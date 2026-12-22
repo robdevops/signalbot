@@ -221,10 +221,12 @@ func fileWrites(t *testing.T, src string) []string {
 // A feature saves only through Host.Store, so every file the bot writes is
 // a named document in the state directory, listed in PRIVACY.md. (A child
 // process, such as a local MCP server, can still write files: this checks
-// the bot's own code.)
+// the bot's own code.) The one exception is internal/features/mcp/install,
+// which the bot never runs: "signalbot addon" runs it instead of the bot,
+// as the owner, to put an addon's binary and server file where they say.
 func TestFeaturesSaveOnlyThroughTheStore(t *testing.T) {
 	for _, p := range goFiles(t) {
-		if !under(p, "internal/features") || strings.HasSuffix(p, "_test.go") {
+		if !under(p, "internal/features") || under(p, "internal/features/mcp/install") || strings.HasSuffix(p, "_test.go") {
 			continue
 		}
 		data, err := os.ReadFile(root + "/" + p)
@@ -233,6 +235,21 @@ func TestFeaturesSaveOnlyThroughTheStore(t *testing.T) {
 		}
 		for _, w := range fileWrites(t, string(data)) {
 			t.Errorf("%s writes files itself (%s): use Host.Store", p, w)
+		}
+	}
+	// ... and nothing the bot runs imports it.
+	for _, p := range goFiles(t) {
+		if under(p, "internal/features/mcp/install") || strings.HasSuffix(p, "_test.go") || p == "features_addon.go" {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), root+"/"+p, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, spec := range f.Imports {
+			if imp, _ := strconv.Unquote(spec.Path.Value); imp == module+"internal/features/mcp/install" {
+				t.Errorf("%s imports the addon installer, which only features_addon.go may", p)
+			}
 		}
 	}
 	for src, want := range map[string]int{

@@ -21,6 +21,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/robdevops/signalbot/internal/features/mcp/install"
 	"time"
 	"unicode/utf8"
 
@@ -2392,5 +2394,80 @@ func TestRerunPostCaptionSaved(t *testing.T) {
 	var back []rerunPost
 	if err := json.Unmarshal(data, &back); err != nil || !strings.Contains(string(data), `"caption":true`) || len(back) != 1 || !back[0].Caption {
 		t.Fatalf("saved %s, read %+v, %v", data, back, err)
+	}
+}
+
+// TestLoadDirectory reads MCP_CONFIG as a directory of .json files, or a
+// glob of them, merged, with a name in only one file and one fallback in
+// all.
+func TestLoadDirectory(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, s string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write("a.json", `{"mcpServers":{"a":{"url":"u"}}}`)
+	write("b.json", `{"mcpServers":{"b":{"url":"u"},"off":{"disabled":true}}}`)
+	write("notes.txt", `not json`)
+	s, err := load(dir)
+	if err != nil || len(s) != 2 || s["a"].URL != "u" || s["b"].URL != "u" {
+		t.Fatalf("directory: %+v, %v", s, err)
+	}
+	if s, err := load(filepath.Join(dir, "a*.json")); err != nil || len(s) != 1 || s["a"].URL != "u" {
+		t.Fatalf("glob: %+v, %v", s, err)
+	}
+	if s, err := load(filepath.Join(dir, "none_*.json")); err != nil || len(s) != 0 {
+		t.Fatalf("glob matching nothing: %+v, %v", s, err)
+	}
+	if s, err := load(t.TempDir()); err != nil || len(s) != 0 {
+		t.Fatalf("empty directory: %+v, %v", s, err)
+	}
+	c := write("c.json", `{"mcpServers":{"a":{"url":"v"}}}`)
+	if _, err := load(dir); err == nil || err.Error() != `MCP server "a" is in both `+filepath.Join(dir, "a.json")+" and "+c {
+		t.Errorf("a name in two files: %v", err)
+	}
+	write("c.json", `{"mcpServers":{"c":{"url":"v",}}}`)
+	if _, err := load(dir); err == nil || !strings.HasPrefix(err.Error(), c+": line 1, column ") {
+		t.Errorf("a syntax error names its file and line: %v", err)
+	}
+	write("c.json", `{"mcpServers":{"c":{"url":"v","chat_commands":{"x":{"tool":"t","direct":true,"fallback":true}}}}}`)
+	write("d.json", `{"mcpServers":{"d":{"url":"v","chat_commands":{"y":{"tool":"t","direct":true,"fallback":true}}}}}`)
+	if _, err := load(dir); err == nil || err.Error() != dir+": only one chat command may have fallback, not c /x and d /y" {
+		t.Errorf("fallback in two files: %v", err)
+	}
+}
+
+// TestAddonIndex loads every add-on in the built-in index as
+// "signalbot addon install" writes it, enabled and disabled.
+func TestAddonIndex(t *testing.T) {
+	dir := t.TempDir()
+	idx := install.Embedded()
+	for name, a := range idx {
+		data, err := install.ServerConfig(name, a, "/opt/signalbot-addons")
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if _, err := install.WriteConfig(dir, name, data); err != nil {
+			t.Fatal(name, err)
+		}
+	}
+	s, err := load(dir)
+	if err != nil || len(s) != len(idx) {
+		t.Fatalf("the index as installed: %d servers, %v", len(s), err)
+	}
+	for name, a := range idx {
+		if want := "/opt/signalbot-addons/" + a.Binary; s[name].Command != want || s[name].Addon == nil {
+			t.Errorf("%s: command %q, addon %v", name, s[name].Command, s[name].Addon)
+		}
+		if _, err := install.SetDisabled(dir, name, true); err != nil {
+			t.Fatal(name, err)
+		}
+	}
+	if s, err := load(dir); err != nil || len(s) != 0 {
+		t.Fatalf("all disabled: %d servers, %v", len(s), err)
 	}
 }

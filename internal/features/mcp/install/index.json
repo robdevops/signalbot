@@ -1,0 +1,53 @@
+{"addons": {
+  "geo": {
+    "repo": "robdevops/GeoGuess",
+    "binary": "geoguess",
+    "about": "GeoGuess: guess where a street photo was taken",
+    "env": {"GEO_MAPILLARY_TOKEN": "optional: a Mapillary client token (MLY|…, from mapillary.com/dashboard/developers); without it, photos come from Panoramax, in France"},
+    "server": {
+      "command": "{dir}/geoguess",
+      "chat_commands": {"geo": {"tool": "geo", "direct": true, "example": "/geo 3m", "timeout": "60s"}},
+      "addon": {"chats": ["all"], "post": true, "react": true, "watch": true, "watch_max": "1h"}
+    }
+  },
+  "songs": {
+    "repo": "robdevops/SongGuess",
+    "binary": "songs",
+    "about": "SongGuess: name the song from a clip",
+    "server": {
+      "command": "{dir}/songs",
+      "chat_commands": {"song": {"tool": "song", "direct": true, "example": "/song rock", "timeout": "60s"}},
+      "addon": {"chats": ["all"], "post": true, "react": true, "watch": true, "model": {"per_hour": 120, "max_tokens": 600}}
+    }
+  },
+  "quiz": {
+    "repo": "robdevops/TriviaQuiz",
+    "binary": "quiz",
+    "about": "TriviaQuiz: a multiple-choice quiz on any topic",
+    "server": {
+      "command": "{dir}/quiz",
+      "chat_commands": {"quiz": {"tool": "quiz", "direct": true, "example": "/quiz 80s music", "timeout": "90s"}},
+      "addon": {"chats": ["all"], "post": true, "watch": true, "react": true, "model": {"per_hour": 30, "max_tokens": 4000}}
+    }
+  },
+  "story": {
+    "repo": "robdevops/storyengine",
+    "binary": "storyengine",
+    "about": "StoryEngine: interactive fiction, played in a group or a DM",
+    "notes": [
+      "Put stories (.twee, .tw or .txt) in addons/story/stories in signalbot's state directory (/var/lib/private/signalbot under systemd), owned by the bot's user; the README has a sample, stories/relay.twee.",
+      "DM passes need the group listed by its ID: replace \"all\" in chats with the group's ID."
+    ],
+    "server": {
+      "command": "{dir}/storyengine",
+      "chat_commands": {
+        "story": {"tool": "story", "direct": true},
+        "resume": {"tool": "story", "direct": true},
+        "continue": {"tool": "story", "direct": true},
+        "pick": {"tool": "pick", "direct": true}
+      },
+      "addon": {"chats": ["all"], "dms": true, "post": true, "react": true, "watch": true, "watch_max": "48h", "dm_from_groups": true,
+        "model": {"per_hour": 60, "max_tokens": 300}, "rate": {"per_minute": 40, "burst": 10}}
+    }
+  }
+}}

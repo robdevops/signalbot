@@ -22,8 +22,11 @@ services:
       - /var/lib/private/signalbot:/data
       # MCP connectors: uncomment both lines (docs/FILES_LINKS_TOOLS_MCP.md).
       # - /etc/signalbot-mcp.json:/etc/signalbot-mcp.json:ro
+      # or a directory of them, such as signalbot addon install writes:
+      # - /etc/signalbot/mcp.d:/etc/signalbot/mcp.d:ro
+      # - /opt/signalbot-addons:/opt/signalbot-addons:ro
     # environment:
-    #   MCP_CONFIG: /etc/signalbot-mcp.json
+    #   MCP_CONFIG: /etc/signalbot-mcp.json   # or /etc/signalbot/mcp.d
     logging:
       # journald where the host has it (the command above checks), else local.
       driver: ${LOG_DRIVER:-local}

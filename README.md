@@ -20,7 +20,7 @@ A small, [privacy-conscious](PRIVACY.md) chat bot for Signal, through a running 
 - LLM responds to @mentions, replies to its messages, and DMs (on Signal from group admins, or the contacts you list)
 - Tools: web search, line charts (by day, or by the hour within a day) and pie charts, [pictures](docs/FILES_LINKS_TOOLS_MCP.md#images) (drawings, art, diagrams) with GPT Image 2, and your own [MCP connectors](docs/FILES_LINKS_TOOLS_MCP.md#mcp-connectors)
 - [Reminders](docs/SCHEDULING.md), [RSS feeds](docs/RSS.md) (podcasts, blogs, releases), and [alerts](docs/FEEDS.md) from your MCP servers
-- Game plugins: [geoguesser](https://github.com/robdevops/GeoGuess) | [song guesser](https://github.com/robdevops/SongGuess) | [trivia](https://github.com/robdevops/TriviaQuiz), or [write your own](docs/FILES_LINKS_TOOLS_MCP.md#addons)
+- Game plugins: [geoguesser](https://github.com/robdevops/GeoGuess) | [song guesser](https://github.com/robdevops/SongGuess) | [trivia](https://github.com/robdevops/TriviaQuiz), installed with `signalbot addon install <name>` ([how](docs/FILES_LINKS_TOOLS_MCP.md#installing-an-addon)), or [write your own](docs/FILES_LINKS_TOOLS_MCP.md#addons)
 - Understands [files](docs/FILES_LINKS_TOOLS_MCP.md#files) (PDFs, text and code, Word, Excel and PowerPoint) and the [pages you link to](docs/FILES_LINKS_TOOLS_MCP.md#links), and if the model supports it, images, stickers, voice notes and other audio
 - Typing indicators, reactions, stickers, @mentions and replies
 - In-memory conversation context (Default: 10 messages). Never logged to disk, forgotten after 24 hours, or sooner if _disappearing messages_ requires.

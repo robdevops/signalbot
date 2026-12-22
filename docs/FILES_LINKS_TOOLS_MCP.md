@@ -39,7 +39,7 @@ The default of 2 is meant to cover a short aside ("thanks!", "what's AMD's ticke
 
 ## MCP connectors
 
-The model can call tools from [MCP](https://modelcontextprotocol.io) servers, remote (`url`) or local (`command`). Anyone who can address the bot can make it call them (for [addons](#addons), their `chats` and permissions are the gate), so choose what each server offers: `allowed_tools` offers only the tools listed, `blocked_tools` offers all but those, and without either every tool the server has is offered. Put the servers in a file, for example `/etc/signalbot-mcp.json`. [`examples/signalbot-mcp.json`](../examples/signalbot-mcp.json) is this one, to start from: `sudo install -m 600 examples/signalbot-mcp.json /etc/signalbot-mcp.json`, then `sudoedit /etc/signalbot-mcp.json`.
+The model can call tools from [MCP](https://modelcontextprotocol.io) servers, remote (`url`) or local (`command`). Anyone who can address the bot can make it call them (for [addons](#addons), their `chats` and permissions are the gate), so choose what each server offers: `allowed_tools` offers only the tools listed, `blocked_tools` offers all but those, and without either every tool the server has is offered. Put the servers in a file, for example `/etc/signalbot-mcp.json`, or several files in a directory, such as `/etc/signalbot/mcp.d`, with `MCP_CONFIG` naming the directory: the bot reads each `*.json` there in name order, every one in the same `{"mcpServers": …}` shape, and a server's name may be in only one of them. `MCP_CONFIG` may also be a glob, such as `/etc/signalbot/mcp.d/*.json`. [`signalbot addon install`](#installing-an-addon) writes an addon's server into a file of its own in such a directory. [`examples/signalbot-mcp.json`](../examples/signalbot-mcp.json) is this one, to start from: `sudo install -m 600 examples/signalbot-mcp.json /etc/signalbot-mcp.json`, then `sudoedit /etc/signalbot-mcp.json`.
 
 ```json
 {"mcpServers": {
@@ -158,13 +158,29 @@ A server can also offer a [feed](FEEDS.md) of items, such as alerts, that the bo
 
 A server that can't be reached at startup is logged and left out. A config error stops the bot with the file's path and the server's name: a setting it doesn't know (such as `allowedTools` for `allowed_tools`), with the settings it could be; both `allowed_tools` and `blocked_tools`; or a tool named in either list that the server doesn't have, with the list it was in and the server's tools, so a typo can't leave a blocked tool offered. Keys other MCP clients write and the bot has no use for (`type`, `transport`, `timeout`, `alwaysAllow`, `autoApprove`, `description`) are ignored, so an entry pasted from another client starts. A tool call that takes over 30 seconds tells the model it didn't answer in time, so it can try a narrower request. Local servers get only `PATH`, `HOME` and their `env`, never the bot's own environment.
 
-- **systemd:** keep the file root-only, uncomment the `LoadCredential=` and `Environment=MCP_CONFIG=` lines in `signalbot.service`, and restart. systemd hands the file to the service alone.
+- **systemd:** keep the file root-only, uncomment the `LoadCredential=` and `Environment=MCP_CONFIG=` lines in `signalbot.service`, and restart. systemd hands the file to the service alone. For a directory, use the unit's other pair of lines: `LoadCredential=mcp.d:/etc/signalbot/mcp.d` hands over each file in it as `mcp.d_<file>`, which `MCP_CONFIG=%d/mcp.d_*.json` reads.
 - **Docker:** uncomment the MCP volume and the `environment:` lines in `compose.yaml`, then `sudo docker compose up -d`. The image has no shell or runtimes, so only remote servers (`url`) and static binaries, such as an addon (below), work.
 - **Local servers under systemd** usually need the hardening loosened with a drop-in (`sudo systemctl edit signalbot`), for example `MemoryDenyWriteExecute=no` for Node, and `CacheDirectory=signalbot` with `Environment=HOME=/var/cache/signalbot` for npx or uvx caches.
 
 ## Addons
 
 An addon is a local MCP server that does more than offer tools: it answers its own commands without the model, reads the messages it asks for, and posts and reacts when it likes. [GeoGuess](https://github.com/robdevops/GeoGuess), a photo-guessing game, is one. It is still an ordinary MCP server (protocol 2025-06-18 over stdio), which also speaks signalbot's small extension, under keys starting `io.github.robdevops.signalbot/`. A server is an addon when it has an `addon` block in the MCP file and says it speaks the extension when the bot connects; one with the block that doesn't runs as a plain server, with a warning. Addons run even with [no model](MODELS.md#no-model).
+
+### Installing an addon
+
+`signalbot addon` installs the known addons ([GeoGuess](https://github.com/robdevops/GeoGuess), [SongGuess](https://github.com/robdevops/SongGuess), [TriviaQuiz](https://github.com/robdevops/TriviaQuiz) and [StoryEngine](https://github.com/robdevops/storyengine)) from their nightly builds, Linux amd64 and arm64:
+
+```
+signalbot addon list                  # the addons, and which are installed, enabled or disabled
+sudo signalbot addon install geo      # download, check, and add its MCP server, enabled
+sudo signalbot addon disable geo      # turn it off ("disabled": true in its file)
+sudo signalbot addon enable geo       # and on again
+sudo systemctl restart signalbot      # after any of them
+```
+
+`install` downloads the addon's tarball and the release's `SHA256SUMS` from GitHub, refuses a tarball that doesn't match, and puts the binary in `/opt/signalbot-addons` (`-dir` to change it) by a rename, so a running copy is left whole. It writes the addon's server to `<name>.json` in `/etc/signalbot/mcp.d`, readable by root only (`-config` to change it; the default is `MCP_CONFIG` when that is a directory), with `"chats": ["all"]`, and then says what is left: any setting to put in `/etc/signalbot.env`, such as GeoGuess's `GEO_MAPILLARY_TOKEN` (it never asks for a secret), and to point `MCP_CONFIG` at the directory. Run again, it updates the binary and leaves the file as you edited it. `disable` and `enable` change only that server's `"disabled"`, wherever in the directory it is, and leave the rest of the file as it was. A `-config` that is a single file is refused, with how to move it into a directory. The checksums come from the same release, so they show a download arrived whole, not who built it: installing trusts GitHub and the addon's repository. The list of addons is fetched from signalbot's `main` branch, so a new addon can be installed without a new signalbot; offline, the list built into the binary is used.
+
+Under Docker the image has no shell and mounts the addons read-only, so run `signalbot addon install` on the host, from the [release tarball](../README.md), with `-dir` and `-config` at the directories `compose.yaml` mounts.
 
 An addon written in Go can use the package [`github.com/robdevops/signalbot/addon`](../addon), which has the extension's types and a ready stdio server: give it the tools, and queue posts, reactions and the end of a watch with `Queue`. [GeoGuess](https://github.com/robdevops/GeoGuess) is built on it. An addon in another language speaks the same JSON, described below and, message by message, in the JSON Schema [`addon/schema.json`](../addon/schema.json), which it can validate what it sends against.
 
