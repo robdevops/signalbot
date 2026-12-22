@@ -83,7 +83,7 @@ func (c *Client) isAdmin(ctx context.Context, user string) (bool, error) {
 		return false, err
 	}
 	c.learnName(user, u.name)
-	c.learnHandle(user, u.handle)
+	c.learnHandle(user, u.handle, true)
 	return u.admin, nil
 }
 
@@ -121,7 +121,7 @@ func (c *Client) dmAllowed(ctx context.Context, user string, fresh bool) bool {
 		return false
 	}
 	c.learnName(user, u.name)
-	c.learnHandle(user, u.handle)
+	c.learnHandle(user, u.handle, true)
 	return u.admin
 }
 

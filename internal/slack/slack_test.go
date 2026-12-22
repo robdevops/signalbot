@@ -1394,8 +1394,17 @@ func TestHandle(t *testing.T) {
 	if r, ok := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{GroupID: "slack:" + channel}, Sender: "slack:" + alice, Text: "hi"}); !ok || r.Message.Handle != "alice" {
 		t.Fatalf("delivered %+v %v", r, ok)
 	}
-	c.learnHandle(alice, "al ice")
+	c.learnHandle(alice, "", false)
 	if got := c.usernameOf(alice); got != "alice" {
-		t.Fatalf("an unsafe handle replaced the last: %q", got)
+		t.Fatalf("a source leaving the handle out forgot it: %q", got)
+	}
+	c.learnHandle(alice, "al ice", false)
+	if got := c.usernameOf(alice); got != "" {
+		t.Fatalf("an unsafe handle kept the last: %q", got)
+	}
+	c.learnHandle(alice, "alice", false)
+	c.learnHandle(alice, "", true)
+	if got := c.usernameOf(alice); got != "" {
+		t.Fatalf("users.info with no handle kept the last: %q", got)
 	}
 }

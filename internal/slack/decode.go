@@ -221,7 +221,7 @@ func (c *Client) received(e, m *event, edited int64) (bot.Received, bool) {
 	}
 	if m.Profile != nil {
 		c.learnName(m.User, cmp.Or(m.Profile.DisplayName, m.Profile.RealName))
-		c.learnHandle(m.User, m.Profile.Name)
+		c.learnHandle(m.User, m.Profile.Name, false)
 	}
 	msg := c.message(ch, m, edited)
 	dm := ch.GroupID == ""
@@ -458,7 +458,7 @@ func (c *Client) pressed(a *action) []bot.Received {
 	if c.nameOf(a.User.ID) == "" {
 		c.learnName(a.User.ID, a.User.Name) // their handle, until their name is known
 	}
-	c.learnHandle(a.User.ID, a.User.Name)
+	c.learnHandle(a.User.ID, a.User.Name, false)
 	if thread == msgTS {
 		thread = ""
 	}
@@ -501,7 +501,7 @@ func (c *Client) command(s *slash) []bot.Received {
 				return feature.Message{}, false
 			}
 		}
-		c.learnHandle(user, s.UserName)
+		c.learnHandle(user, s.UserName, false)
 		c.names(ctx, []string{user})
 		n := c.nameOf(user)
 		if ch.GroupID != "" && n != "" {
@@ -532,16 +532,21 @@ func (c *Client) usernameOf(user string) string {
 	return c.handles[user]
 }
 
-// learnHandle remembers a user's username, made safe; one that isn't
-// (txt.SafeHandle) is not kept.
-func (c *Client) learnHandle(user, handle string) {
-	handle = txt.SafeHandle(handle)
-	if user == "" || handle == "" {
+// learnHandle remembers a user's username, made safe. One that isn't
+// (txt.SafeHandle) forgets the last, as the user has no safe one now; an
+// empty one does too when sure, from users.info, which always says,
+// and otherwise is taken for a source that left it out.
+func (c *Client) learnHandle(user, handle string, sure bool) {
+	if user == "" || handle == "" && !sure {
 		return
 	}
+	handle = txt.SafeHandle(handle)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, ok := c.handles[user]; ok || len(c.handles) < 10000 {
+	switch _, ok := c.handles[user]; {
+	case handle == "":
+		delete(c.handles, user)
+	case ok || len(c.handles) < 10000:
 		c.handles[user] = handle
 	}
 }
@@ -576,7 +581,7 @@ func (c *Client) names(ctx context.Context, users []string) {
 			log.Debugf("users.info failed: %v", err)
 		} else {
 			c.learnName(u, in.name)
-			c.learnHandle(u, in.handle)
+			c.learnHandle(u, in.handle, true)
 		}
 	}
 }

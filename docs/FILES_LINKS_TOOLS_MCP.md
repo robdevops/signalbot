@@ -211,7 +211,7 @@ An addon written in Go can use the package [`github.com/robdevops/signalbot/addo
 | `react` | it may react to messages |
 | `watch` | it may ask to read chosen messages, for a while (below) |
 | `watch_max` | the longest a watch may last: 1s to 48h, default 1h |
-| `names` | each call it gets carries the sender's display name, as `name`, and their username without the @, as `handle` (Go: `Context.Handle`), where the network has one: Telegram, Discord and Slack, and Signal when the bot's contact list has it; absent otherwise. Off, it gets neither |
+| `names` | each call it gets carries the sender's display name, as `name`, and their username without the @, as `handle` (Go: `Context.Handle`), where the network has one: Telegram, Discord and Slack, and Signal when the bot's contact list has it; absent otherwise. Off, it gets neither. An addon that had `names` before usernames came with it gets them now too; a Signal username is one other group members don't see ([PRIVACY.md](../PRIVACY.md#addons)) |
 | `global_ids` | a person has the same ID in every chat. Off, each chat gives them a different one, so the addon can't follow someone between groups |
 | `rate` | its posts a minute in each chat (`per_minute`, default 40), with bursts of `burst` (default 10); its reactions have the same rate, counted apart, so reactions never cost it a post |
 | `dm_from_groups` | a command or button press in a group gives it the DM of the person who used it, so it may go on there; in a group or channel `chats` lists by ID, someone `<NETWORK>_DM_USERS` doesn't let DM the bot gets a DM pass for this addon alone once the addon posts to their DM, or offers them its link when that post fails ([DMs from a group](#dms-from-a-group)). Needs `dms` and `post` |
