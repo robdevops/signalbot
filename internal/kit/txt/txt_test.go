@@ -15,6 +15,18 @@ func TestSafeName(t *testing.T) {
 	}
 }
 
+func TestSafeHandle(t *testing.T) {
+	for in, want := range map[string]string{
+		"alice": "alice", " @Bob_42 ": "Bob_42", "alice.07": "alice.07", "bob-b": "bob-b",
+		"": "", "@": "", "ali ce": "", "alice\n": "alice", "al\nice": "", "ålice": "", "@@alice": "",
+		strings.Repeat("a", maxHandle): strings.Repeat("a", maxHandle), strings.Repeat("a", maxHandle+1): "",
+	} {
+		if got := SafeHandle(in); got != want {
+			t.Errorf("SafeHandle(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestClamp(t *testing.T) {
 	if got := Clamp("héllo", 3); got != "hél…" {
 		t.Errorf("got %q", got)

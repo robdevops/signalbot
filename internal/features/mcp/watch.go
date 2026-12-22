@@ -129,7 +129,7 @@ func (a *addon) reacted(ctx context.Context, e feature.Event) bool {
 		return false
 	}
 	a.changed()
-	m := feature.Message{Chat: e.Chat, Sender: e.By.ID, Name: e.By.Name, Timestamp: r.Sent}
+	m := feature.Message{Chat: e.Chat, Sender: e.By.ID, Name: e.By.Name, Handle: e.By.Handle, Timestamp: r.Sent}
 	select {
 	case a.matches <- match{msg: m, tool: tool, at: now, reaction: r, log: logx.Ctx(ctx)}:
 	default:

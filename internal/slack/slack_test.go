@@ -314,7 +314,7 @@ func TestMessage(t *testing.T) {
 		"text":"<@UBOT00001> look","files":[{"id":"F1","name":"a.png","mimetype":"image/png","size":100},{"id":"F2","name":"q3.pdf","mimetype":"application/pdf","size":2048}]}`))
 	var learned []string
 	m, _ := rs[0].(bot.Incoming).Load(context.Background(), func(n, id string) { learned = append(learned, n+" "+id) })
-	want := feature.Message{Chat: feature.Chat{GroupID: "slack:" + channel}, Sender: "slack:" + alice, Name: "Alice", Text: "look", Timestamp: 1700000000000200, Addressed: true,
+	want := feature.Message{Chat: feature.Chat{GroupID: "slack:" + channel}, Sender: "slack:" + alice, Name: "Alice", Handle: "alice", Text: "look", Timestamp: 1700000000000200, Addressed: true,
 		Media: []feature.Media{{ID: "F1"}, {ID: "F2", File: true, Name: "q3.pdf", MIME: "application/pdf", Size: 2048}}}
 	if !reflect.DeepEqual(m, want) {
 		t.Fatalf("got  %+v\nwant %+v", m, want)
@@ -743,7 +743,7 @@ func TestSocket(t *testing.T) {
 	conn.Write(`{"type":"interactive","envelope_id":"p1","payload":{"type":"block_actions","user":{"id":"UALICE001","name":"alice"},"channel":{"id":"C0CHANNEL1"},
 		"container":{"type":"message","message_ts":"1700000100.000001"},"message":{"ts":"1700000100.000001"},"actions":[{"action_id":"b0_0","value":"x:on"}]}}`)
 	r := (<-got).(bot.Pressed)
-	if r.Press != (feature.Press{Chat: feature.Chat{GroupID: "slack:" + channel}, By: feature.Person{ID: "slack:" + alice, Name: "alice"}, Sent: 1700000100000001, Data: "x:on"}) {
+	if r.Press != (feature.Press{Chat: feature.Chat{GroupID: "slack:" + channel}, By: feature.Person{ID: "slack:" + alice, Name: "alice", Handle: "alice"}, Sent: 1700000100000001, Data: "x:on"}) {
 		t.Fatalf("press %+v", r.Press)
 	}
 	waitFor(t, "the press acknowledged", func() bool { f.mu.Lock(); defer f.mu.Unlock(); return len(f.acks) == 1 && f.acks[0] == "p1" })
@@ -1370,5 +1370,32 @@ func TestEditStrikethrough(t *testing.T) {
 	u := f.callsTo("chat.update")[0].Params
 	if b, _ := json.Marshal(u["blocks"]); !strings.Contains(string(b), `*Draft:* I like ~tea~ coffee`) {
 		t.Errorf("update %s, text %v", b, u["text"])
+	}
+}
+
+// A sender's username is the message's Handle: from the event's
+// user_profile on chatter, from users.info when the name is fetched, from
+// a slash command's user_name; a delivered message gets the one last seen.
+func TestHandle(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client(t))
+	rs := c.events(ev(`{"type":"message","channel":"C0CHANNEL1","channel_type":"channel","user":"` + bob + `","ts":"1700000000.000100","text":"hi all",
+		"user_profile":{"display_name":"Bob","name":"bob.b"}}`))
+	if kind, m := kindOf(t, rs); kind != "Chatter" || m.Name != "Bob" || m.Handle != "bob.b" {
+		t.Fatalf("chatter %s %+v", kind, m)
+	}
+	rs = c.command(&slash{Command: "/hello", ChannelID: channel, UserID: bob, UserName: "bob_2"})
+	if kind, m := kindOf(t, rs); kind != "Incoming" || m.Handle != "bob_2" {
+		t.Fatalf("command %s %+v", kind, m)
+	}
+	if _, m := kindOf(t, c.events(ev(`{"type":"message","channel":"C0CHANNEL1","channel_type":"channel","user":"UALICE001","ts":"1700000000.000200","text":"<@UBOT00001> hi"}`))); m.Handle != "alice" {
+		t.Fatalf("fetched %+v", m)
+	}
+	if r, ok := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{GroupID: "slack:" + channel}, Sender: "slack:" + alice, Text: "hi"}); !ok || r.Message.Handle != "alice" {
+		t.Fatalf("delivered %+v %v", r, ok)
+	}
+	c.learnHandle(alice, "al ice")
+	if got := c.usernameOf(alice); got != "alice" {
+		t.Fatalf("an unsafe handle replaced the last: %q", got)
 	}
 }

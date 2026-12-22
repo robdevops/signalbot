@@ -58,6 +58,7 @@ type Client struct {
 
 	mu         sync.Mutex
 	people     map[string]string                 // user ID to name, as last seen
+	handles    map[string]string                 // user ID to username, as last seen, for those in people
 	chats      map[string]map[string]string      // channel ID to the IDs and names seen there
 	seenIn     map[string]map[string]bool        // user ID to the channels they were seen in
 	channels   map[string]channel                // the guild channels the bot is in
@@ -147,7 +148,7 @@ func New(test *config.Test) *Client {
 func newClient(base, token string, test *config.Test) *Client {
 	return &Client{base: strings.TrimRight(base, "/"), stickers: "https://media.discordapp.net/stickers", token: token, http: httpx.Client(8),
 		backoff: time.Second, fatal: 10 * time.Minute, typing: 8 * time.Second, pending: time.Minute, settle: 10 * time.Second, known: make(chan struct{}),
-		people: map[string]string{}, chats: map[string]map[string]string{}, seenIn: map[string]map[string]bool{},
+		people: map[string]string{}, handles: map[string]string{}, chats: map[string]map[string]string{}, seenIn: map[string]map[string]bool{},
 		channels: map[string]channel{}, guilds: map[string]*guildInfo{}, members: map[string]memberInfo{}, lists: map[string]*memberList{}, left: map[string]bool{}, dms: map[string]string{}, dmUsers: map[string]string{},
 		authors: map[int64]string{}, asked: map[string]map[int64]*interaction{},
 		answering: map[string]int64{}, unanswered: map[string]*interaction{}, botRoles: map[string]string{}, hooks: map[int64]*interaction{}, noVoice: map[string]time.Time{},

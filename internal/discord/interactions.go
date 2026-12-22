@@ -101,12 +101,17 @@ func (c *Client) interaction(d json.RawMessage) bot.Received {
 		return nil
 	}
 	ch := chatOf(e.GuildID, e.ChannelID, who.ID)
-	by := feature.Person{ID: prefix + who.ID, Name: nameOf(who, e.Member)}
+	by := feature.Person{ID: prefix + who.ID, Name: nameOf(who, e.Member), Handle: handleOf(who)}
 	c.mu.Lock()
 	if e.GuildID == "" {
 		c.dms[who.ID], c.dmUsers[e.ChannelID] = e.ChannelID, who.ID
 	} else if by.Name != "" && len(c.people) < 10000 {
 		c.people[who.ID] = by.Name
+		if by.Handle != "" {
+			c.handles[who.ID] = by.Handle
+		} else {
+			delete(c.handles, who.ID)
+		}
 	}
 	c.mu.Unlock()
 	switch {
@@ -126,7 +131,7 @@ func (c *Client) interaction(d json.RawMessage) bot.Received {
 			}
 		}
 		c.await(ch, ix)
-		msg := feature.Message{Chat: ch, Sender: by.ID, Name: by.Name, Text: text, Timestamp: ix.id, Addressed: true, Pass: pass}
+		msg := feature.Message{Chat: ch, Sender: by.ID, Name: by.Name, Handle: by.Handle, Text: text, Timestamp: ix.id, Addressed: true, Pass: pass}
 		return bot.Incoming{Chat: ch, Load: func(ctx context.Context, learn func(name, id string)) (feature.Message, bool) {
 			if !known && !c.mayDM(ctx, who.ID) { // a lookup, so in the slot
 				if !c.passed(who.ID) {

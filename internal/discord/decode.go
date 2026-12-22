@@ -104,6 +104,14 @@ func nameOf(u *user, m *member) string {
 	return txt.SafeName(cmp.Or(nick, u.GlobalName, u.Username))
 }
 
+// handleOf is u's username, made safe, or "".
+func handleOf(u *user) string {
+	if u == nil {
+		return ""
+	}
+	return txt.SafeHandle(u.Username)
+}
+
 // events is a gateway event as the core gets it, decided without waiting
 // on the network: none if the core has nothing to do with it.
 func (c *Client) events(t string, d json.RawMessage) []bot.Received {
@@ -235,7 +243,7 @@ func (c *Client) message(m *message, edited int64) feature.Message {
 	self := c.selfID()
 	body, mentioned := c.text(m, m.GuildID)
 	msg := feature.Message{Chat: chatOf(m.GuildID, m.ChannelID, m.Author.ID), Sender: prefix + m.Author.ID, Name: nameOf(m.Author, m.Member),
-		Text: body, Timestamp: snowflake(m.ID), Edited: edited}
+		Handle: handleOf(m.Author), Text: body, Timestamp: snowflake(m.ID), Edited: edited}
 	var images, files []feature.Media
 	// add adds m's media, and reports whether text, m's, is only the link
 	// of a GIF or picture it added.
@@ -377,13 +385,13 @@ func (c *Client) seen(m *message) {
 	if name == "" {
 		return
 	}
-	c.note(m.ChannelID, uid, name)
+	c.note(m.ChannelID, uid, name, handleOf(m.Author))
 }
 
 // note remembers someone seen in a channel by name, under c.mu, within the
 // caps: 2,000 channels, 1,000 people in each and 10,000 in all, and 200
 // channels for each person.
-func (c *Client) note(ch, uid, name string) {
+func (c *Client) note(ch, uid, name, handle string) {
 	people := c.chats[ch]
 	if people == nil && len(c.chats) < maxGroups {
 		people = map[string]string{}
@@ -395,6 +403,11 @@ func (c *Client) note(ch, uid, name string) {
 		return
 	}
 	people[uid], c.people[uid] = name, name
+	if handle != "" {
+		c.handles[uid] = handle
+	} else {
+		delete(c.handles, uid)
+	}
 	in := c.seenIn[uid]
 	if in == nil {
 		in = map[string]bool{}
@@ -431,6 +444,7 @@ func (c *Client) leave(id string) {
 		} else {
 			delete(c.seenIn, uid)
 			delete(c.people, uid)
+			delete(c.handles, uid)
 		}
 	}
 	delete(c.chats, id)
@@ -539,11 +553,11 @@ func (c *Client) reacted(d json.RawMessage, removed bool) []bot.Received {
 	byBot := author == prefix+c.selfID()
 	by := feature.Person{ID: prefix + e.UserID}
 	if e.Member != nil {
-		by.Name = nameOf(e.Member.User, e.Member)
+		by.Name, by.Handle = nameOf(e.Member.User, e.Member), handleOf(e.Member.User)
 	}
-	if by.Name == "" {
+	if by.Name == "" || by.Handle == "" {
 		c.mu.Lock()
-		by.Name = c.people[e.UserID]
+		by.Name, by.Handle = cmp.Or(by.Name, c.people[e.UserID]), cmp.Or(by.Handle, c.handles[e.UserID])
 		c.mu.Unlock()
 	}
 	return []bot.Received{bot.Happened{Event: feature.Event{Chat: chatOf(e.GuildID, e.ChannelID, e.UserID), By: by, Pass: pass, Reaction: &feature.Reaction{
@@ -563,12 +577,13 @@ func (c *Client) memberGone(d json.RawMessage) []bot.Received {
 	if json.Unmarshal(d, &e) != nil || e.GuildID == "" || e.User.ID == "" || e.User.Bot || e.User.ID == c.selfID() {
 		return nil
 	}
-	p := feature.Person{ID: prefix + e.User.ID, Name: nameOf(&e.User, nil)}
+	p := feature.Person{ID: prefix + e.User.ID, Name: nameOf(&e.User, nil), Handle: handleOf(&e.User)}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if p.Name == "" {
 		p.Name = c.people[e.User.ID]
 	}
+	p.Handle = cmp.Or(p.Handle, c.handles[e.User.ID])
 	var out []bot.Received
 	for id, ch := range c.channels {
 		if ch.guild == e.GuildID && !isThread(ch.kind) && ch.kind != typeCategory {
@@ -689,6 +704,7 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 	var r bot.Ready
 	c.mu.Lock()
 	msg.Name = cmp.Or(msg.Name, c.people[strings.TrimPrefix(msg.Sender, prefix)])
+	msg.Handle = cmp.Or(msg.Handle, c.handles[strings.TrimPrefix(msg.Sender, prefix)])
 	g, inGroup := strings.CutPrefix(msg.Chat.GroupID, prefix)
 	seen := map[string]bool{}
 	for uid, n := range c.chats[g] {

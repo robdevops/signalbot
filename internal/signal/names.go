@@ -42,6 +42,7 @@ type names struct {
 	byID        map[string]rankedName
 	numbers     map[string]string // ACI to phone number, where both are known
 	aliases     map[string]string // ID to another name they go by, below byID's, so Redact knows it too
+	usernames   map[string]string // ID to their Signal username, made safe, from the contact list, for those who have one
 	refreshedAt time.Time         // when a load was last tried
 	loadedAt    time.Time         // when one last worked
 	minRefresh  time.Duration
@@ -133,8 +134,16 @@ func (n *names) lookup(ids ...string) rankedName {
 func (n *names) replace(cs []contact) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.byID, n.numbers, n.aliases = map[string]rankedName{}, map[string]string{}, nil
+	n.byID, n.numbers, n.aliases, n.usernames = map[string]rankedName{}, map[string]string{}, nil, map[string]string{}
 	for _, k := range cs {
+		if u := txt.SafeHandle(k.Username); u != "" {
+			for _, id := range []string{k.UUID, k.Number} {
+				if id != "" {
+					makeRoom(n.usernames, id)
+					n.usernames[id] = u
+				}
+			}
+		}
 		n.learn(k.best(), k.UUID, k.Number)                      // with no name, still their number
 		for _, r := range k.ranked()[min(1, len(k.ranked())):] { // the next becomes an alias
 			n.learn(r, k.UUID, k.Number)
@@ -154,6 +163,19 @@ func (c *Client) senderName(env *envelope) string {
 
 // name is the best name known for a person by any of their IDs, or "".
 func (c *Client) name(ids ...string) string { return c.names.lookup(ids...).name }
+
+// username is a person's Signal username, made safe, by the first of their
+// IDs the contact list gave one for, or "" if none is known.
+func (c *Client) username(ids ...string) string {
+	c.names.mu.Lock()
+	defer c.names.mu.Unlock()
+	for _, id := range ids {
+		if u := c.names.usernames[id]; id != "" && u != "" {
+			return u
+		}
+	}
+	return ""
+}
 
 // Redact replaces each name the bot knows for anyone but itself with
 // "redacted", as a whole word and ignoring capitals, longest first, so

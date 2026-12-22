@@ -50,6 +50,7 @@ type event struct {
 	Profile *struct {
 		DisplayName string `json:"display_name"`
 		RealName    string `json:"real_name"`
+		Name        string `json:"name"` // their username
 	} `json:"user_profile"`
 }
 
@@ -220,6 +221,7 @@ func (c *Client) received(e, m *event, edited int64) (bot.Received, bool) {
 	}
 	if m.Profile != nil {
 		c.learnName(m.User, cmp.Or(m.Profile.DisplayName, m.Profile.RealName))
+		c.learnHandle(m.User, m.Profile.Name)
 	}
 	msg := c.message(ch, m, edited)
 	dm := ch.GroupID == ""
@@ -261,7 +263,7 @@ func (c *Client) received(e, m *event, edited int64) (bot.Received, bool) {
 // own mention taken out and other people's as @Name, and its files.
 func (c *Client) message(ch feature.Chat, m *event, edited int64) feature.Message {
 	text, mentioned := c.plain(m.Text)
-	msg := feature.Message{Chat: ch, Sender: prefix + m.User, Name: c.nameOf(m.User), Text: text, Timestamp: tsInt(m.TS), Edited: edited,
+	msg := feature.Message{Chat: ch, Sender: prefix + m.User, Name: c.nameOf(m.User), Handle: c.usernameOf(m.User), Text: text, Timestamp: tsInt(m.TS), Edited: edited,
 		Addressed: ch.GroupID == "" || mentioned}
 	var images, files []feature.Media
 	for _, f := range m.Files {
@@ -456,6 +458,7 @@ func (c *Client) pressed(a *action) []bot.Received {
 	if c.nameOf(a.User.ID) == "" {
 		c.learnName(a.User.ID, a.User.Name) // their handle, until their name is known
 	}
+	c.learnHandle(a.User.ID, a.User.Name)
 	if thread == msgTS {
 		thread = ""
 	}
@@ -498,12 +501,13 @@ func (c *Client) command(s *slash) []bot.Received {
 				return feature.Message{}, false
 			}
 		}
+		c.learnHandle(user, s.UserName)
 		c.names(ctx, []string{user})
 		n := c.nameOf(user)
 		if ch.GroupID != "" && n != "" {
 			learn(n, prefix+user)
 		}
-		return feature.Message{Chat: ch, Sender: prefix + user, Name: n, Text: text, Addressed: true, Pass: pass}, true
+		return feature.Message{Chat: ch, Sender: prefix + user, Name: n, Handle: c.usernameOf(user), Text: text, Addressed: true, Pass: pass}, true
 	}}}
 }
 
@@ -511,7 +515,7 @@ func (c *Client) person(user string) feature.Person {
 	if user == "" {
 		return feature.Person{}
 	}
-	return feature.Person{ID: prefix + user, Name: c.nameOf(user)}
+	return feature.Person{ID: prefix + user, Name: c.nameOf(user), Handle: c.usernameOf(user)}
 }
 
 // nameOf is a user's display name, as last seen, or "".
@@ -519,6 +523,27 @@ func (c *Client) nameOf(user string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.people[user]
+}
+
+// usernameOf is a user's username, as last seen, or "".
+func (c *Client) usernameOf(user string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.handles[user]
+}
+
+// learnHandle remembers a user's username, made safe; one that isn't
+// (txt.SafeHandle) is not kept.
+func (c *Client) learnHandle(user, handle string) {
+	handle = txt.SafeHandle(handle)
+	if user == "" || handle == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.handles[user]; ok || len(c.handles) < 10000 {
+		c.handles[user] = handle
+	}
 }
 
 // learnName remembers a user's display name, made safe.
@@ -551,6 +576,7 @@ func (c *Client) names(ctx context.Context, users []string) {
 			log.Debugf("users.info failed: %v", err)
 		} else {
 			c.learnName(u, in.name)
+			c.learnHandle(u, in.handle)
 		}
 	}
 }
@@ -612,7 +638,7 @@ func (c *Client) userInfo(ctx context.Context, user string) (info, error) {
 	u := r.User
 	team, ent, known := c.teamOf()
 	ours := known && !u.IsStranger && (u.TeamID == "" || team == "" || u.TeamID == team || ent != "" && u.Enterprise.ID == ent)
-	in := info{name: txt.SafeName(cmp.Or(u.Profile.DisplayName, u.Profile.RealName, u.RealName, u.Name)),
+	in := info{name: txt.SafeName(cmp.Or(u.Profile.DisplayName, u.Profile.RealName, u.RealName, u.Name)), handle: u.Name,
 		admin: ours && (u.IsAdmin || u.IsOwner || u.IsPrimaryOwner), app: u.Profile.AppID}
 	if known { // until auth.test says whose workspace it is, no one is its admin, and nothing is kept
 		c.verdicts.put(user, in.admin, asked)
@@ -622,9 +648,10 @@ func (c *Client) userInfo(ctx context.Context, user string) (info, error) {
 
 // info is a user as users.info says.
 type info struct {
-	name  string
-	admin bool   // an owner or admin of the bot's workspace
-	app   string // a bot user's app ID
+	name   string
+	handle string // their username, as Slack sent it
+	admin  bool   // an owner or admin of the bot's workspace
+	app    string // a bot user's app ID
 }
 
 // appID is the shape of a Slack app's ID.
@@ -662,6 +689,7 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 	}
 	sender := strings.TrimPrefix(msg.Sender, prefix)
 	msg.Name = cmp.Or(msg.Name, c.nameOf(sender))
+	msg.Handle = cmp.Or(msg.Handle, c.usernameOf(sender))
 	var r bot.Ready
 	if msg.Chat.GroupID == "" && !c.dmAllowed(wait, strings.TrimPrefix(msg.Chat.User, prefix), true) {
 		log.Infof("delivered message dropped: its sender may no longer DM the bot (SLACK_DM_USERS)")

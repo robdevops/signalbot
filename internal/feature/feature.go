@@ -68,6 +68,7 @@ type Message struct {
 	Chat      Chat
 	Sender    string                             // the network's ID for the sender
 	Name      string                             // the sender's display name, made safe; "" if unknown
+	Handle    string                             // the sender's username on the network, made safe (txt.SafeHandle), without the @; "" if the network has none or it is unknown
 	Text      string                             // the text, without the bot's @mention, other mentions as @Name or [unnamed user]
 	Quote     *Quote                             // the message it replies to, if any
 	Media     []Media                            // its images, then the quoted message's, at most MaxPictures; then its files and the quoted message's, at most MaxFiles; then its sticker
@@ -120,8 +121,9 @@ type Event struct {
 
 // Person is someone in a chat.
 type Person struct {
-	ID   string // the network's ID for them
-	Name string // their display name, made safe; "" if unknown
+	ID     string // the network's ID for them
+	Name   string // their display name, made safe; "" if unknown
+	Handle string // their username, as Message.Handle; "" if none or unknown
 }
 
 // Reaction is an emoji put on a message, or taken back.

@@ -68,6 +68,7 @@ type Client struct {
 
 	mu      sync.Mutex
 	people  map[string]string          // user ID to display name, as last seen
+	handles map[string]string          // user ID to username, as last seen
 	asking  map[string]bool            // user IDs whose names are being fetched
 	ims     map[string]string          // user ID to the DM channel with the bot
 	imUser  map[string]string          // a DM channel to its user
@@ -121,7 +122,7 @@ func New(test *config.Test) *Client {
 func newClient(base, token, appToken, stateDir string, dm allow.Policy, test *config.Test) *Client {
 	return &Client{base: strings.TrimRight(base, "/"), token: token, appToken: appToken, stateDir: stateDir, dm: dm, http: httpx.Client(8),
 		backoff: time.Second, slow: 10 * time.Minute, settle: 2 * time.Second, known: make(chan struct{}),
-		people: map[string]string{}, asking: map[string]bool{}, ims: map[string]string{}, imUser: map[string]string{},
+		people: map[string]string{}, handles: map[string]string{}, asking: map[string]bool{}, ims: map[string]string{}, imUser: map[string]string{},
 		chans: map[string]map[string]bool{}, left: map[string]bool{}, sent: map[string]bool{}, thread: map[string]string{}, blocks: map[string][]any{}, test: test,
 		refused: allow.Refused{Setting: "SLACK_DM_USERS", L: log}}
 }

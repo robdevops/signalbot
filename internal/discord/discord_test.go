@@ -1370,7 +1370,7 @@ func TestPress(t *testing.T) {
 	r := one(t, c.events("INTERACTION_CREATE", json.RawMessage(`{"id":"1250000000000000001","application_id":"app1","type":3,"token":"itok",`+inGuild+
 		`,"member":{"nick":"Al","user":{"id":"`+alice+`","username":"alice"}},"message":{"id":"1200000000000000004"},"data":{"custom_id":"rain 7d","component_type":2}}`)))
 	p, ok := r.(bot.Pressed)
-	if !ok || p.Press.Chat.GroupID != group || p.Press.Sent != 1200000000000000004 || p.Press.Data != "rain 7d" || p.Press.By != (feature.Person{ID: prefix + alice, Name: "Al"}) {
+	if !ok || p.Press.Chat.GroupID != group || p.Press.Sent != 1200000000000000004 || p.Press.Data != "rain 7d" || p.Press.By != (feature.Person{ID: prefix + alice, Name: "Al", Handle: "alice"}) {
 		t.Fatalf("press %+v", r)
 	}
 	if a := f.waitCalls("POST /interactions/1250000000000000001/itok/callback", 1)[0]; a.Body["type"] != float64(6) {
@@ -2208,7 +2208,7 @@ func TestMemberGone(t *testing.T) {
 	}
 	c.Watch(bot.Watch{Events: true})
 	e := one(t, gone(`{"id":"`+alice+`","username":"alice","global_name":"Alice"}`)).(bot.Happened).Event
-	if e.Chat != (feature.Chat{GroupID: group}) || e.Members == nil || len(e.Members.Left) != 1 || e.Members.Left[0] != (feature.Person{ID: prefix + alice, Name: "Alice"}) {
+	if e.Chat != (feature.Chat{GroupID: group}) || e.Members == nil || len(e.Members.Left) != 1 || e.Members.Left[0] != (feature.Person{ID: prefix + alice, Name: "Alice", Handle: "alice"}) {
 		t.Fatalf("event %+v", e)
 	}
 	for _, u := range []string{`{"id":"` + botID + `","username":"botty","bot":true}`, `{"id":"1300000000000000005","username":"other","bot":true}`} {
@@ -2233,5 +2233,36 @@ func TestEditStrikethrough(t *testing.T) {
 	e := f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[0]
 	if e.Body["content"] != "**Draft:** I like ~~tea~~ coffee" {
 		t.Errorf("edit %+v", e.Body)
+	}
+}
+
+// A sender's username is the message's Handle, and a slash command's; a
+// reaction whose member has none, and a delivered message, get the one
+// last seen. A username that isn't safe is none.
+func TestHandle(t *testing.T) {
+	c := groupsClient(newFake(t))
+	c.Watch(bot.Watch{Events: true})
+	m := load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000001",`+inGuild+`,`+fromA+`,"content":"<@`+botID+`> hi"}`))))
+	if m.Handle != "alice" || m.Name != "Alice" {
+		t.Fatalf("message %+v", m)
+	}
+	r := `{"user_id":"` + alice + `",` + inGuild + `,"message_id":"1200000000000000001","emoji":{"id":null,"name":"👍"},"member":{"nick":"Al","user":{"id":"` + alice + `"}}}`
+	if h := one(t, c.events("MESSAGE_REACTION_ADD", json.RawMessage(r))).(bot.Happened); h.Event.By.Handle != "alice" {
+		t.Fatalf("reaction %+v", h.Event.By)
+	}
+	if d, ok := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{GroupID: group}, Sender: prefix + alice, Text: "x"}); !ok || d.Message.Handle != "alice" {
+		t.Fatalf("delivered %+v %v", d, ok)
+	}
+	s := load(t, one(t, c.events("INTERACTION_CREATE", json.RawMessage(`{"id":"1250000000000000002","application_id":"app1","type":2,"token":"tok",`+inDM+
+		`,"user":{"id":"`+bob+`","username":"bob.b","global_name":"Bob"},"data":{"name":"hello","type":1}}`))))
+	if s.Handle != "bob.b" {
+		t.Fatalf("command %+v", s)
+	}
+	m = load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"1200000000000000003",`+inGuild+`,"author":{"id":"`+alice+`","username":"Al ice","global_name":"Alice"},"content":"<@`+botID+`> hi"}`))))
+	if m.Handle != "" {
+		t.Fatalf("unsafe handle %q", m.Handle)
+	}
+	if d, _ := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{GroupID: group}, Sender: prefix + alice, Text: "x"}); d.Message.Handle != "" {
+		t.Fatalf("an old handle delivered: %q", d.Message.Handle)
 	}
 }

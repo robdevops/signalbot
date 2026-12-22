@@ -1044,3 +1044,36 @@ func TestDMLink(t *testing.T) {
 		t.Errorf("after: %q", got)
 	}
 }
+
+// A sender's username is the message's Handle, without the @, made safe,
+// and a press's; a delivered message gets the one last seen in a group.
+// Without one, or with one that isn't safe, Handle is "".
+func TestHandle(t *testing.T) {
+	f := newFake(t)
+	f.results["getChatMember"] = `{"status":"member","user":{"id":1111111}}`
+	f.results["getChatAdministrators"] = `[]`
+	c := connected(f.client())
+	from := `"from":{"id":1111111,"first_name":"Alice","username":"alice_a"}`
+	r, _ := c.event(parse(t, `{"update_id":1,"message":{"message_id":1,`+from+`,`+inDM+`,"text":"hi"}}`))
+	if m, _ := r.(bot.Incoming).Load(context.Background(), func(string, string) {}); m.Handle != "alice_a" || m.Name != "Alice" {
+		t.Fatalf("message %+v", m)
+	}
+	r, _ = c.event(parse(t, `{"update_id":2,"callback_query":{"id":"q1",`+from+`,"message":{"message_id":500,`+inDM+`,"date":1},"data":"x"}}`))
+	if p, _ := r.(bot.Pressed); p.Press.By.Handle != "alice_a" {
+		t.Fatalf("press %+v", r)
+	}
+	c.event(parse(t, `{"update_id":3,"message":{"message_id":2,`+from+`,`+inGroup+`,"text":"hi"}}`))
+	if d, ok := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{GroupID: groupS}, Sender: "1111111", Text: "x"}); !ok || d.Message.Handle != "alice_a" {
+		t.Fatalf("delivered %+v %v", d, ok)
+	}
+	for _, from := range []string{fromA, `"from":{"id":1111111,"first_name":"Alice","username":"al ice"}`} {
+		r, _ = c.event(parse(t, `{"update_id":4,"message":{"message_id":3,`+from+`,`+inDM+`,"text":"hi"}}`))
+		if m, _ := r.(bot.Incoming).Load(context.Background(), func(string, string) {}); m.Handle != "" {
+			t.Errorf("%s: handle %q", from, m.Handle)
+		}
+	}
+	c.event(parse(t, `{"update_id":5,"message":{"message_id":4,`+fromA+`,`+inGroup+`,"text":"hi"}}`))
+	if d, _ := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{GroupID: groupS}, Sender: "1111111", Text: "x"}); d.Message.Handle != "" {
+		t.Errorf("a username taken off still delivered: %q", d.Message.Handle)
+	}
+}

@@ -292,3 +292,28 @@ func TestIDs(t *testing.T) {
 		t.Fatalf("a number: %q", got)
 	}
 }
+
+// A sender's Signal username is the message's Handle, and a reactor's, by
+// their ACI or number, once the contact list gives it. None, or one that
+// isn't safe, is "".
+func TestHandle(t *testing.T) {
+	c := newClient("x", only(), nil)
+	env := &envelope{SourceUUID: aliceID, SourceNumber: "+15550001111", SourceName: "Alice", DataMessage: &dataMessage{Message: "hi"}}
+	if m := c.message(env, "", true); m.Handle != "" {
+		t.Fatalf("before the contact list: %q", m.Handle)
+	}
+	c.names.replace([]contact{{UUID: aliceID, Number: "+15550001111", Username: "alice.20"}, {UUID: bobID, Username: "bob 7"}})
+	if m := c.message(env, "", true); m.Handle != "alice.20" || m.Name != "Alice" {
+		t.Fatalf("message %+v", m)
+	}
+	if p := c.person("", "+15550001111", "", "Alice"); p.Handle != "alice.20" {
+		t.Fatalf("by number %+v", p)
+	}
+	if p := c.person(bobID, "", "", "Bob"); p.Handle != "" {
+		t.Fatalf("an unsafe username %+v", p)
+	}
+	c.names.replace(nil)
+	if p := c.person(aliceID, "", "", "Alice"); p.Handle != "" {
+		t.Fatalf("a username kept after the list dropped it: %+v", p)
+	}
+}

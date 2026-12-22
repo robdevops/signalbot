@@ -22,6 +22,27 @@ func SafeName(s string) string {
 	return s
 }
 
+// maxHandle caps a username, in bytes: Slack's longest, as the other
+// networks' are shorter.
+const maxHandle = 80
+
+// SafeHandle makes an untrusted username safe to splice into a prompt or a
+// log line, without the @ it is written with: one of ASCII letters,
+// digits, '_', '.' and '-' (every network's usernames are made of these),
+// at most maxHandle bytes; "" for anything else.
+func SafeHandle(s string) string {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "@")
+	if s == "" || len(s) > maxHandle {
+		return ""
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '.' || r == '-') {
+			return ""
+		}
+	}
+	return s
+}
+
 // Clamp cuts s to max runes, marking a cut with "…".
 func Clamp(s string, max int) string {
 	if r := []rune(s); len(r) > max {

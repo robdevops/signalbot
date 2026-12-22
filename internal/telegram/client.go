@@ -57,21 +57,22 @@ type Client struct {
 	commands atomic.Pointer[[]bot.Command]           // the commands features registered, for Telegram's "/" menu
 	pass     atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
 
-	mu     sync.Mutex
-	people map[string]string            // user ID to name, as last seen
-	chats  map[string]map[string]string // group ID to the IDs and names seen there
-	groups map[string]string            // group ID to title, for the groups the bot is in
-	timers map[string]time.Duration     // chat ID to its auto-delete timer
-	moved  map[string]string            // a group's old chat ID to its new one, after it became a supergroup
-	topics map[string]map[string]bool   // group ID to the topic chats seen in it
-	left   map[string]bool              // groups the bot was removed from, so it no longer posts there
-	sent   map[string]string            // "chat/message" to its topic chat ("group/topic", or "" outside one), for messages the bot sent lately
-	sentQ  []string                     // sent's keys, oldest first
-	admins map[string]adminList         // group ID to its owner and administrators, kept 10 minutes
-	dmOK   map[string]verdict           // user ID to whether they may DM the bot, kept 10 minutes
-	forgot uint64                       // counts forgetting admins or verdicts, so a lookup begun before isn't kept
-	roster map[string]knownGroup        // group ID to what is saved of it, for every group the bot knows it is in
-	status map[string]time.Time         // group ID to when the bot's own status there may be asked again; zero once asked
+	mu      sync.Mutex
+	people  map[string]string            // user ID to name, as last seen
+	handles map[string]string            // user ID to username, as last seen, for those who have one
+	chats   map[string]map[string]string // group ID to the IDs and names seen there
+	groups  map[string]string            // group ID to title, for the groups the bot is in
+	timers  map[string]time.Duration     // chat ID to its auto-delete timer
+	moved   map[string]string            // a group's old chat ID to its new one, after it became a supergroup
+	topics  map[string]map[string]bool   // group ID to the topic chats seen in it
+	left    map[string]bool              // groups the bot was removed from, so it no longer posts there
+	sent    map[string]string            // "chat/message" to its topic chat ("group/topic", or "" outside one), for messages the bot sent lately
+	sentQ   []string                     // sent's keys, oldest first
+	admins  map[string]adminList         // group ID to its owner and administrators, kept 10 minutes
+	dmOK    map[string]verdict           // user ID to whether they may DM the bot, kept 10 minutes
+	forgot  uint64                       // counts forgetting admins or verdicts, so a lookup begun before isn't kept
+	roster  map[string]knownGroup        // group ID to what is saved of it, for every group the bot knows it is in
+	status  map[string]time.Time         // group ID to when the bot's own status there may be asked again; zero once asked
 
 	statusSlots chan struct{}                   // the status checks under way, one each
 	statusWG    sync.WaitGroup                  // the status checks under way
@@ -108,7 +109,7 @@ func New(test *config.Test) *Client {
 func newClient(base, token, stateDir string, dm allow.Policy, test *config.Test) *Client {
 	c := &Client{base: strings.TrimRight(base, "/"), token: token, dm: dm, refused: allow.Refused{Setting: "TELEGRAM_DM_USERS", L: log}, http: httpx.Client(8),
 		backoff: time.Second, typing: 4 * time.Second, known: make(chan struct{}),
-		people: map[string]string{}, chats: map[string]map[string]string{}, groups: map[string]string{},
+		people: map[string]string{}, handles: map[string]string{}, chats: map[string]map[string]string{}, groups: map[string]string{},
 		timers: map[string]time.Duration{}, moved: map[string]string{}, topics: map[string]map[string]bool{}, left: map[string]bool{}, sent: map[string]string{},
 		admins: map[string]adminList{}, dmOK: map[string]verdict{}, roster: map[string]knownGroup{}, status: map[string]time.Time{}, statusSlots: make(chan struct{}, maxStatusChecks), rosterDoc: rosterDoc(stateDir), test: test}
 	c.loadRoster()

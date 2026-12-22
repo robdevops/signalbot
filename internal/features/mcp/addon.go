@@ -32,7 +32,7 @@ type addonConfig struct {
 	React     bool     `json:"react"`
 	Watch     bool     `json:"watch"`
 	WatchMax  string   `json:"watch_max"` // how long a watch may last: 1h by default, 48h at most
-	Names     bool     `json:"names"`     // the context carries the sender's display name
+	Names     bool     `json:"names"`     // the context carries the sender's display name, and their username where the network has one
 	GlobalIDs bool     `json:"global_ids"`
 	// DMFromGroups: a group command's or press's context carries the
 	// sender's DM, leased, so the addon may go on there
@@ -489,7 +489,7 @@ func (a *addon) context(m feature.Message, at time.Time) ext.Context {
 		c.Edited = c.Sent
 	}
 	if a.cfg.Names {
-		c.Name = m.Name
+		c.Name, c.Handle = m.Name, m.Handle
 	}
 	return c
 }

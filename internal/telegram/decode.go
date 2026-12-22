@@ -193,6 +193,14 @@ func nameOf(u *user) string {
 	return txt.SafeName(strings.TrimSpace(u.FirstName + " " + u.LastName))
 }
 
+// handleOf is u's username, made safe, or "" if they have none.
+func handleOf(u *user) string {
+	if u == nil {
+		return ""
+	}
+	return txt.SafeHandle(u.Username)
+}
+
 // events is u as the core gets it: event's, and a group's change for each
 // of its topics too, as each is a chat of its own.
 func (c *Client) events(u update) []bot.Received {
@@ -415,7 +423,7 @@ func (c *Client) message(m *message, edited int64) feature.Message {
 	if link := mapLink(m); link != "" {
 		body = strings.TrimSpace(link + "\n" + body)
 	}
-	msg := feature.Message{Chat: ch, Sender: id(m.From.ID), Name: nameOf(m.From), Text: body, Timestamp: m.MessageID, Edited: edited}
+	msg := feature.Message{Chat: ch, Sender: id(m.From.ID), Name: nameOf(m.From), Handle: handleOf(m.From), Text: body, Timestamp: m.MessageID, Edited: edited}
 	self := c.selfID()
 	replyToBot := m.ReplyTo != nil && m.ReplyTo.From != nil && id(m.ReplyTo.From.ID) == self
 	msg.Addressed = ch.GroupID == "" || mentioned || replyToBot
@@ -598,6 +606,12 @@ func (c *Client) seen(group, chatGroup string, m *message) {
 	if n := nameOf(m.From); n != "" && len(people) < 1000 && len(c.people) < 10000 {
 		people[id(m.From.ID)], c.people[id(m.From.ID)] = n, n
 	}
+	uid := id(m.From.ID)
+	if h := handleOf(m.From); h == "" {
+		delete(c.handles, uid) // none, or taken off
+	} else if _, ok := c.handles[uid]; ok || len(c.handles) < 10000 {
+		c.handles[uid] = h
+	}
 }
 
 // migrated moves what the client knows of a group to its new ID, after it
@@ -733,7 +747,7 @@ func (c *Client) person(u *user) feature.Person {
 	if u == nil || u.ID == 0 {
 		return feature.Person{}
 	}
-	return feature.Person{ID: id(u.ID), Name: nameOf(u)}
+	return feature.Person{ID: id(u.ID), Name: nameOf(u), Handle: handleOf(u)}
 }
 
 // Delivered readies a message a feature delivers as its sender, in its
@@ -755,6 +769,7 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 	}
 	c.mu.Lock()
 	msg.Name = cmp.Or(msg.Name, c.people[msg.Sender])
+	msg.Handle = cmp.Or(msg.Handle, c.handles[msg.Sender])
 	c.mu.Unlock()
 	var r bot.Ready
 	if msg.Chat.GroupID != "" {

@@ -746,6 +746,30 @@ func TestFill(t *testing.T) {
 	}
 }
 
+// The sender's username goes in the context, as handle, only with the
+// names permission, as their display name does; none, none goes.
+func TestContextHandle(t *testing.T) {
+	a := newAddon("game", "Game", addonConfig{}, bytes.Repeat([]byte{7}, secretSize), nil, nil)
+	now := time.Now()
+	m := in(inA, "/play")
+	m.Handle = "alice_a"
+	if c := a.context(m, now); c.Name != "" || c.Handle != "" {
+		t.Fatalf("without names: %+v", c)
+	}
+	if b, _ := json.Marshal(a.context(m, now)); strings.Contains(string(b), "handle") {
+		t.Fatalf("without names, sent %s", b)
+	}
+	a.cfg.Names = true
+	if c := a.context(m, now); c.Name != "Alice" || c.Handle != "alice_a" {
+		t.Fatalf("with names: %+v", c)
+	}
+	m.Handle = ""
+	c := a.context(m, now)
+	if b, _ := json.Marshal(c); c.Handle != "" || strings.Contains(string(b), "handle") {
+		t.Fatalf("no username, sent %s", b)
+	}
+}
+
 // An addon's stderr is only counted, never logged: it may echo chat text.
 // A line over 4 MiB on stdout gets it restarted.
 func TestAddonOutput(t *testing.T) {

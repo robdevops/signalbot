@@ -266,7 +266,7 @@ func (a *addon) press(ctx context.Context, p feature.Press) (answer string, ok b
 	ctx, cancel := context.WithTimeout(ctx, pressTimeout)
 	defer cancel()
 	start := time.Now()
-	cc := a.context(feature.Message{Chat: p.Chat, Sender: p.By.ID, Name: p.By.Name, Timestamp: p.Sent, Bot: true, Addressed: true}, now)
+	cc := a.context(feature.Message{Chat: p.Chat, Sender: p.By.ID, Name: p.By.Name, Handle: p.By.Handle, Timestamp: p.Sent, Bot: true, Addressed: true}, now)
 	cc.Deadline = start.Add(pressTimeout).Unix()
 	cc.DM, cc.DMLink = dm.DM, dm.DMLink
 	res, err := a.conn.call(ctx, "tools/call", map[string]any{

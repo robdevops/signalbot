@@ -189,7 +189,7 @@ func TestAddonPress(t *testing.T) {
 	c.mu.Lock()
 	c.result = `{"content":[{"type":"text","text":"Starting!"}]}`
 	c.mu.Unlock()
-	answer, ok := h.Press(context.Background(), feature.Press{Chat: inA, By: feature.Person{ID: "bob-id", Name: "Bob"}, Sent: 101, Data: "start:g1"})
+	answer, ok := h.Press(context.Background(), feature.Press{Chat: inA, By: feature.Person{ID: "bob-id", Name: "Bob", Handle: "bob_b"}, Sent: 101, Data: "start:g1"})
 	if !ok || answer != "Starting!" {
 		t.Fatalf("press: %q, %v", answer, ok)
 	}
@@ -204,7 +204,7 @@ func TestAddonPress(t *testing.T) {
 	b, _ := json.Marshal(call["_meta"].(map[string]any)[ext.KeyContext])
 	json.Unmarshal(b, &cc)
 	if cc.Sender != a.userID(inA, "bob-id") || cc.Chat != a.chatID(inA) || !strings.HasPrefix(cc.Ref, "r_") || !cc.Group || !cc.Addressed ||
-		cc.Name != "Bob" || cc.Deadline == 0 {
+		cc.Name != "Bob" || cc.Handle != "bob_b" || cc.Deadline == 0 {
 		t.Errorf("context %+v", cc)
 	}
 	if !a.leases[a.chatID(inA)].Expires.After(a.now()) {

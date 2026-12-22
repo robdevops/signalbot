@@ -349,7 +349,7 @@ func (c *Client) reacted(env *envelope, chat feature.Chat, r *reaction, dm, pass
 // person is someone by their IDs, an ACI first, named as the bot knows
 // them, else as their envelope did.
 func (c *Client) person(uuid, source, number, sent string) feature.Person {
-	return feature.Person{ID: cmp.Or(uuid, source, number), Name: txt.SafeName(cmp.Or(c.name(uuid, source, number), sent))}
+	return feature.Person{ID: cmp.Or(uuid, source, number), Name: txt.SafeName(cmp.Or(c.name(uuid, source, number), sent)), Handle: c.username(uuid, source, number)}
 }
 
 // judge decides whether env is addressed, or another group message, for
@@ -416,6 +416,7 @@ func (c *Client) message(env *envelope, self string, dm bool) feature.Message {
 		Chat:      env.chat(),
 		Sender:    env.sender(),
 		Name:      c.senderName(env),
+		Handle:    c.username(env.SourceUUID, env.Source, env.SourceNumber),
 		Text:      c.text(d.Message, d.Mentions, self),
 		Expires:   time.Duration(d.ExpiresInSeconds) * time.Second,
 		Timestamp: env.Timestamp,
@@ -524,6 +525,7 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 		return bot.Ready{}, false
 	}
 	msg.Name = cmp.Or(msg.Name, c.name(msg.Sender))
+	msg.Handle = cmp.Or(msg.Handle, c.username(msg.Sender, c.number(msg.Sender)))
 	var r bot.Ready
 	if msg.Chat.GroupID != "" && !c.groupIDs.has(msg.Chat.GroupID) {
 		log.Infof("delivered message dropped: its group is not in SIGNAL_GROUP_IDS")
