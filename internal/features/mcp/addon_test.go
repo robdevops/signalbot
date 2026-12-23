@@ -935,11 +935,13 @@ type netHost struct{ *featuretest.Host }
 
 func (netHost) Net(feature.Chat) feature.Net { return feature.Net{Name: "telegram"} }
 
-func TestStoryKeyboardEnv(t *testing.T) {
+// TestAddonEnvPrefix: an addon gets the variables with its own prefix, and
+// no other's, however alike the start.
+func TestAddonEnvPrefix(t *testing.T) {
+	t.Setenv("STORY_KEYBOARD", "on")
 	t.Setenv("STORYENGINE_KEYBOARD", "on")
-	t.Setenv("STORYENGINE_SECRET", "private")
 	env := addonEnv("STORY_", "")
-	if !slices.Contains(env, "STORYENGINE_KEYBOARD=on") || slices.Contains(env, "STORYENGINE_SECRET=private") || slices.Contains(addonEnv("QUIZ_", ""), "STORYENGINE_KEYBOARD=on") {
-		t.Fatal("unexpected StoryEngine setting visibility")
+	if !slices.Contains(env, "STORY_KEYBOARD=on") || slices.Contains(env, "STORYENGINE_KEYBOARD=on") || slices.Contains(addonEnv("QUIZ_", ""), "STORY_KEYBOARD=on") {
+		t.Fatalf("addon environment %q", env)
 	}
 }
