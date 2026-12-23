@@ -27,6 +27,7 @@ const addonUsage = `usage:
 flags, before or after the name:
   -dir <directory>      where add-on binaries go (default /opt/signalbot-addons)
   -config <directory>   the MCP server files: MCP_CONFIG when it is a directory, else /etc/signalbot/mcp.d
+                        (/etc/signalbot-NAME/mcp.d for signalbot@NAME)
 Restart signalbot after a change.`
 
 // addonCmd runs "signalbot addon …" and gives its exit status.
@@ -147,16 +148,36 @@ func addonInstall(ctx context.Context, name, dir, config string, out, errOut io.
 		}
 		fmt.Fprintf(out, "wrote its MCP server, enabled, to %s\n", file)
 	}
+	u := unitFor(config)
 	fmt.Fprintln(out, "\nNext:")
 	for _, k := range slices.Sorted(maps.Keys(a.Env)) {
-		fmt.Fprintf(out, "- Set %s in signalbot's environment (/etc/signalbot.env): %s\n", k, a.Env[k])
+		fmt.Fprintf(out, "- Set %s in %s's environment (%s): %s\n", k, u.name, u.env, a.Env[k])
 	}
 	fmt.Fprintf(out, "- It answers in every group (\"chats\": [\"all\"]); list group IDs there in %s to limit it.\n", file)
 	for _, n := range a.Notes {
-		fmt.Fprintln(out, "-", n)
+		fmt.Fprintln(out, "-", strings.ReplaceAll(n, "/var/lib/private/signalbot ", u.state+" "))
 	}
-	fmt.Fprintf(out, "- Make sure MCP_CONFIG points at %s, then restart signalbot (sudo systemctl restart signalbot).\n", config)
+	fmt.Fprintf(out, "- Make sure %s reads %s: under systemd, LoadCredential=mcp.d:%s and Environment=MCP_CONFIG=%%d/mcp.d_*.json (sudo systemctl edit %s), as the commented lines in %s show.\n", u.name, config, config, u.name, u.file)
+	fmt.Fprintf(out, "- Restart it: sudo systemctl restart %s\n", u.name)
 	return nil
+}
+
+// unit is the systemd unit an MCP config directory is for, and its files.
+type unit struct {
+	name  string // signalbot, or signalbot@NAME
+	file  string // the unit file to copy from
+	env   string // its environment file
+	state string // its state directory
+}
+
+// unitFor is the unit that config is for: signalbot@NAME's when config is
+// in /etc/signalbot-NAME, as that unit's commented lines have it, else
+// signalbot's.
+func unitFor(config string) unit {
+	if name, ok := strings.CutPrefix(filepath.Base(filepath.Dir(config)), "signalbot-"); ok && name != "" && filepath.Dir(filepath.Dir(config)) == "/etc" {
+		return unit{"signalbot@" + name, "signalbot@.service", "/etc/signalbot-" + name + ".env", "/var/lib/private/signalbot-" + name}
+	}
+	return unit{"signalbot", "signalbot.service", "/etc/signalbot.env", "/var/lib/private/signalbot"}
 }
 
 func addonEnable(name, config string, disable bool, out io.Writer) error {
@@ -172,6 +193,6 @@ func addonEnable(name, config string, disable bool, out io.Writer) error {
 		fmt.Fprintf(out, "%s is already %s\n", name, word)
 		return nil
 	}
-	fmt.Fprintf(out, "%s %s; restart signalbot for it to take effect\n", name, word)
+	fmt.Fprintf(out, "%s %s; restart %s for it to take effect (sudo systemctl restart %s)\n", name, word, unitFor(config).name, unitFor(config).name)
 	return nil
 }

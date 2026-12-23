@@ -107,3 +107,16 @@ func TestAddonCmd(t *testing.T) {
 		t.Errorf("a file as the config: %d %q", code, errOut)
 	}
 }
+
+func TestUnitFor(t *testing.T) {
+	for config, want := range map[string]unit{
+		"/etc/signalbot/mcp.d":      {"signalbot", "signalbot.service", "/etc/signalbot.env", "/var/lib/private/signalbot"},
+		"/etc/signalbot-main/mcp.d": {"signalbot@main", "signalbot@.service", "/etc/signalbot-main.env", "/var/lib/private/signalbot-main"},
+		"/srv/signalbot-main/mcp.d": {"signalbot", "signalbot.service", "/etc/signalbot.env", "/var/lib/private/signalbot"},
+		"/etc/signalbot-/mcp.d":     {"signalbot", "signalbot.service", "/etc/signalbot.env", "/var/lib/private/signalbot"},
+	} {
+		if got := unitFor(config); got != want {
+			t.Errorf("unitFor(%s) = %+v, want %+v", config, got, want)
+		}
+	}
+}
