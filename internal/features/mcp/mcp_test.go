@@ -2426,6 +2426,21 @@ func TestLoadDirectory(t *testing.T) {
 	if s, err := load(t.TempDir()); err != nil || len(s) != 0 {
 		t.Fatalf("empty directory: %+v, %v", s, err)
 	}
+	if s, err := load(filepath.Join(dir, "missing", "*.json")); err != nil || len(s) != 0 {
+		t.Fatalf("glob in a missing folder: %+v, %v", s, err)
+	}
+	if os.Geteuid() != 0 { // root reads it anyway
+		locked := t.TempDir()
+		if err := os.Chmod(locked, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(locked, 0o700) })
+		for _, c := range []string{locked, filepath.Join(locked, "*.json")} {
+			if _, err := load(c); err == nil || !strings.Contains(err.Error(), "LoadCredential=") {
+				t.Errorf("unreadable %s: %v", c, err)
+			}
+		}
+	}
 	c := write("c.json", `{"mcpServers":{"a":{"url":"v"}}}`)
 	if _, err := load(dir); err == nil || err.Error() != `MCP server "a" is in both `+filepath.Join(dir, "a.json")+" and "+c {
 		t.Errorf("a name in two files: %v", err)

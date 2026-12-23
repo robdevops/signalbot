@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -220,15 +221,18 @@ func plainDirects(s server) bool {
 func load(config string) (map[string]server, error) {
 	files := []string{config}
 	if fi, err := os.Stat(config); err == nil && fi.IsDir() {
-		files, _ = filepath.Glob(filepath.Join(config, "*.json"))
+		if files, err = globIn(config, "*.json"); err != nil {
+			return nil, err
+		}
 	} else if err != nil && strings.ContainsAny(config, "*?[") {
-		if files, err = filepath.Glob(config); err != nil {
-			return nil, fmt.Errorf("MCP_CONFIG %s: %v", config, err)
+		dir, pattern := filepath.Split(config)
+		if files, err = globIn(filepath.Clean(dir), pattern); err != nil {
+			return nil, err
 		}
 	}
 	slices.Sort(files)
 	if len(files) == 0 {
-		logx.Noticef("MCP_CONFIG %s has no .json files, so no MCP servers were started", config)
+		logx.Warnf("MCP_CONFIG %s has no .json files, so no MCP servers were started", config)
 	}
 	servers := map[string]server{}
 	from := map[string]string{} // each server's file
@@ -257,6 +261,32 @@ func load(config string) (map[string]server, error) {
 		return nil, fmt.Errorf("%s: only one chat command may have fallback, not %s", config, strings.Join(fallbacks, " and "))
 	}
 	return servers, nil
+}
+
+// globIn is the paths of the files in dir whose names match pattern. Unlike
+// filepath.Glob, it fails when dir can't be read, such as a root-only
+// mcp.d read by the bot's own user, rather than finding no files.
+func globIn(dir, pattern string) ([]string, error) {
+	if _, err := filepath.Match(pattern, ""); err != nil {
+		return nil, fmt.Errorf("MCP_CONFIG %s: %v", filepath.Join(dir, pattern), err)
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) { // a glob's folder that isn't there (systemd's, with no credentials) has no files
+		return nil, nil
+	}
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, fmt.Errorf("MCP_CONFIG: %v (the bot's user can't read it: under systemd, pass it with LoadCredential=; see docs/FILES_LINKS_TOOLS_MCP.md)", err)
+		}
+		return nil, fmt.Errorf("MCP_CONFIG: %v", err)
+	}
+	var files []string
+	for _, e := range entries {
+		if ok, _ := filepath.Match(pattern, e.Name()); ok && !e.IsDir() {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files, nil
 }
 
 // loadFile reads and checks the servers of one file of MCP_CONFIG,
