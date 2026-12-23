@@ -13,6 +13,11 @@ import (
 	"github.com/robdevops/signalbot/internal/kit/mdstyle"
 )
 
+// maxButtons is the most inline buttons a message may have: Telegram's
+// limit, which its API docs don't give, as client libraries have it. They
+// may each have a row of their own.
+const maxButtons = 100
+
 // callbackQuery is a press of a button under one of the bot's messages.
 type callbackQuery struct {
 	ID      string   `json:"id"`
@@ -23,7 +28,7 @@ type callbackQuery struct {
 
 // Buttons reports that Telegram shows a post's Markup.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, Keyboard: true, Silent: true, EditMedia: true, Edit: true, Caption: maxCaption, Text: maxChars, Pin: true, Styles: feature.AllStyles}
+	return feature.Caps{Buttons: true, MaxButtons: maxButtons, ButtonRows: maxButtons, Keyboard: true, Silent: true, EditMedia: true, Edit: true, Caption: maxCaption, Text: maxChars, Pin: true, Styles: feature.AllStyles}
 }
 
 // pressed is a press as the core gets it: in a DM, only from someone

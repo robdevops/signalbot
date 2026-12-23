@@ -616,7 +616,7 @@ func (fs *feeds) menu(f *feed, chat feature.Chat, open string) (string, [][]feat
 	}
 	sound := s != nil && (len(on) > 0 || len(f.kinds) == 0) // something on to have a sound
 	// toggles are a toggle per kind shown, perRow to a row, or as many
-	// more as keep the menu to maxRows rows, which is all Slack shows
+	// more as keep the menu to maxRows rows, which is all Discord shows
 	// (at most maxKinds, so at most maxPerRow to a row); with no kinds
 	// known, one for them all.
 	toggles := func(prefix string, state func(string) bool, show func(string) bool, all feature.Button) [][]feature.Button {

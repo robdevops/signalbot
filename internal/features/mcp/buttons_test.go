@@ -92,13 +92,27 @@ func TestAddonMarkup(t *testing.T) {
 		}
 		return out
 	}
-	tg, h := buttonAddon(nil, true)
-	h.Bot.Network = "telegram"
-	if mk, tool := tg.markup(logx.L{}, inA, rows(9, 2), "press"); tool != "press" || len(mk.Buttons) != 9 {
-		t.Fatal("lost Telegram story rows")
+	// A network's own limits, which the context tells the addon.
+	big, h := buttonAddon(nil, true)
+	if c := big.context(in(inA, "/geo"), time.Now()); c.MaxButtons != 25 || c.ButtonRows != 5 {
+		t.Errorf("a network with no limits of its own: context %+v", c)
 	}
-	if _, why := tg.addonRows(inA, rows(13, 2)); why == "" {
-		t.Fatal("accepted 26 buttons")
+	h.Bot.Caps.MaxButtons, h.Bot.Caps.ButtonRows = 30, 20
+	if c := big.context(in(inA, "/geo"), time.Now()); c.MaxButtons != 30 || c.ButtonRows != 20 {
+		t.Errorf("a network with limits: context %+v", c)
+	}
+	for _, c := range []struct {
+		n, per int
+		why    string
+	}{{15, 2, ""}, {20, 1, ""}, {6, 5, ""}, {16, 2, "more than 30 buttons"}, {21, 1, "more than 20 rows"}, {1, 6, "more than 20 rows of 5 buttons"}} {
+		mk, why := big.addonRows(inA, rows(c.n, c.per))
+		if c.why == "" && (why != "" || len(mk.Buttons) != c.n) || !strings.Contains(why, c.why) {
+			t.Errorf("%d rows of %d: %d rows, %q", c.n, c.per, len(mk.Buttons), why)
+		}
+	}
+	h.Bot.Caps.Buttons = false
+	if c := big.context(in(inA, "/geo"), time.Now()); c.MaxButtons != 0 || c.ButtonRows != 0 {
+		t.Errorf("a network without buttons: context %+v", c)
 	}
 	for _, c := range []struct {
 		name    string

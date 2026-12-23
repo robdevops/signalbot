@@ -123,6 +123,13 @@ type Context struct {
 	// see. On a bot on several networks, Server.Buttons is any of them;
 	// this is the chat's own.
 	Buttons bool `json:"buttons,omitempty"`
+	// MaxButtons and ButtonRows are, with Buttons, how many buttons one
+	// message in this chat may have, and in how many rows, at most 5 to a
+	// row: 100 in 100 rows on Telegram, 100 in 25 on Slack, 25 in 5 on
+	// Discord. Both are 0 from an older bot, which takes 25 buttons, in 25
+	// rows on Telegram and 5 elsewhere.
+	MaxButtons int `json:"maxButtons,omitempty"`
+	ButtonRows int `json:"buttonRows,omitempty"`
 	// Keyboard is whether this chat is a DM on a network with a reply
 	// keyboard (Telegram), which a post op may set (Op.Keyboard).
 	Keyboard bool `json:"keyboard,omitempty"`
@@ -245,9 +252,10 @@ type ResultMeta struct {
 	// going.
 	Watch *Watch `json:"io.github.robdevops.signalbot/watch,omitempty"`
 	React string `json:"io.github.robdevops.signalbot/react,omitempty"` // a watch's call's only: an emoji for the message it took
-	// Buttons under a direct answer's last message: up to 25 buttons, at most
-	// 5 per row and 5 rows (25 rows on Telegram), where supported (the
-	// bot's Capability has Buttons); elsewhere they are left off, so offer
+	// Buttons under a direct answer's last message: at most 5 per row,
+	// and as many buttons and rows as the chat's network takes
+	// (Context.MaxButtons and ButtonRows), where supported (the bot's
+	// Capability has Buttons); elsewhere they are left off, so offer
 	// a typed command too.
 	Buttons [][]Button `json:"io.github.robdevops.signalbot/buttons,omitempty"`
 	// OnPress, with Buttons and only with them: one of the addon's tools for

@@ -475,7 +475,9 @@ func (a *addon) context(m feature.Message, at time.Time) ext.Context {
 		c.Network = a.host.Net(m.Chat).Name
 	}
 	if a.host != nil {
-		c.Buttons = a.host.Net(m.Chat).Caps.Buttons
+		if c.Buttons = a.host.Net(m.Chat).Caps.Buttons; c.Buttons {
+			c.MaxButtons, c.ButtonRows = buttonLimits(a.host.Net(m.Chat).Caps)
+		}
 		c.Keyboard = m.Chat.GroupID == "" && a.host.Net(m.Chat).Caps.Keyboard
 		if c.Keyboard {
 			c.KeyboardMax = maxAddonReplyKey

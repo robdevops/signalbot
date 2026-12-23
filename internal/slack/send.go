@@ -24,6 +24,10 @@ import (
 const (
 	maxSection = 3000 // a section block's text, in characters
 	maxBlocks  = 50   // a message's blocks
+	// maxButtonRows is a message's rows of buttons, a block each, and
+	// maxButtons its buttons: half its blocks, so its text has the rest.
+	maxButtonRows = 25
+	maxButtons    = 100
 	// repliesWithFirst is conversations.replies' messages for one reply:
 	// the thread's first message, which Slack always gives, and the reply.
 	repliesWithFirst = 2
@@ -366,11 +370,11 @@ func escapeURL(u string) string {
 	return strings.NewReplacer("<", "%3C", ">", "%3E", "|", "%7C", "&", "&amp;").Replace(u)
 }
 
-// actions are buttons as Slack's actions blocks, a row each, at most 5 of
-// 5 buttons; a highlighted one is in the "primary" style (green).
+// actions are buttons as Slack's actions blocks, a row each, at most
+// maxButtonRows of 5 buttons; a highlighted one is in the "primary" style (green).
 func actions(buttons [][]feature.Button) []any {
 	var out []any
-	for i, row := range buttons[:min(len(buttons), 5)] {
+	for i, row := range buttons[:min(len(buttons), maxButtonRows)] {
 		var els []any
 		for j, b := range row[:min(len(row), 5)] {
 			el := map[string]any{"type": "button", "text": map[string]any{"type": "plain_text", "text": txt.Clamp(cmp.Or(b.Label, "·"), 75), "emoji": true},

@@ -1,8 +1,10 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -82,33 +84,40 @@ func (a *addon) markup(log logx.L, chat feature.Chat, btns [][]ext.Button, tool 
 	return mk, tool
 }
 
+// addonRows is an addon's btns as markup, or why they break the rules,
+// within the limits of chat's network (buttonLimits).
 func (a *addon) addonRows(chat feature.Chat, btns [][]ext.Button) (feature.Markup, string) {
-	if a.host != nil && a.host.Net(chat).Name == "telegram" {
-		return checkedRows(btns, maxRows*maxPerRow)
+	if a.host == nil {
+		return buttonRows(btns)
 	}
-	return buttonRows(btns)
+	total, rows := buttonLimits(a.host.Net(chat).Caps)
+	return checkedRows(btns, total, rows)
+}
+
+// buttonLimits is how many buttons, and rows of them, a message may have
+// on a network with caps: its own limits, else 5 rows of 5.
+func buttonLimits(caps feature.Caps) (total, rows int) {
+	return cmp.Or(caps.MaxButtons, maxRows*maxPerRow), cmp.Or(caps.ButtonRows, maxRows)
 }
 
 // buttonRows is btns as markup, or why they break the rules. Each
 // button's data must be unique among them: Discord refuses a message
 // whose buttons repeat one.
 func buttonRows(btns [][]ext.Button) (feature.Markup, string) {
-	return checkedRows(btns, maxRows)
+	return checkedRows(btns, maxRows*maxPerRow, maxRows)
 }
 
-// Telegram can spread the same 25 buttons across more inline rows.
-func checkedRows(btns [][]ext.Button, limit int) (feature.Markup, string) {
+// checkedRows is buttonRows with at most total buttons in at most rows
+// rows, maxPerRow to a row on every network.
+func checkedRows(btns [][]ext.Button, total, rows int) (feature.Markup, string) {
 	var mk feature.Markup
 	seen := map[string]bool{}
-	if len(btns) == 0 || len(btns) > limit || slices.ContainsFunc(btns, func(row []ext.Button) bool { return len(row) == 0 || len(row) > maxPerRow }) {
-		if limit != maxRows {
-			return mk, "invalid Telegram inline button rows"
-		}
-		return mk, "more than 5 rows of 5 buttons, an empty row, or none"
+	if len(btns) == 0 || len(btns) > rows || slices.ContainsFunc(btns, func(row []ext.Button) bool { return len(row) == 0 || len(row) > maxPerRow }) {
+		return mk, fmt.Sprintf("more than %d rows of %d buttons, an empty row, or none", rows, maxPerRow)
 	}
 	for _, row := range btns {
-		if len(seen)+len(row) > maxRows*maxPerRow {
-			return feature.Markup{}, "more than 25 buttons"
+		if len(seen)+len(row) > total {
+			return feature.Markup{}, fmt.Sprintf("more than %d buttons", total)
 		}
 		var out []feature.Button
 		for _, b := range row {

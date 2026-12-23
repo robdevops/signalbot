@@ -242,6 +242,8 @@ type Tool struct {
 // feature can offer each where it works and something else where not.
 type Caps struct {
 	Buttons    bool          // buttons under a post, whose presses come back (OnPress)
+	MaxButtons int           // the most buttons one message may have; 0 for 25
+	ButtonRows int           // the most rows of them, a row at most 5; 0 for 5
 	Keyboard   bool          // a DM's reply keyboard of commands (Markup.Keyboard)
 	Silent     bool          // a post that doesn't notify (Markup.Silent)
 	EditMedia  bool          // an edit can replace a post's picture in place; otherwise it is sent anew

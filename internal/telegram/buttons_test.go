@@ -213,6 +213,14 @@ func TestAnswerPress(t *testing.T) {
 	}
 }
 
+// Telegram takes 100 buttons in a message, each in a row of its own if
+// need be.
+func TestButtonCaps(t *testing.T) {
+	if caps := newFake(t).client().Caps(); caps.MaxButtons != 100 || caps.ButtonRows != 100 {
+		t.Fatalf("caps %+v", caps)
+	}
+}
+
 // A highlighted button is sent in Telegram's "primary" style, blue.
 func TestHighlightedButton(t *testing.T) {
 	kb := inlineKeyboard([][]feature.Button{{{Label: "On", Data: "a", Highlight: true}, {Label: "Off", Data: "b"},

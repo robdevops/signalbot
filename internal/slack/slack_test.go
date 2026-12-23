@@ -661,6 +661,47 @@ func TestEdit(t *testing.T) {
 	}
 }
 
+// A message carries as many rows of buttons as Caps says, a block each,
+// posted or edited, beside its text; a text that leaves no room for them
+// has them in a message after it.
+func TestManyButtonRows(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client(t))
+	caps := c.Caps()
+	if caps.ButtonRows != 25 || caps.MaxButtons != 100 {
+		t.Fatalf("caps %+v", caps)
+	}
+	var mk feature.Markup
+	for i := range caps.ButtonRows {
+		mk.Buttons = append(mk.Buttons, []feature.Button{{Label: "A", Data: fmt.Sprint("a", i)}, {Label: "B", Data: fmt.Sprint("b", i)}})
+	}
+	rows := func(v any) (n, all int) {
+		b, _ := json.Marshal(v)
+		var blocks []struct{ Type string }
+		json.Unmarshal(b, &blocks)
+		for _, bl := range blocks {
+			if bl.Type == "actions" {
+				n++
+			}
+		}
+		return n, len(blocks)
+	}
+	ch := feature.Chat{GroupID: "slack:" + channel}
+	sent := c.Send(ch, "Pick one", nil, nil, 0, nil, mk)
+	if len(sent) != 1 {
+		t.Fatalf("sent %v", sent)
+	}
+	if n, all := rows(f.callsTo("chat.postMessage")[0].Params["blocks"]); n != 25 || all != 26 {
+		t.Fatalf("posted %d rows in %d blocks", n, all)
+	}
+	if got := c.Edit(ch, sent[0], "Pick again", nil, nil, mk); len(got) != 1 {
+		t.Fatalf("edit returned %v", got)
+	}
+	if n, all := rows(f.callsTo("chat.update")[0].Params["blocks"]); n != 25 || all != 26 {
+		t.Fatalf("edited %d rows in %d blocks", n, all)
+	}
+}
+
 // After a restart the bot no longer remembers what it put in a message, so
 // an edit of only its buttons reads the message back from Slack, keeps its
 // picture and text as the bot sends them, and replaces the buttons; in a
