@@ -17,7 +17,7 @@ func TestDefaults(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	c := Load()
-	if c.APIURL != "https://openrouter.ai/api/v1" || c.APIKey != "key" || c.NoModel || c.Model != "deepseek/deepseek-v4.1-flash-1017" || c.Reasoning != "low" || c.Intro != DefaultIntro ||
+	if c.APIURL != "https://openrouter.ai/api/v1" || c.APIKey != "key" || c.NoModel || c.Model != "deepseek/deepseek-v4.1-flash-1214" || c.Reasoning != "low" || c.Intro != DefaultIntro ||
 		c.MaxConcurrency != 32 || c.HistoryMax != 10 || c.ToolLinger != 2 || c.SystemPrompt != "" {
 		t.Errorf("got %+v", c)
 	}

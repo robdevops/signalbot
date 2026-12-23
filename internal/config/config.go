@@ -136,7 +136,7 @@ func Load() *Config {
 	c := &Config{
 		APIURL:         strings.TrimRight(Env("MODEL_API_URL", ""), "/"),
 		APIKey:         Env("MODEL_API_KEY", ""),
-		Model:          Env("MODEL", "deepseek/deepseek-v4.1-flash-1017"),
+		Model:          Env("MODEL", "deepseek/deepseek-v4.1-flash-1214"),
 		Reasoning:      strings.ToLower(Env("MODEL_REASONING", "low")),
 		SystemPrompt:   Env("MODEL_SYSTEM_PROMPT", ""),
 		Intro:          Env("INTRO", DefaultIntro),
