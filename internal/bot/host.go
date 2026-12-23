@@ -90,6 +90,11 @@ func (b *Bot) Fallback(fn func(context.Context, feature.Message, string, string)
 	return nil
 }
 
+// Keys sets the labels that stand for commands in any DM.
+func (b *Bot) Keys(keys []feature.Key) {
+	b.keys.defaults(keys)
+}
+
 // ListCommands adds a group with no tools, only its name, which is kept for
 // the prompt's list of what the bot has and left out of {tools}.
 func (b *Bot) ListCommands(label string, names ...string) {
@@ -315,6 +320,7 @@ func (b *Bot) say(ctx context.Context, p feature.Post) {
 	}
 	key := p.Chat.Key()
 	text, kept := captioned(p.Text, p.Pictures)
+	p.Markup = b.stale(p.Chat, p.Markup)
 	if p.Edit != 0 {
 		p.OnSent(b.net.Edit(p.Chat, p.Edit, text, p.Pictures, b.chats.Names(key), p.Markup), false)
 		return
@@ -348,10 +354,20 @@ func (b *Bot) keyboard(l logx.L, p feature.Post, sent []int64) {
 	switch {
 	case len(sent) == 0 || p.Chat.GroupID != "" || !b.on(p.Chat).Caps().Keyboard:
 	case mk.NoKeyboard:
-		b.keys.set(l, p.Chat.Key(), nil)
+		b.keys.set(l, p.Chat.Key(), nil, true)
 	case len(mk.Keyboard) > 0:
-		b.keys.set(l, p.Chat.Key(), mk.Keyboard)
+		b.keys.set(l, p.Chat.Key(), mk.Keyboard, false)
 	}
+}
+
+// stale is mk without its keyboard where that keyboard goes only where it
+// is stale (KeyboardIfStale) and the DM's is not: the same, or turned off.
+func (b *Bot) stale(chat feature.Chat, mk feature.Markup) feature.Markup {
+	if mk.KeyboardIfStale && len(mk.Keyboard) > 0 && (chat.GroupID != "" || b.keys.fresh(chat.Key(), mk.Keyboard)) {
+		mk.Keyboard = nil
+	}
+	mk.KeyboardIfStale = false
+	return mk
 }
 
 // pressed runs the OnPress hooks for a press in its chat's slot, and

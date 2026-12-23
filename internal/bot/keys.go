@@ -3,6 +3,7 @@ package bot
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"sync"
 
 	"github.com/robdevops/signalbot/internal/feature"
@@ -21,7 +22,18 @@ type keyboards struct {
 	doc     *state.Doc
 	loaded  bool
 	failing bool                         // the last save failed, which was logged
-	chats   map[string]map[string]string // by hashed chat key: label to command
+	chats   map[string]map[string]string // by hashed chat key: label to command, or offKeys
+	keys    map[string]string            // Keys' labels, which stand for their commands in any DM
+}
+
+// offKeys is a DM's entry once /keyboard off took its keyboard away, so a
+// keyboard sent only where it is stale (Markup.KeyboardIfStale) stays away;
+// a label is never empty, so it is no key.
+var offKeys = map[string]string{"": "off"}
+
+// isOff reports whether m is offKeys.
+func isOff(m map[string]string) bool {
+	return len(m) == 1 && m[""] == "off"
 }
 
 // keyboardsName is the keyboards' saved state, which no feature may open.
@@ -99,16 +111,45 @@ func (k *keyboards) command(key, text string) (string, bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.load()
-	cmd := k.chats[hashKey(key)][text]
+	m := k.chats[hashKey(key)]
+	if isOff(m) {
+		m = nil
+	}
+	cmd, ok := m[text]
+	if !ok {
+		cmd = k.keys[text]
+	}
 	return cmd, cmd != ""
 }
 
-// set makes keys the keyboard of the chat whose key is key, or with none
-// takes it away, and saves them all; l is the chat's network's log. Only
-// keys that stand for a command are kept: an addon's keys are labels
-// alone, sent as typed, so a keyboard of them only takes away the one
-// kept, and its labels are never saved.
-func (k *keyboards) set(l logx.L, key string, keys [][]feature.Key) {
+// defaults sets Keys' labels.
+func (k *keyboards) defaults(keys []feature.Key) {
+	m := map[string]string{}
+	for _, key := range keys {
+		if key.Label != "" && key.Command != "" {
+			m[key.Label] = key.Command
+		}
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.keys = m
+}
+
+// fresh reports whether the chat whose key is key needn't be sent keys,
+// as a keyboard sent only where it is stale: its kept keyboard is the
+// same, or /keyboard off took it away.
+func (k *keyboards) fresh(key string, keys [][]feature.Key) bool {
+	want := commands(keys)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.load()
+	m, ok := k.chats[hashKey(key)]
+	return ok && (isOff(m) || maps.Equal(m, want))
+}
+
+// commands is the labels of keys that stand for a command, to their
+// commands.
+func commands(keys [][]feature.Key) map[string]string {
 	m := map[string]string{}
 	for _, row := range keys {
 		for _, key := range row {
@@ -116,6 +157,20 @@ func (k *keyboards) set(l logx.L, key string, keys [][]feature.Key) {
 				m[key.Label] = key.Command
 			}
 		}
+	}
+	return m
+}
+
+// set makes keys the keyboard of the chat whose key is key, or with none
+// takes it away, and saves them all; l is the chat's network's log. Only
+// keys that stand for a command are kept: an addon's keys are labels
+// alone, sent as typed, so a keyboard of them only takes away the one
+// kept, and its labels are never saved. off, with no keys, keeps that the
+// keyboard was turned off (offKeys).
+func (k *keyboards) set(l logx.L, key string, keys [][]feature.Key, off bool) {
+	m := commands(keys)
+	if off {
+		m = maps.Clone(offKeys)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()

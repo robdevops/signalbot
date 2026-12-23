@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -241,5 +242,85 @@ func TestAnswerMarkup(t *testing.T) {
 	}
 	if s := <-sentAs; len(s) != 1 {
 		t.Fatalf("OnSent %v", s)
+	}
+}
+
+// A keyboard sent only where stale goes with the first answer, not again
+// while the DM has it, again once another keyboard replaced it, and never
+// after /keyboard off, which is kept across a restart.
+func TestKeyboardIfStale(t *testing.T) {
+	dir := t.TempDir()
+	keys := [][]feature.Key{{{Label: "🌧 Rain", Command: "/rain"}}}
+	features := func(b *Bot) {
+		b.Command("rain", func(context.Context, feature.Message, string) feature.Action {
+			return feature.Action{Answer: "rain", Markup: feature.Markup{Keyboard: keys, KeyboardIfStale: true}}
+		})
+	}
+	run := func() *harness {
+		return start(t, options{features: features, buttons: true, cfg: func(c *config.Config) { c.StateDir = dir }})
+	}
+	alice := feature.Chat{User: aliceID}
+	h := run()
+	n := 0 // each ask different, as the same text again is a duplicate
+	ask := func(want int, why string) {
+		t.Helper()
+		n++
+		h.receive(dm(fmt.Sprintf("/rain %d", n)))
+		if s := h.nextSend(); s.text != "rain" || len(s.markup.Keyboard) != want || s.markup.KeyboardIfStale {
+			t.Fatalf("%s: sent %+v", why, s)
+		}
+	}
+	ask(1, "first")
+	ask(0, "the DM has it")
+	h.receive(dm("🌧 Rain"))
+	if s := h.nextSend(); s.text != "rain" || len(s.markup.Keyboard) != 0 {
+		t.Fatalf("a key: sent %+v", s)
+	}
+	h.b.Post(feature.Post{Chat: alice, Text: "Left or right?", Markup: feature.Markup{Keyboard: [][]feature.Key{{{Label: "Go left"}}}}})
+	h.nextSend()
+	ask(1, "after an addon's keys")
+	keys = [][]feature.Key{{{Label: "🌧 Rain", Command: "/rain 7d"}}}
+	ask(1, "changed keys")
+	h.b.Post(feature.Post{Chat: alice, Text: "Keyboard off.", Markup: feature.Markup{NoKeyboard: true}})
+	h.nextSend()
+	ask(0, "turned off")
+	h.b.Shutdown(time.Second)
+	h = run()
+	ask(0, "turned off, after a restart")
+	h.b.Post(feature.Post{Chat: alice, Text: "Here are the buttons.", Markup: feature.Markup{Keyboard: [][]feature.Key{{{Label: "Now", Command: "/rain"}}}}})
+	h.nextSend()
+	ask(1, "after /keyboard")
+	h.receive(atBot("/rain"))
+	if s := h.nextSend(); len(s.markup.Keyboard) != 0 {
+		t.Fatalf("in a group: sent %+v", s)
+	}
+}
+
+// Keys' labels stand for their commands in a DM whose own keyboard has
+// none of them, and in no group; a DM's own keyboard wins.
+func TestKeysEverywhere(t *testing.T) {
+	h := start(t, options{buttons: true, cfg: func(c *config.Config) { c.StateDir = t.TempDir() }, features: func(b *Bot) {
+		b.Command("rain", func(_ context.Context, _ feature.Message, args string) feature.Action {
+			return feature.Action{Answer: "rain " + args}
+		})
+		b.Keys([]feature.Key{{Label: "📋 Status", Command: "/rain status"}, {Label: "Now", Command: "/rain now"}, {Label: "💨 Wind", Command: "/rain wind"}})
+	}})
+	h.receive(dm("📋 Status"))
+	if s := h.nextSend(); s.text != "rain status" {
+		t.Fatalf("with no keyboard kept, answered %q", s.text)
+	}
+	h.receive(atBot("📋 Status"))
+	if s := h.nextSend(); s.text != "ok" {
+		t.Fatalf("in a group, answered %q", s.text)
+	}
+	h.b.Post(feature.Post{Chat: feature.Chat{User: aliceID}, Text: "Pick", Markup: feature.Markup{Keyboard: [][]feature.Key{{{Label: "Now", Command: "/rain 7d"}}}}})
+	h.nextSend()
+	h.receive(dm("Now"))
+	if s := h.nextSend(); s.text != "rain 7d" {
+		t.Fatalf("the DM's own key, answered %q", s.text)
+	}
+	h.receive(dm("💨 Wind"))
+	if s := h.nextSend(); s.text != "rain wind" {
+		t.Fatalf("beside the DM's keyboard, answered %q", s.text)
 	}
 }

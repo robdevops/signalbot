@@ -1393,6 +1393,46 @@ func TestConfigKeyboard(t *testing.T) {
 	}
 }
 
+// A direct command's reply in a DM brings the keyboard, to be sent only
+// where the DM's is stale, when its server has keys: not in a group, not
+// with buttons of its own, not from a server without keys, not from the
+// model. Every key's label is given to the host, to stand for its command.
+func TestDirectRepliesBringKeyboard(t *testing.T) {
+	url := serve(t, &fakeMCP{})
+	config := `{"mcpServers":{
+		"a":{"url":"` + url + `","allowed_tools":["echo"],"keyboard":[["Status","/echo"],["Plan","/plan"]],"chat_commands":{
+			"echo":{"tool":"echo","direct":true},
+			"plan":{"tool":"echo"}}},
+		"b":{"url":"` + url + `","allowed_tools":["echo"],"chat_commands":{"other":{"tool":"echo","direct":true}}}}}`
+	h, _, err := register(t, config, func(h *featuretest.Host) { h.Bot.Caps.Keyboard, h.Bot.CallsTools = true, true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := h.KeysSet; len(k) != 2 || k[0] != (feature.Key{Label: "Status", Command: "/echo"}) {
+		t.Fatalf("keys given %+v", k)
+	}
+	ctx := context.Background()
+	dm := feature.Chat{User: "a"}
+	got := h.Message(ctx, feature.Message{Chat: dm, Sender: "a", Text: "/echo", Addressed: true})
+	if k := got.Markup.Keyboard; got.Answer == "" || len(k) != 1 || len(k[0]) != 2 || !got.Markup.KeyboardIfStale {
+		t.Fatalf("a direct reply %+v", got)
+	}
+	rows := got.Markup.Keyboard
+	if got := h.Message(ctx, feature.Message{Chat: feature.Chat{GroupID: "g"}, Sender: "a", Text: "/echo", Addressed: true}); len(got.Markup.Keyboard) != 0 {
+		t.Errorf("in a group %+v", got.Markup)
+	}
+	if got := h.Message(ctx, feature.Message{Chat: dm, Sender: "a", Text: "/other", Addressed: true}); got.Answer == "" || len(got.Markup.Keyboard) != 0 {
+		t.Errorf("a server without keys %+v", got)
+	}
+	if got := h.Message(ctx, feature.Message{Chat: dm, Sender: "a", Text: "/plan", Addressed: true}); len(got.Markup.Keyboard) != 0 {
+		t.Errorf("for the model %+v", got)
+	}
+	act := feature.Action{Answer: "x", Markup: feature.Markup{Buttons: [][]feature.Button{{{Label: "🔄", Data: "rerun"}}}}}
+	if got := withKeys(h, feature.Message{Chat: dm}, act, rows); len(got.Markup.Keyboard) != 0 {
+		t.Errorf("with buttons %+v", got.Markup)
+	}
+}
+
 // A bare command whose default isn't one of its values refreshes bare; a
 // press under an older message in a forum topic, which names the group
 // alone, finds the post in its topic and edits it there.

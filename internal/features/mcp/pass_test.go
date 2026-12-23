@@ -289,9 +289,9 @@ func passKeeper(t *testing.T, c conn) (a, b *addon, h *featuretest.Host, clk *cl
 	b.host, b.now = h, clk.now
 	h.Bot.CallsTools = true
 	has := map[string]bool{"cmd": true}
-	command(h, "game", "story", chatCommand{Tool: "cmd", Direct: true, Aliases: []string{"s"}, Help: "Play a story."}, nil, a, nil, has, feature.Markup{})
-	command(h, "game", "plainer", chatCommand{Tool: "cmd"}, map[string]string{"cmd": "game__cmd"}, a, nil, has, feature.Markup{})
-	command(h, "other", "other", chatCommand{Tool: "cmd", Direct: true}, nil, b, nil, has, feature.Markup{})
+	command(h, "game", "story", chatCommand{Tool: "cmd", Direct: true, Aliases: []string{"s"}, Help: "Play a story."}, nil, a, nil, has, feature.Markup{}, nil)
+	command(h, "game", "plainer", chatCommand{Tool: "cmd"}, map[string]string{"cmd": "game__cmd"}, a, nil, has, feature.Markup{}, nil)
+	command(h, "other", "other", chatCommand{Tool: "cmd", Direct: true}, nil, b, nil, has, feature.Markup{}, nil)
 	k := &keeper{addons: []*addon{a, b}}
 	if err := h.OnPassed(feature.PassHooks{Passed: k.passed, Sends: k.sends, Message: k.passMessage, Press: k.passPress, Event: k.passEvent}); err != nil {
 		t.Fatal(err)

@@ -724,7 +724,11 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			if !cc.Direct && !info.CallsTools {
 				continue // a command would force a tool the model can't call
 			}
-			if cmd := command(h, name, n, cc, models, a, plain, has, feature.Markup{Silent: cfg.Silent, LinkTexts: cfg.LinkTexts}); cmd != "" {
+			var rows [][]feature.Key // the keyboard its direct replies bring, if it has keys
+			if len(cfg.Keyboard) > 0 {
+				rows = keyRows(h, servers)
+			}
+			if cmd := command(h, name, n, cc, models, a, plain, has, feature.Markup{Silent: cfg.Silent, LinkTexts: cfg.LinkTexts}, rows); cmd != "" {
 				own = append(own, cmd)
 			}
 		}
@@ -818,7 +822,7 @@ func keywords(words []string) *regexp.Regexp {
 // can't be used (such a tool missing, or a bad or taken name) is logged and
 // skipped, returning "". With silent, a direct one's answer notifies no
 // one, where the network can send it so.
-func command(h feature.Host, server, n string, c chatCommand, models map[string]string, a *addon, plain *plainDirect, has map[string]bool, base feature.Markup) string {
+func command(h feature.Host, server, n string, c chatCommand, models map[string]string, a *addon, plain *plainDirect, has map[string]bool, base feature.Markup, rows [][]feature.Key) string {
 	name := strings.ToLower(strings.TrimPrefix(n, "/"))
 	model, offered := models[c.Tool]
 	switch {
@@ -867,6 +871,9 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		}
 		act.Markup.Silent = act.Markup.Silent || base.Silent
 		act.Markup.LinkTexts = act.Markup.LinkTexts || base.LinkTexts
+		if c.Direct && !help && why == "" {
+			act = withKeys(h, m, act, rows)
+		}
 		return act
 	}
 	if err := h.Command(name, run); err != nil {
@@ -888,6 +895,7 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 			if !act.IsZero() {
 				act.Markup.Silent = act.Markup.Silent || base.Silent
 				act.Markup.LinkTexts = act.Markup.LinkTexts || base.LinkTexts
+				act = withKeys(h, m, act, rows)
 			}
 			return act
 		}

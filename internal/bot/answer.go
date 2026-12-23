@@ -86,6 +86,7 @@ func (b *Bot) respond(ctx context.Context, msg feature.Message, act feature.Acti
 		return
 	case act.Answer != "" || len(act.Pictures) > 0:
 		text, _ := captioned(act.Answer, act.Pictures)
+		act.Markup = b.stale(msg.Chat, act.Markup)
 		sent := b.net.Send(msg.Chat, text, act.Pictures, b.chats.Names(msg.Chat.Key()), 0, nil, act.Markup)
 		b.keyboard(l, feature.Post{Chat: msg.Chat, Markup: act.Markup}, sent)
 		if act.OnSent != nil {

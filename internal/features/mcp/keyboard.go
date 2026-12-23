@@ -45,13 +45,12 @@ func checkKeyboard(keys [][]string) string {
 	return ""
 }
 
-// keyboard registers /keyboard, which shows the servers' keys as a DM's
-// reply keyboard, and /keyboard off, which takes it away, where the bot is
-// on a network that has one (in a chat on another, it says so). A label in two servers' keyboards is kept once, the
-// first's, in their names' order.
-func keyboard(h feature.Host, servers map[string]server) {
+// keyRows is the servers' keys in rows, as /keyboard shows them: a label
+// in two servers' keyboards kept once, the first's, in their names' order;
+// nil for none, or where the bot is on no network with a keyboard.
+func keyRows(h feature.Host, servers map[string]server) [][]feature.Key {
 	if !h.Info().Caps.Keyboard {
-		return
+		return nil
 	}
 	var keys []feature.Key
 	seen := map[string]bool{}
@@ -64,9 +63,41 @@ func keyboard(h feature.Host, servers map[string]server) {
 		}
 	}
 	if len(keys) == 0 {
+		return nil
+	}
+	return slices.Collect(slices.Chunk(keys, keysPerRow))
+}
+
+// withKeys is act, a reply to a direct command of a server with a
+// keyboard, carrying rows, the keyboard, for the DM to have it if it
+// hasn't (KeyboardIfStale): not where the reply has buttons or a keyboard
+// of its own, which a message can carry only one of, or nothing to send.
+func withKeys(h feature.Host, m feature.Message, act feature.Action, rows [][]feature.Key) feature.Action {
+	mk := act.Markup
+	switch {
+	case len(rows) == 0, m.Chat.GroupID != "", !h.Net(m.Chat).Caps.Keyboard,
+		act.Answer == "" && len(act.Pictures) == 0, act.Done,
+		len(mk.Buttons) > 0, len(mk.Keyboard) > 0, mk.NoKeyboard:
+		return act
+	}
+	act.Markup.Keyboard, act.Markup.KeyboardIfStale = rows, true
+	return act
+}
+
+// keyboard registers /keyboard, which shows the servers' keys as a DM's
+// reply keyboard, and /keyboard off, which takes it away, where the bot is
+// on a network that has one (in a chat on another, it says so). A label in two servers' keyboards is kept once, the
+// first's, in their names' order.
+func keyboard(h feature.Host, servers map[string]server) {
+	rows := keyRows(h, servers)
+	if rows == nil {
 		return
 	}
-	rows := slices.Collect(slices.Chunk(keys, keysPerRow))
+	var keys []feature.Key
+	for _, row := range rows {
+		keys = append(keys, row...)
+	}
+	h.Keys(keys)
 	err := h.Command("keyboard", func(_ context.Context, m feature.Message, args string) feature.Action {
 		switch a := strings.ToLower(strings.TrimSpace(args)); {
 		case m.Chat.GroupID != "":

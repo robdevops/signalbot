@@ -381,14 +381,17 @@ type PassHooks struct {
 // Markup is what a post carries besides its content, on a network that
 // shows it (Info.Caps); another sends the post without it.
 type Markup struct {
-	Silent     bool                               // sent without a notification
-	Buttons    [][]Button                         // rows of buttons under the post's last message; a press is a Press
-	Keyboard   [][]Key                            // in a DM, the chat's reply keyboard from now on
-	NoKeyboard bool                               // in a DM, the reply keyboard taken away
-	LinkTexts  bool                               // where links show as "text (url)" (Signal), a message with more than 3 shows their texts alone, so a list of linked items stays readable
-	Pin        bool                               // pinned in its chat once sent, without a notice, where the network can (Caps.Pin) and the bot may: a post of several messages pins its first
-	Unpin      []int64                            // with Pin: the bot's earlier messages in the chat (as Send returned them) to unpin once this one is pinned
-	Pinned     func(sent int64, unpinned []int64) // with Pin: called once the network pinned the first message sent, with it and those of Unpin now unpinned (or already); not if the pin failed
+	Silent     bool       // sent without a notification
+	Buttons    [][]Button // rows of buttons under the post's last message; a press is a Press
+	Keyboard   [][]Key    // in a DM, the chat's reply keyboard from now on
+	NoKeyboard bool       // in a DM, the reply keyboard taken away
+	// KeyboardIfStale sends Keyboard only where the DM's kept keyboard
+	// differs from it, and never where /keyboard off took it away.
+	KeyboardIfStale bool
+	LinkTexts       bool                               // where links show as "text (url)" (Signal), a message with more than 3 shows their texts alone, so a list of linked items stays readable
+	Pin             bool                               // pinned in its chat once sent, without a notice, where the network can (Caps.Pin) and the bot may: a post of several messages pins its first
+	Unpin           []int64                            // with Pin: the bot's earlier messages in the chat (as Send returned them) to unpin once this one is pinned
+	Pinned          func(sent int64, unpinned []int64) // with Pin: called once the network pinned the first message sent, with it and those of Unpin now unpinned (or already); not if the pin failed
 }
 
 // Button is a button under a post. Pressing it is a Press with its Data.
@@ -464,6 +467,10 @@ type Host interface {
 	// list of what the bot has, as "**label**: /a, /b", so the model can
 	// point a near-miss to them.
 	ListCommands(label string, names ...string)
+	// Keys sets the keys whose labels stand for their commands in any DM:
+	// a message of exactly one, where the DM's own keyboard has no such
+	// label, is handled as its command, so an old keyboard still works.
+	Keys(keys []Key)
 	// Describe sets how /name shows in the networks' command menus
 	// (Telegram's "/" menu, Discord's slash commands, Slack's manifest):
 	// about, in place of the label of a ListCommands group that names it;

@@ -297,7 +297,7 @@ func (b *Bot) pending() chats.Ref {
 // arriving while the send is out lands after the turn, not before it. mk
 // is what it carries besides, such as a tool's buttons.
 func (b *Bot) sendKept(key string, p chats.Ref, chat feature.Chat, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
-	sent := b.net.Send(chat, text, pics, known, 0, nil, mk)
+	sent := b.net.Send(chat, text, pics, known, 0, nil, b.stale(chat, mk))
 	b.chats.Retag(key, p.ID, botRefs(sent))
 	return sent
 }

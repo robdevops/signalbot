@@ -31,6 +31,7 @@ type Host struct {
 	TimerErr  error                                                                                // if set, At fails with it, as the core does at its cap
 	Redactor  func(string) string                                                                  // what Redact does; nil leaves text as it is
 	StoreErr  error                                                                                // if set, Store fails with it, as the core does with no usable state directory
+	KeysSet   []feature.Key                                                                        // what Keys was given
 	Unusable  bool                                                                                 // if set, OfferTools drops a group with tools, as the core does when the API can run none
 	Nets      func(feature.Chat) feature.Net                                                       // what Net returns; nil: Bot's network, name and caps, for every chat
 	Reach     func(feature.Chat) bool                                                              // what Reachable returns; nil: true
@@ -264,6 +265,13 @@ func (h *Host) ListCommands(label string, names ...string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.groups = append(h.groups, feature.ToolGroup{Names: []string{"**" + label + "**: /" + strings.Join(names, ", /")}})
+}
+
+// Keys records the keys whose labels stand for commands in any DM.
+func (h *Host) Keys(keys []feature.Key) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.KeysSet = keys
 }
 
 // Describe records how a command shows in the menus.
