@@ -45,6 +45,7 @@ func (n *stubNet) Name() string       { return n.name }
 func (n *stubNet) BotName() string    { return n.name + "bot" }
 func (n *stubNet) Caps() feature.Caps { return n.caps }
 func (n *stubNet) Reload()            { n.log("reload") }
+func (n *stubNet) ReadSettings()      { n.log("settings") }
 func (n *stubNet) Watch(Watch)        { n.log("watch") }
 func (n *stubNet) Run(ctx context.Context, handle func(Received)) {
 	n.log("run")
@@ -118,6 +119,7 @@ func TestJoin(t *testing.T) {
 		t.Errorf("a %q, z %q", a.got(), z.got())
 	}
 	b := &Bot{net: j, cfg: &config.Config{Model: "p/m", Intro: "I am {name}"}}
+	b.tuned.Store(&tuned{Config: b.cfg})
 	if n := b.Net(feature.Chat{User: "z9"}); n.Name != "z" || n.Bot != "zbot" || !n.Caps.Buttons || n.Intro != "I am zbot" {
 		t.Errorf("Net %+v", n)
 	}
@@ -322,6 +324,7 @@ func TestHostDMLinkAndReachable(t *testing.T) {
 	close(a.known)
 	close(z.known)
 	b := &Bot{net: Join(a, z), cfg: &config.Config{}}
+	b.tuned.Store(&tuned{Config: b.cfg})
 	if got := b.Net(feature.Chat{User: "z1"}).DMLink; got != "https://example.com/z" {
 		t.Errorf("z's link %q", got)
 	}

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -51,26 +52,24 @@ var clockPattern = regexp.MustCompile(`^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$`)
 
 // darkMode reads DARKMODE: off (the default; also false, no, 0 or light),
 // on (also true, yes, 1 or dark), or the hours charts are dark, such as
-// 18:00-6:00, 18-6 or 6pm-6am. Any other value is taken as off, with a
-// warning.
-func darkMode(h feature.Host) darkHours {
+// 18:00-6:00, 18-6 or 6pm-6am. Any other value is an error.
+func darkMode(h feature.Host) (darkHours, error) {
 	v := h.Env("DARKMODE", "off")
 	switch m := strings.ToLower(strings.TrimSpace(v)); m {
 	case "off", "false", "no", "0", "light":
-		return never
+		return never, nil
 	case "on", "true", "yes", "1", "dark":
-		return allDay
+		return allDay, nil
 	default:
 		if from, to, ok := strings.Cut(m, "-"); ok {
 			if f, ok := clock(from); ok {
 				if t, ok := clock(to); ok && f != t {
-					return darkHours{f, t}
+					return darkHours{f, t}, nil
 				}
 			}
 		}
 	}
-	logx.Warnf("DARKMODE=%q is not off, on or a range of times such as 18:00-6:00; charts are light", txt.Clamp(v, 20))
-	return never
+	return never, fmt.Errorf("DARKMODE=%q is not off, on or a range of times such as 18:00-6:00", txt.Clamp(v, 20))
 }
 
 // clock is a time of day as minutes since midnight: 18, 18:30, 6pm, 6:30am,
@@ -118,7 +117,20 @@ func Register(h feature.Host) error {
 		logx.Infof("charts: off (CHARTS)")
 		return nil
 	}
-	mode := darkMode(h)
+	var live atomic.Pointer[darkHours]
+	hours, err := darkMode(h)
+	if err != nil {
+		logx.Warnf("%v; charts are light", err)
+	}
+	live.Store(&hours)
+	h.OnSettings(func() error {
+		hours, err := darkMode(h)
+		if err == nil {
+			live.Store(&hours)
+		}
+		return err
+	})
+	mode := func() darkHours { return *live.Load() }
 	h.OfferTools(feature.ToolGroup{
 		Names:    []string{"**charts**: line, pie"},
 		Listing:  "charts (" + chartTool + ", " + pieTool + ")",
@@ -130,7 +142,7 @@ func Register(h feature.Host) error {
 				if err != nil {
 					return "error: " + err.Error(), nil, fmt.Errorf("%w: %v", errArgs, err)
 				}
-				data, err := renderPie(s, themeFor(mode))
+				data, err := renderPie(s, themeFor(mode()))
 				return drawn(s.summary(), chartCaption(s.Title, s.Subtitle), fileName("pie", s.Title), data, err)
 			}},
 		},
@@ -145,13 +157,13 @@ func Register(h feature.Host) error {
 }
 
 // lineChart runs line chart tool, on two Y axes if dual.
-func lineChart(mode darkHours, tool string, dual bool) func(context.Context, string) (string, []feature.Picture, error) {
+func lineChart(mode func() darkHours, tool string, dual bool) func(context.Context, string) (string, []feature.Picture, error) {
 	return func(_ context.Context, args string) (string, []feature.Picture, error) {
 		s, err := parseChart(tool, dual, args)
 		if err != nil {
 			return "error: " + err.Error(), nil, fmt.Errorf("%w: %v", errArgs, err)
 		}
-		data, err := renderChart(s, themeFor(mode))
+		data, err := renderChart(s, themeFor(mode()))
 		caption := chartCaption(s.Title, s.Subtitle)
 		if head, _ := s.headline(); head != "" { // the change, in place of the subtitle
 			caption = s.Title + " " + head

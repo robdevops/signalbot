@@ -3,7 +3,6 @@
 package config
 
 import (
-	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -109,11 +108,12 @@ func dollars(key string, def float64) (n float64, set bool) {
 	if v == "" {
 		return def, false
 	}
-	if n, err := strconv.ParseFloat(v, 64); err == nil && n >= 0 && !math.IsInf(n, 0) {
-		return n, true
+	n, err := parseDollars(key, v)
+	if err != nil {
+		logx.Warnf("%v; using %g", err, def)
+		return def, false
 	}
-	logx.Warnf("%s=%q is not a number of dollars, 0 or more; using %g", key, txt.Clamp(v, 20), def)
-	return def, false
+	return n, true
 }
 
 // retired are settings that were renamed, by their new names; one still
@@ -136,15 +136,12 @@ func Load() *Config {
 	c := &Config{
 		APIURL:         strings.TrimRight(Env("MODEL_API_URL", ""), "/"),
 		APIKey:         Env("MODEL_API_KEY", ""),
-		Model:          Env("MODEL", "deepseek/deepseek-v4.1-flash-1214"),
-		Reasoning:      strings.ToLower(Env("MODEL_REASONING", "low")),
-		SystemPrompt:   Env("MODEL_SYSTEM_PROMPT", ""),
-		Intro:          Env("INTRO", DefaultIntro),
 		MaxConcurrency: number("MAX_CONCURRENCY", 1, 32),
 		HistoryMax:     number("HISTORY_MAX", 1, 10),
 		// 0 is allowed: offered only on a message that matches.
 		ToolLinger: number("TOOL_LINGER_ROUNDS", 0, 2),
 	}
+	c.readTunable()
 	// More than HISTORY_MAX can't help: by then the exchange that used it
 	// has left history, so the model doesn't know it was in use.
 	if c.ToolLinger > c.HistoryMax {
@@ -155,7 +152,7 @@ func Load() *Config {
 		c.ToolLinger = c.HistoryMax
 	}
 	c.StateDir = StateDir()
-	c.DailyBudget, c.DailyBudgetSet = dollars("DAILY_BUDGET", 1)
+	c.DailyBudget, c.DailyBudgetSet = dollars("DAILY_BUDGET", defaultBudget)
 	// A key alone is OpenRouter's; a URL alone is a provider that needs no
 	// key, such as a local one.
 	c.NoModel = c.APIURL == "" && c.APIKey == ""

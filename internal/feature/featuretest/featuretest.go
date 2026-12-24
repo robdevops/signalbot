@@ -66,6 +66,7 @@ type Host struct {
 	end       context.CancelFunc
 	running   sync.WaitGroup
 	reloads   []func(context.Context)
+	settings  []func() error
 }
 
 // Timer is a timer a feature set.
@@ -547,6 +548,25 @@ func (h *Host) Go(fn func(context.Context)) {
 // OnReload registers fn for Reload.
 func (h *Host) OnReload(fn func(context.Context)) { h.reloads = append(h.reloads, fn) }
 
+// OnSettings registers fn for ReadSettings.
+func (h *Host) OnSettings(fn func() error) { h.settings = append(h.settings, fn) }
+
+// ReadSettings makes the setting key value and runs the OnSettings hooks,
+// as the core does on a reload, and returns their errors as one.
+func (h *Host) ReadSettings(key, value string) error {
+	h.mu.Lock()
+	if h.Settings == nil {
+		h.Settings = map[string]string{}
+	}
+	h.Settings[key] = value
+	h.mu.Unlock()
+	var errs []error
+	for _, fn := range h.settings {
+		errs = append(errs, fn())
+	}
+	return errors.Join(errs...)
+}
+
 // Reload runs the OnReload hooks, as the core does on SIGHUP.
 func (h *Host) Reload(ctx context.Context) {
 	for _, fn := range h.reloads {
@@ -630,7 +650,7 @@ func (h *Host) Fire(ctx context.Context, name string) bool {
 func (h *Host) ToolGroups() []feature.ToolGroup {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return slices.Clone(h.groups)
+	return slices.DeleteFunc(slices.Clone(h.groups), func(g feature.ToolGroup) bool { return g.Off != nil && g.Off() })
 }
 
 // Timers is the timers set and not yet run or cancelled.

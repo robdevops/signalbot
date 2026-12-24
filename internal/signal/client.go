@@ -66,8 +66,8 @@ type rpcMsg struct {
 type Client struct {
 	addr         string
 	account      string        // SIGNAL_ACCOUNT: the number or ACI every request names, or "" for signal-cli's only one
-	dm           allow.Policy  // who may DM the bot (SIGNAL_DM_USERS)
-	groupIDs     groupSet      // the groups the bot answers in (SIGNAL_GROUP_IDS)
+	dm           allow.Live    // who may DM the bot (SIGNAL_DM_USERS)
+	groupIDs     liveGroups    // the groups the bot answers in (SIGNAL_GROUP_IDS)
 	ignored      ignored       // the unlisted groups a message was ignored in, logged once each
 	refused      allow.Refused // the senders a DM was refused from, logged once each
 	report       atomic.Bool   // the groups the bot is in are yet to be logged this run
@@ -105,22 +105,24 @@ func New(test *config.Test) *Client {
 	}
 	c := newClient(addr, dm, test)
 	c.account = strings.TrimSpace(config.Env("SIGNAL_ACCOUNT", ""))
-	c.groupIDs = parseGroups(config.Env("SIGNAL_GROUP_IDS", "all"))
+	c.groupIDs.set(parseGroups(config.Env("SIGNAL_GROUP_IDS", "all")))
 	c.report.Store(true) // once connected, the groups it is in
 	switch {
-	case c.groupIDs.all: // once connected, it warns, with the line to set
-	case len(c.groupIDs.ids) == 0:
+	case c.groupIDs.get().all: // once connected, it warns, with the line to set
+	case len(c.groupIDs.get().ids) == 0:
 		log.Warnf("groups are off: SIGNAL_GROUP_IDS is none; the bot answers only in DMs")
 	default:
-		log.Noticef("groups: answering in %d listed in SIGNAL_GROUP_IDS, and ignoring any other", len(c.groupIDs.ids))
+		log.Noticef("groups: answering in %d listed in SIGNAL_GROUP_IDS, and ignoring any other", len(c.groupIDs.get().ids))
 	}
 	return c
 }
 
 // newClient is New with its settings given.
 func newClient(addr string, dm allow.Policy, test *config.Test) *Client {
-	c := &Client{addr: addr, dm: dm, groupIDs: groupSet{all: true}, typingEvery: 10 * time.Second, writeTimeout: writeTimeout, backoff: time.Second, pending: map[string]chan *rpcMsg{},
+	c := &Client{addr: addr, typingEvery: 10 * time.Second, writeTimeout: writeTimeout, backoff: time.Second, pending: map[string]chan *rpcMsg{},
 		known: make(chan struct{}), refused: allow.Refused{Setting: "SIGNAL_DM_USERS", L: log}, test: test}
+	c.dm.Set(dm)
+	c.groupIDs.set(groupSet{all: true})
 	c.members.c = c
 	c.names.byID, c.names.numbers, c.names.minRefresh = map[string]rankedName{}, map[string]string{}, 15*time.Second
 	if test != nil && test.ReloadGap > 0 {

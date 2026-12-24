@@ -58,7 +58,7 @@ type Client struct {
 	team   atomic.Value // [2]string: the bot's workspace and any Enterprise Grid org, as auth.test says
 	app    atomic.Value // string: the bot's app ID, as users.info says for the bot
 
-	dm       allow.Policy  // SLACK_DM_USERS: who may DM the bot
+	dm       allow.Live    // SLACK_DM_USERS: who may DM the bot
 	refused  allow.Refused // DMs SLACK_DM_USERS refuses, warned of once per sender
 	verdicts verdicts      // whether people are workspace admins, as users.info lately said
 
@@ -120,11 +120,13 @@ func New(test *config.Test) *Client {
 }
 
 func newClient(base, token, appToken, stateDir string, dm allow.Policy, test *config.Test) *Client {
-	return &Client{base: strings.TrimRight(base, "/"), token: token, appToken: appToken, stateDir: stateDir, dm: dm, http: httpx.Client(8),
+	c := &Client{base: strings.TrimRight(base, "/"), token: token, appToken: appToken, stateDir: stateDir, http: httpx.Client(8),
 		backoff: time.Second, slow: 10 * time.Minute, settle: 2 * time.Second, known: make(chan struct{}),
 		people: map[string]string{}, handles: map[string]string{}, asking: map[string]bool{}, ims: map[string]string{}, imUser: map[string]string{},
 		chans: map[string]map[string]bool{}, left: map[string]bool{}, sent: map[string]bool{}, thread: map[string]string{}, blocks: map[string][]any{}, test: test,
 		refused: allow.Refused{Setting: "SLACK_DM_USERS", L: log}}
+	c.dm.Set(dm)
+	return c
 }
 
 // scrub is err with the tokens taken out of its text.

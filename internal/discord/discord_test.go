@@ -297,7 +297,7 @@ func (f *fake) routes() []string {
 func (f *fake) client() *Client {
 	c := newClient(f.srv.URL, token, nil)
 	c.stickers = f.srv.URL + "/cdn/stickers"
-	c.dm = allow.Parse("all") // DM tests of who may set their own
+	c.dm.Set(allow.Parse("all")) // DM tests of who may set their own
 	c.backoff, c.fatal, c.typing, c.pending = 10*time.Millisecond, time.Hour, 20*time.Millisecond, 200*time.Millisecond
 	return c
 }

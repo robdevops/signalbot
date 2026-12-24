@@ -41,7 +41,7 @@ const pollWait = 50 * time.Second
 type Client struct {
 	base    string        // the API's base URL, without the token
 	token   string        // never logged: scrub every error
-	dm      allow.Policy  // who may DM the bot: TELEGRAM_DM_USERS
+	dm      allow.Live    // who may DM the bot: TELEGRAM_DM_USERS
 	preview bool          // links in its messages previewed: LINK_PREVIEWS
 	refused allow.Refused // the senders a DM was refused from, logged once each
 	http    *http.Client
@@ -107,11 +107,12 @@ func New(test *config.Test) *Client {
 // newClient is a client of the API at base, keeping the groups it is in in
 // stateDir ("" for the working directory).
 func newClient(base, token, stateDir string, dm allow.Policy, test *config.Test) *Client {
-	c := &Client{base: strings.TrimRight(base, "/"), token: token, dm: dm, refused: allow.Refused{Setting: "TELEGRAM_DM_USERS", L: log}, http: httpx.Client(8),
+	c := &Client{base: strings.TrimRight(base, "/"), token: token, refused: allow.Refused{Setting: "TELEGRAM_DM_USERS", L: log}, http: httpx.Client(8),
 		backoff: time.Second, typing: 4 * time.Second, known: make(chan struct{}),
 		people: map[string]string{}, handles: map[string]string{}, chats: map[string]map[string]string{}, groups: map[string]string{},
 		timers: map[string]time.Duration{}, moved: map[string]string{}, topics: map[string]map[string]bool{}, left: map[string]bool{}, sent: map[string]string{},
 		admins: map[string]adminList{}, dmOK: map[string]verdict{}, roster: map[string]knownGroup{}, status: map[string]time.Time{}, statusSlots: make(chan struct{}, maxStatusChecks), rosterDoc: rosterDoc(stateDir), test: test}
+	c.dm.Set(dm)
 	c.loadRoster()
 	return c
 }

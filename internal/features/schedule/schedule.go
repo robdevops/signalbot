@@ -76,7 +76,7 @@ type savedFile struct {
 // scheduler is every user's schedules, in the order they were made.
 type scheduler struct {
 	h     feature.Host
-	posts allow.Policy // who may schedule posts in a group: SCHEDULE_ALLOWED_USERS
+	posts allow.Live // who may schedule posts in a group: SCHEDULE_ALLOWED_USERS
 	db    feature.Store
 	loc   *time.Location
 	now   func() time.Time
@@ -96,7 +96,10 @@ func register(h feature.Host, loc *time.Location, now func() time.Time) error {
 	if err != nil {
 		return fmt.Errorf("/schedule: %w", err)
 	}
-	s := &scheduler{h: h, db: db, loc: loc, now: now, last: map[string]int{}, posts: allow.Parse(h.Env("SCHEDULE_ALLOWED_USERS", ""))}
+	s := &scheduler{h: h, db: db, loc: loc, now: now, last: map[string]int{}}
+	settings := func() error { s.posts.Read(h.Env("SCHEDULE_ALLOWED_USERS", "")); return nil }
+	settings()
+	h.OnSettings(settings)
 	if err := s.load(); err != nil {
 		return err
 	}

@@ -123,13 +123,13 @@ func TestDarkModeSetting(t *testing.T) {
 		"18:00-6:00": {18 * 60, 6 * 60}, "18-6": {18 * 60, 6 * 60}, "6pm-6am": {18 * 60, 6 * 60}, "6:30PM - 6:30 am": {18*60 + 30, 6*60 + 30},
 		"12am-12pm": {0, 12 * 60}, "0:00-23:59": {0, 23*60 + 59}, "9-17": {9 * 60, 17 * 60}} {
 		h, logs := registerWith(t, v)
-		if got := darkMode(h); got != want || logs != "" {
+		if got, err := darkMode(h); got != want || err != nil || logs != "" {
 			t.Errorf("%q: %+v, logged %q", v, got, logs)
 		}
 	}
 	for _, v := range []string{"night", "auto", "18-18", "24-6", "13pm-6am", "18:60-6", "6-", "0pm-6am", "6pm"} {
 		h, logs := registerWith(t, v)
-		if got := darkMode(h); got != never || strings.Count(logs, "\n") != 1 || !strings.Contains(logs, "DARKMODE") || !strings.Contains(logs, strconv.Quote(v)) || !strings.Contains(logs, "18:00-6:00") {
+		if got, err := darkMode(h); got != never || err == nil || strings.Count(logs, "\n") != 1 || !strings.Contains(logs, "DARKMODE") || !strings.Contains(logs, strconv.Quote(v)) || !strings.Contains(logs, "18:00-6:00") {
 			t.Errorf("%q: %+v, logged %q", v, got, logs)
 		}
 	}
@@ -249,5 +249,19 @@ func TestDarkCharts(t *testing.T) {
 				os.WriteFile(filepath.Join(dir, "light-"+tc.name+".png"), l, 0o644)
 			}
 		})
+	}
+}
+
+// A reload's DARKMODE changes the next chart; a bad one doesn't.
+func TestDarkModeReloaded(t *testing.T) {
+	h, _ := registerWith(t, "off")
+	if err := h.ReadSettings("DARKMODE", "on"); err != nil || !isDark(t, draw(t, h, "make_pie_chart", alphabetPie)) {
+		t.Errorf("light after on: %v", err)
+	}
+	if err := h.ReadSettings("DARKMODE", "night"); err == nil || !isDark(t, draw(t, h, "make_pie_chart", alphabetPie)) {
+		t.Errorf("a bad value changed it: %v", err)
+	}
+	if err := h.ReadSettings("DARKMODE", ""); err != nil || isDark(t, draw(t, h, "make_pie_chart", alphabetPie)) {
+		t.Errorf("dark after unset: %v", err)
 	}
 }

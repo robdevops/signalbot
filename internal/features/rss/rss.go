@@ -85,7 +85,7 @@ type savedFile struct {
 type notifier struct {
 	h        feature.Host
 	db       feature.Store
-	admins   allow.Policy // who may change a group's feeds: GROUP_ADMINS
+	admins   allow.Live // who may change a group's feeds: GROUP_ADMINS
 	interval time.Duration
 	client   *http.Client
 	now      func() time.Time
@@ -118,8 +118,11 @@ func register(h feature.Host, interval time.Duration, client *http.Client, now f
 	if err != nil {
 		return nil, fmt.Errorf("/rss: %w", err)
 	}
-	n := &notifier{h: h, db: db, interval: interval, client: client, now: now, admins: allow.Parse(h.Env("GROUP_ADMINS", "")),
+	n := &notifier{h: h, db: db, interval: interval, client: client, now: now,
 		feeds: map[string]*feedState{}}
+	settings := func() error { n.admins.Read(h.Env("GROUP_ADMINS", "")); return nil }
+	settings()
+	h.OnSettings(settings)
 	if err := n.load(); err != nil {
 		return nil, err
 	}

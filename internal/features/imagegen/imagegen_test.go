@@ -215,3 +215,36 @@ func answering(t *testing.T, data []byte, got *req, fail *error) func(context.Co
 		return json.RawMessage(fmt.Sprintf(`{"created":1,"data":[{"b64_json":%q}],"usage":{"cost":0.04}}`, base64.StdEncoding.EncodeToString(data))), nil
 	}
 }
+
+// A reload turns the tool on and off, and changes the model and quality; a
+// bad quality changes nothing.
+func TestReloaded(t *testing.T) {
+	var logs logx.Buffer
+	defer logx.SetOutput(&logs, &logs, false)()
+	h := host(map[string]string{"IMAGE_MODEL": "off"})
+	var got req
+	h.API = answering(t, pngBytes(t), &got, nil)
+	if err := Register(h); err != nil || len(h.ToolGroups()) != 0 {
+		t.Fatalf("off: %v, %v", err, h.ToolGroups())
+	}
+	if err := h.ReadSettings("IMAGE_MODEL", "x/painter"); err != nil || len(h.ToolGroups()) != 1 {
+		t.Fatalf("on: %v, %v", err, h.ToolGroups())
+	}
+	run := h.ToolGroups()[0].Tools[0].Run
+	if err := h.ReadSettings("IMAGE_QUALITY", "ultra"); err == nil {
+		t.Error("IMAGE_QUALITY=ultra accepted")
+	}
+	run(context.Background(), `{"prompt":"a fox"}`)
+	if got.Model != "x/painter" || got.Quality != "medium" {
+		t.Errorf("asked %+v", got)
+	}
+	h.ReadSettings("IMAGE_QUALITY", "low")
+	run(context.Background(), `{"prompt":"a fox"}`)
+	if got.Quality != "low" {
+		t.Errorf("asked %+v", got)
+	}
+	h.ReadSettings("IMAGE_MODEL", "off")
+	if _, pics, err := run(context.Background(), `{"prompt":"a fox"}`); err == nil || pics != nil || len(h.ToolGroups()) != 0 {
+		t.Errorf("made a picture while off: %v", err)
+	}
+}

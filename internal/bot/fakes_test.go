@@ -277,7 +277,7 @@ func (h *harness) model(w http.ResponseWriter, r *http.Request) {
 		if h.tools {
 			params = `["tools"]`
 		}
-		fmt.Fprintf(w, `{"data":[{"id":"test/test-model","architecture":{"input_modalities":["text","image"]},"supported_parameters":%s}]}`, params)
+		fmt.Fprintf(w, `{"data":[{"id":"test/test-model","architecture":{"input_modalities":["text","image"]},"supported_parameters":%s},{"id":"test/other-model","architecture":{"input_modalities":["text"]},"supported_parameters":[]}]}`, params)
 		return
 	}
 	var body map[string]any

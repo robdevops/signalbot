@@ -3,10 +3,13 @@ package signal
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/robdevops/signalbot/internal/config"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
@@ -41,6 +44,49 @@ func parseGroups(value string) groupSet {
 		}
 	}
 	return s
+}
+
+// liveGroups is a groupSet that can be read again while the bot runs.
+type liveGroups struct{ p atomic.Pointer[groupSet] }
+
+func (l *liveGroups) get() groupSet      { return *l.p.Load() }
+func (l *liveGroups) set(s groupSet)     { l.p.Store(&s) }
+func (l *liveGroups) has(id string) bool { return l.get().has(id) }
+
+// ReadSettings reads SIGNAL_DM_USERS and SIGNAL_GROUP_IDS again
+// (bot.Reconfigurer). When the groups change, who is an admin of one is
+// asked anew, their members are loaded again, so a group listed now isn't
+// taken for one the bot was just added to, and the groups are logged as at
+// startup.
+func (c *Client) ReadSettings() {
+	if c.dm.Read(config.Env("SIGNAL_DM_USERS", "")) {
+		log.Noticef("who may DM the bot is now: %s", c.dm.Get())
+	}
+	was, now := c.groupIDs.get(), parseGroups(config.Env("SIGNAL_GROUP_IDS", "all"))
+	if was.all == now.all && maps.Equal(was.ids, now.ids) {
+		return
+	}
+	c.groupIDs.set(now)
+	c.verdicts.forget()
+	c.ignored.mu.Lock()
+	clear(c.ignored.seen)
+	c.ignored.mu.Unlock()
+	switch {
+	case now.all:
+	case len(now.ids) == 0:
+		log.Warnf("groups are off: SIGNAL_GROUP_IDS is none; the bot answers only in DMs")
+	default:
+		log.Noticef("groups: now answering in %d listed in SIGNAL_GROUP_IDS, and ignoring any other", len(now.ids))
+	}
+	if c.report.Load() { // not connected yet: it logs them, and loads the members, once it is
+		return
+	}
+	end := c.test.Begin()
+	go func() {
+		defer end()
+		c.members.relist()
+		c.logGroups(context.Background())
+	}()
 }
 
 // has reports whether the bot answers in group id.
@@ -98,14 +144,14 @@ func (c *Client) reportGroups(ctx context.Context) {
 // logGroups lists the groups the bot is in, as reportGroups does once a
 // run.
 func (c *Client) logGroups(ctx context.Context) {
-	if c.groupIDs.all {
+	if c.groupIDs.get().all {
 		log.Warnf("the bot answers in any group anyone adds it to, as SIGNAL_GROUP_IDS is unset or all; list the groups it should answer in")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var gs []group
 	if err := c.call(ctx, "listGroups", nil, &gs); err != nil {
-		if c.groupIDs.all {
+		if c.groupIDs.get().all {
 			log.Warnf("listGroups failed, so the groups the bot is in aren't listed, nor SIGNAL_GROUP_IDS suggested: %v", err)
 		} else {
 			log.Warnf("listGroups failed, so the groups the bot is in aren't listed: %v", err)
@@ -142,7 +188,7 @@ func (c *Client) logGroups(ctx context.Context) {
 	} else {
 		log.Noticef("%s", line)
 	}
-	if !c.groupIDs.all {
+	if !c.groupIDs.get().all {
 		return
 	}
 	if len(ids) == 0 {

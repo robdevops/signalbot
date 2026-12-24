@@ -44,7 +44,7 @@ A bot can be on several networks at once, as one bot can.
 
 An existing `signalbot.service` can stay as it is beside them, as the first bot.
 
-Updating: one build and `sudo install` serves them all; restart each (`sudo systemctl restart 'signalbot@*'`, and `signalbot` if it runs too). `sudo systemctl reload 'signalbot@*'` has them [read again what they keep](FILES_LINKS_TOOLS_MCP.md#addons) without stopping.
+Updating: one build and `sudo install` serves them all; restart each (`sudo systemctl restart 'signalbot@*'`, and `signalbot` if it runs too). `sudo systemctl reload 'signalbot@*'` has each read its [settings](CONFIGURATION.md) and [what it keeps](FILES_LINKS_TOOLS_MCP.md#addons) again without stopping.
 
 ### A second Signal number
 

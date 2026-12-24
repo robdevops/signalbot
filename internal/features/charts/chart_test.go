@@ -697,7 +697,7 @@ func TestHeadline(t *testing.T) {
 		if head, up := s.headline(); head != c.head || up != c.up {
 			t.Errorf("%s: headline %q up=%v", c.args, head, up)
 		}
-		_, pics, err := lineChart(darkHours{}, chartTool, false)(context.Background(), c.args)
+		_, pics, err := lineChart(func() darkHours { return never }, chartTool, false)(context.Background(), c.args)
 		if err != nil || len(pics) != 1 || pics[0].Caption != c.caption {
 			t.Errorf("%s: caption %+v %v", c.args, pics, err)
 		}

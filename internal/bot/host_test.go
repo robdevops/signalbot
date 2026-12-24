@@ -1148,13 +1148,13 @@ func TestCallAPICharged(t *testing.T) {
 	if r := h.requests(); len(r) != 1 || r[0]["model"] != "test/test-model" {
 		t.Fatalf("requests %v", r)
 	}
-	if over, _ := h.b.budget.over(alice.Key()); over {
+	if over, _ := h.b.spending().over(alice.Key()); over {
 		t.Fatal("over after $0.001")
 	}
 	if _, err := h.b.CallAPI(charged, "/chat/completions", body); err != nil {
 		t.Fatal(err)
 	}
-	if over, _ := h.b.budget.over(alice.Key()); !over {
+	if over, _ := h.b.spending().over(alice.Key()); !over {
 		t.Fatal("the cost wasn't added to the chat's budget")
 	}
 	if _, err := h.b.CallAPI(charged, "/chat/completions", body); err != errOverBudget {
@@ -1166,7 +1166,7 @@ func TestCallAPICharged(t *testing.T) {
 	if _, err := h.b.CallAPI(feature.ChargeTo(context.Background(), group), "/chat/completions", body); err != nil {
 		t.Fatalf("another chat: %v", err)
 	}
-	if over, _ := h.b.budget.over(group.Key()); over {
+	if over, _ := h.b.spending().over(group.Key()); over {
 		t.Fatal("another chat is over")
 	}
 }
@@ -1180,7 +1180,7 @@ func TestCallAPIChargedNoBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if h.b.budget != nil || len(h.requests()) != 3 {
-		t.Fatalf("budget %v, %d requests", h.b.budget, len(h.requests()))
+	if h.b.spending() != nil || len(h.requests()) != 3 {
+		t.Fatalf("budget %v, %d requests", h.b.spending(), len(h.requests()))
 	}
 }

@@ -450,3 +450,20 @@ func TestSeenIsCapped(t *testing.T) {
 		t.Errorf("seen %d, the first %q", len(st.Seen), st.Seen[0])
 	}
 }
+
+// A reload's GROUP_ADMINS decides at once who may change a group's feeds.
+func TestReloadedGroupAdmins(t *testing.T) {
+	w := newWorld(t)
+	s := newServer(t)
+	w.h.Shared[0].Admin = false
+	if err := w.h.ReadSettings("GROUP_ADMINS", bob); err != nil {
+		t.Fatal(err)
+	}
+	if w.say(family, bob, "/rss add "+s.URL); len(w.n.follows) != 1 {
+		t.Error("someone listed now couldn't add a feed")
+	}
+	w.h.ReadSettings("GROUP_ADMINS", "none")
+	if w.say(family, bob, "/rss del 1"); len(w.n.follows) != 1 {
+		t.Error("someone no longer listed deleted a feed")
+	}
+}

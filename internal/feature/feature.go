@@ -225,6 +225,7 @@ type ToolGroup struct {
 	System   string   // a system-prompt line while it is offered
 	Tools    []Tool
 	Keywords *regexp.Regexp // if set, offered only when a message matches, and for TOOL_LINGER_ROUNDS replies after (default 2)
+	Off      func() bool    // if set, the group is left out, as if not offered, while it is true: it never blocks
 }
 
 // Tool is a function tool, run by the bot (Schema and Run), or a server tool
@@ -458,6 +459,13 @@ type Host interface {
 	// OnReload runs fn each time the bot is told to reload (SIGHUP), one
 	// reload at a time, so it may block. ctx ends when the bot stops.
 	OnReload(fn func(ctx context.Context))
+	// OnSettings runs fn each time a reload brings settings anew, one
+	// reload at a time, before the OnReload hooks: it reads with Env again
+	// each of its settings that a reload applies (docs/CONFIGURATION.md
+	// marks them), changed or not. One it can't use it leaves as it was,
+	// and returns what is wrong with it. It runs beside the feature's
+	// other work, so what it sets must be safe to read meanwhile.
+	OnSettings(fn func() error)
 	// Command registers /name: an addressed message whose text is "/name"
 	// or "/name args", the name in any case, gets fn's Action. A name is 1
 	// to 32 lowercase letters, digits, _ or -, and is refused if another

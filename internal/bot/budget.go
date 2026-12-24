@@ -54,6 +54,23 @@ func newBudget(dir string, limit float64, now func() time.Time) *budget {
 	return b
 }
 
+// setLimit makes limit, in dollars, the cap; 0 for none.
+func (b *budget) setLimit(limit float64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.limit = limit
+}
+
+// caps reports whether there is a cap now; a nil budget has none.
+func (b *budget) caps() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.limit > 0
+}
+
 func (b *budget) today() string { return b.now().In(time.Local).Format(time.DateOnly) }
 
 // roll starts a new day's spending once the date changes, saving it at

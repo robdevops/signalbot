@@ -89,7 +89,7 @@ func (c *Client) dmQuick(ids ...string) (ok, known bool) {
 		return true, true
 	}
 	key := firstID(ids)
-	if !c.dm.Roles() || !c.dm.Admins || key == "" {
+	if !c.dm.Roles() || !c.dm.Get().Admins || key == "" {
 		return false, true
 	}
 	return c.verdicts.get(key)

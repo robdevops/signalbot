@@ -109,7 +109,7 @@ type Bot struct {
 	sends      atomic.Int64 // pending refs made, each its own
 	cfg        *config.Config
 	net        Network
-	ai         *model.Client // nil with no model
+	tuned      atomic.Pointer[tuned] // what a reload may change (settings.go)
 	chats      *chats.Store[Received]
 	timers     *timers.Timers
 	slots      chan struct{} // one per chat being worked on
@@ -119,11 +119,12 @@ type Bot struct {
 	closing    atomic.Bool    // no new work starts
 	running    sync.WaitGroup // the timers, and what features run with Go
 
-	// What the model can do, read by New. Each turns off for the rest of
+	// What the model can do, read by New and when a reload changes the
+	// model. Each turns off for the rest of
 	// the run when the API rejects a request carrying it; audio goes with
 	// files.
 	images, audio, files, callsTools atomic.Bool
-	budget                           *budget // nil with no cap
+	daily                            atomic.Pointer[budget] // nil until there is a cap; spending says whether there is one now
 
 	// The hooks and tool groups, in feature order. Features register them
 	// before Run.
@@ -140,6 +141,8 @@ type Bot struct {
 	events     []func(context.Context, feature.Event) string
 	presses    []func(context.Context, feature.Press) (string, bool)
 	reloads    []func(context.Context)
+	settings   []func() error    // OnSettings's
+	applying   sync.Mutex        // held by Apply
 	pass       feature.PassHooks // OnPassed's; Passed nil: none
 	now        func() time.Time  // the clock history and the budget go by
 	keys       *keyboards        // each DM's reply keyboard
@@ -154,34 +157,18 @@ func New(ctx context.Context, cfg *config.Config, net Network) *Bot {
 	b.chats = chats.New(cfg.HistoryMax, b.work, b.spawn)
 	b.chats.SetEvicted(func(r Received) { b.dropped(r, errMadeRoom) })
 	b.timerCtx, b.stopTimers = context.WithCancel(ctx)
+	b.tuned.Store(&tuned{Config: cfg})
 	if cfg.NoModel {
 		logx.Warnf("no model: set MODEL_API_KEY (or MODEL_API_URL for a provider that needs no key); until then only commands are answered")
 		return b
 	}
-	b.ai = model.New(cfg)
-	caps := b.ai.Capabilities(ctx)
-	b.images.Store(caps.Images)
-	b.audio.Store(caps.Audio)
-	b.files.Store(caps.PDFs)
-	b.callsTools.Store(caps.CallsTools)
-	logx.Noticef("model %s, reasoning %s, images %v, audio %v, PDFs %v, tools %v", cfg.Model, cfg.Reasoning, caps.Images, caps.Audio, caps.PDFs, caps.CallsTools)
-	if !caps.CallsTools {
-		logx.Warnf("model %s can't call tools, so tools are off", cfg.Model)
-	}
+	ai := model.New(cfg)
+	b.setModel(tuned{cfg, ai}, ai.Capabilities(ctx))
 	if cfg.Test != nil && cfg.Test.Now != nil {
 		b.now = cfg.Test.Now
 		b.chats.SetClock(b.now)
 	}
-	switch {
-	case cfg.DailyBudget <= 0:
-	case !b.ai.ReportsCost() && cfg.DailyBudgetSet:
-		logx.Warnf("DAILY_BUDGET=%g is ignored: only OpenRouter reports what a reply costs, so spending is not capped", cfg.DailyBudget)
-	case !b.ai.ReportsCost():
-		logx.Noticef("DAILY_BUDGET isn't applied: only OpenRouter reports what a reply costs")
-	default:
-		b.budget = newBudget(cfg.StateDir, cfg.DailyBudget, b.now)
-		logx.Noticef("daily budget $%.2f per chat", cfg.DailyBudget)
-	}
+	b.setBudget(cfg)
 	return b
 }
 
@@ -210,13 +197,12 @@ func (b *Bot) Run() {
 }
 
 // Reload has the networks load again what they keep, then runs the
-// features' OnReload hooks, and waits for them. Settings from the
-// environment stay as they were at startup.
+// features' OnReload hooks, and waits for them. Settings are Apply's.
 func (b *Bot) Reload() {
 	if b.closing.Load() {
 		return
 	}
-	logx.Noticef("reloading: contact names and add-ons (settings are read only at startup)")
+	logx.Noticef("reloading: contact names and add-ons")
 	if r, ok := b.net.(Reloader); ok {
 		r.Reload()
 	}
@@ -285,7 +271,7 @@ func (b *Bot) handle(r Received) {
 // the Context one returns in history, unless it is Done, which keeps nothing.
 func (b *Bot) overhear(ctx context.Context, msg feature.Message) {
 	b.replaced(msg)
-	if a := b.onMessage(ctx, msg); a.Context != "" && !a.Done && b.ai != nil { // with no model, nothing would read it
+	if a := b.onMessage(ctx, msg); a.Context != "" && !a.Done && b.ai() != nil { // with no model, nothing would read it
 		b.chats.Add(msg.Chat.Key(), b.now(), msg.Expires, chats.Entry{Role: "user", Content: a.Context, Context: true, Refs: refs(msg)})
 	}
 }

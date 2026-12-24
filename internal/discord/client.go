@@ -35,7 +35,7 @@ type Client struct {
 	typing   time.Duration // how often Typing is renewed; Discord's lasts 10s
 	pending  time.Duration // how long a slash command's "thinking…" waits for a reply
 	settle   time.Duration // how long the startup line of servers waits for READY's guilds
-	dm       allow.Policy  // who may DM the bot: DISCORD_DM_USERS
+	dm       allow.Live    // who may DM the bot: DISCORD_DM_USERS
 	refused  allow.Refused // DMs DISCORD_DM_USERS refuses, warned of once per sender
 
 	self       atomic.Value // string: the bot's user ID
@@ -137,7 +137,7 @@ type guildInfo struct {
 // Discord's own settings decide who can reach it there.
 func New(test *config.Test) *Client {
 	c := newClient(config.Env("DISCORD_API_URL", "https://discord.com/api/v10"), config.Env("DISCORD_BOT_TOKEN", ""), test)
-	c.dm = allow.Parse(config.Env("DISCORD_DM_USERS", ""))
+	c.dm.Set(allow.Parse(config.Env("DISCORD_DM_USERS", "")))
 	c.previews = config.LinkPreviews()
 	if c.dm.None() {
 		log.Warnf("DMs are off: DISCORD_DM_USERS is none; the bot answers only in channels")
@@ -146,14 +146,16 @@ func New(test *config.Test) *Client {
 }
 
 func newClient(base, token string, test *config.Test) *Client {
-	return &Client{base: strings.TrimRight(base, "/"), stickers: "https://media.discordapp.net/stickers", token: token, http: httpx.Client(8),
+	c := &Client{base: strings.TrimRight(base, "/"), stickers: "https://media.discordapp.net/stickers", token: token, http: httpx.Client(8),
 		backoff: time.Second, fatal: 10 * time.Minute, typing: 8 * time.Second, pending: time.Minute, settle: 10 * time.Second, known: make(chan struct{}),
 		people: map[string]string{}, handles: map[string]string{}, chats: map[string]map[string]string{}, seenIn: map[string]map[string]bool{},
 		channels: map[string]channel{}, guilds: map[string]*guildInfo{}, members: map[string]memberInfo{}, lists: map[string]*memberList{}, left: map[string]bool{}, dms: map[string]string{}, dmUsers: map[string]string{},
 		authors: map[int64]string{}, asked: map[string]map[int64]*interaction{},
 		answering: map[string]int64{}, unanswered: map[string]*interaction{}, botRoles: map[string]string{}, hooks: map[int64]*interaction{}, noVoice: map[string]time.Time{},
-		dm: allow.Parse(""), verdicts: map[string]verdict{}, test: test,
+		verdicts: map[string]verdict{}, test: test,
 		refused: allow.Refused{Setting: "DISCORD_DM_USERS", L: log}}
+	c.dm.Set(allow.Parse(""))
+	return c
 }
 
 // log is Discord's log: its every line starts "Discord: ".

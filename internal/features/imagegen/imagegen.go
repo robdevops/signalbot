@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -88,31 +89,61 @@ const maxPrompt = 4000
 // now is the clock for file names; tests set it.
 var now = time.Now
 
-// Register offers the image tool when the model's API can make images and
-// IMAGE_MODEL doesn't turn it off.
+// maker is what makes the pictures: IMAGE_MODEL, "" when it turns them off,
+// and IMAGE_QUALITY.
+type maker struct{ model, quality string }
+
+func (m maker) String() string {
+	if m.model == "" {
+		return "images: off (IMAGE_MODEL)"
+	}
+	return "images on: " + m.model + ", " + m.quality + " quality"
+}
+
+func readMaker(h feature.Host) (maker, error) {
+	m := maker{strings.TrimSpace(h.Env("IMAGE_MODEL", defaultModel)), strings.ToLower(strings.TrimSpace(h.Env("IMAGE_QUALITY", "medium")))}
+	if !txt.Bool(m.model, true) {
+		m.model = ""
+		return m, nil
+	}
+	if !slices.Contains([]string{"low", "medium", "high", "auto"}, m.quality) {
+		return m, fmt.Errorf("IMAGE_QUALITY is %q: use low, medium, high or auto", txt.Clamp(m.quality, 20))
+	}
+	return m, nil
+}
+
+// Register offers the image tool when the model's API can make images,
+// while IMAGE_MODEL doesn't turn it off.
 func Register(h feature.Host) error {
-	model := strings.TrimSpace(h.Env("IMAGE_MODEL", defaultModel))
-	quality := strings.ToLower(strings.TrimSpace(h.Env("IMAGE_QUALITY", "medium")))
 	info := h.Info()
 	switch {
-	case !txt.Bool(model, true) || model == "":
-		logx.Infof("images: off (IMAGE_MODEL)")
-		return nil
 	case info.Model == "":
 		return nil
 	case info.Provider != "openrouter":
 		logx.Infof("images: off, as only OpenRouter's API makes them")
 		return nil
-	case !slices.Contains([]string{"low", "medium", "high", "auto"}, quality):
-		return fmt.Errorf("IMAGE_QUALITY is %q: use low, medium, high or auto", quality)
 	}
+	m, err := readMaker(h)
+	if err != nil {
+		return err
+	}
+	var live atomic.Pointer[maker]
+	live.Store(&m)
 	if h.OfferTools(feature.ToolGroup{
 		Names:    []string{label},
 		Listing:  "images (" + tool + ")",
 		Keywords: wantsImage,
-		Tools:    []feature.Tool{{Name: tool, Description: description, Schema: schema, Run: run(h, model, quality)}},
+		Off:      func() bool { return live.Load().model == "" },
+		Tools:    []feature.Tool{{Name: tool, Description: description, Schema: schema, Run: run(h, &live)}},
 	}) {
-		logx.Noticef("images on: %s, %s quality", model, quality)
+		logx.Noticef("%s", m)
+		h.OnSettings(func() error {
+			m, err := readMaker(h)
+			if err == nil && *live.Swap(&m) != m {
+				logx.Noticef("%s", m)
+			}
+			return err
+		})
 	}
 	return nil
 }
@@ -153,7 +184,7 @@ func imagePrompt(a args) string {
 
 var errArgs = errors.New("bad arguments")
 
-func run(h feature.Host, model, quality string) func(context.Context, string) (string, []feature.Picture, error) {
+func run(h feature.Host, live *atomic.Pointer[maker]) func(context.Context, string) (string, []feature.Picture, error) {
 	return func(ctx context.Context, raw string) (string, []feature.Picture, error) {
 		var a args
 		if err := json.Unmarshal([]byte(raw), &a); err != nil {
@@ -168,7 +199,11 @@ func run(h feature.Host, model, quality string) func(context.Context, string) (s
 		}
 		a.Prompt = txt.Clamp(a.Prompt, maxPrompt)
 		logx.Ctx(ctx).Infof("image asked: %s, %d requirements, %s", cmp.Or(a.Kind, "no kind"), len(a.Requirements), cmp.Or(a.AspectRatio, "model's ratio")) // never the prompt
-		data, err := generate(ctx, h, model, quality, a.AspectRatio, imagePrompt(a))
+		m := *live.Load()
+		if m.model == "" { // turned off since the tool was offered
+			return "error: making pictures is turned off", nil, errors.New("images are off")
+		}
+		data, err := generate(ctx, h, m.model, m.quality, a.AspectRatio, imagePrompt(a))
 		if err != nil {
 			return "error: the image could not be made (" + reason(err) + "). Tell the user, briefly.", nil, err
 		}

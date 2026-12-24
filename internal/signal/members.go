@@ -68,6 +68,20 @@ func (m *members) start(ctx context.Context, handle func(bot.Received)) {
 	}
 }
 
+// relist loads the groups' members afresh, after SIGNAL_GROUP_IDS changed;
+// if that fails, the next comparison starts from what it loads.
+func (m *members) relist() {
+	if !m.on.Load() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	gs, _ := m.load(ctx, log.Debugf)
+	m.mu.Lock()
+	m.known = gs
+	m.mu.Unlock()
+}
+
 // changed notes that group changed, sent by by (quiet if the bot itself),
 // and compares its members soon, as often as the contact list may be
 // loaded; a burst folds into one load.

@@ -132,8 +132,8 @@ func (b *Bot) IntroLineDM(line string) { b.introLines = append(b.introLines, int
 // OfferTools keeps g with only the tools the model's API can run, and drops
 // a group whose tools it can run none of.
 func (b *Bot) OfferTools(g feature.ToolGroup) (kept bool) {
-	if b.ai != nil && len(g.Tools) > 0 {
-		if g.Tools = b.ai.Usable(g.Tools); len(g.Tools) == 0 {
+	if b.ai() != nil && len(g.Tools) > 0 {
+		if g.Tools = b.ai().Usable(g.Tools); len(g.Tools) == 0 {
 			return false
 		}
 	}
@@ -144,6 +144,9 @@ func (b *Bot) OfferTools(g feature.ToolGroup) (kept bool) {
 func (b *Bot) At(name string, t time.Time, fn func(context.Context, time.Time)) (func(), error) {
 	return b.timers.At(name, t, fn)
 }
+
+// OnSettings adds fn to what Apply runs.
+func (b *Bot) OnSettings(fn func() error) { b.settings = append(b.settings, fn) }
 
 // The services.
 
@@ -169,24 +172,24 @@ func (b *Bot) Store(name string) (feature.Store, error) {
 }
 
 func (b *Bot) Info() feature.Info {
-	info := feature.Info{Name: b.net.BotName(), Network: b.net.Name(), Networks: b.networks(), Caps: b.net.Caps(), Version: b.cfg.Version, Model: b.cfg.Model,
+	info := feature.Info{Name: b.net.BotName(), Network: b.net.Name(), Networks: b.networks(), Caps: b.net.Caps(), Version: b.cfg.Version, Model: b.tuned.Load().Model,
 		Images: b.images.Load(), Audio: b.audio.Load(), PDFs: b.files.Load(), CallsTools: b.callsTools.Load(), Tools: b.toolNames(false), Intro: b.intro(false), IntroDM: b.intro(true)}
-	if b.ai == nil {
+	if b.ai() == nil {
 		info.Model = ""
 	} else {
-		info.Provider = b.ai.Provider()
+		info.Provider = b.ai().Provider()
 	}
 	return info
 }
 
 func (b *Bot) Usage(ctx context.Context, chat feature.Chat, key bool) feature.Usage {
 	var u feature.Usage
-	if b.budget != nil {
+	if day := b.spending(); day != nil {
 		u.Tracked = true
-		u.Spent, u.Limit, u.Resets = b.budget.usage(chat.Key())
+		u.Spent, u.Limit, u.Resets = day.usage(chat.Key())
 	}
-	if key && b.ai != nil {
-		k, err := b.ai.KeyUsage(ctx)
+	if key && b.ai() != nil {
+		k, err := b.ai().KeyUsage(ctx)
 		if err != nil {
 			b.log(chat).Warnf("couldn't read the API key's usage: %v", err)
 		}
@@ -196,26 +199,28 @@ func (b *Bot) Usage(ctx context.Context, chat feature.Chat, key bool) feature.Us
 }
 
 func (b *Bot) CallAPI(ctx context.Context, path string, body map[string]any) (json.RawMessage, error) {
-	if b.ai == nil {
+	if b.ai() == nil {
 		return nil, errors.New("no model")
 	}
 	chat, charged := feature.ChargedChat(ctx)
 	if model.Metered(ctx) || !charged { // a tool's cost counts toward its reply; with neither, Call refuses
-		return b.ai.Call(ctx, path, body)
+		return b.ai().Call(ctx, path, body)
 	}
 	if (logx.Ctx(ctx) == logx.L{}) { // the call is logged as the chat's, whatever ctx it came with
 		ctx = logx.With(ctx, b.log(chat))
 	}
 	key := chat.Key()
-	if b.budget != nil {
-		if over, _ := b.budget.over(key); over {
+	if day := b.spending(); day != nil {
+		if over, _ := day.over(key); over {
 			return nil, errOverBudget
 		}
 	}
 	ctx, spent := model.Meter(ctx)
-	data, err := b.ai.Call(ctx, path, body)
-	if cost, ok := spent(); ok && b.budget != nil {
-		b.budget.add(key, cost)
+	data, err := b.ai().Call(ctx, path, body)
+	if cost, ok := spent(); ok {
+		if day := b.spending(); day != nil {
+			day.add(key, cost)
+		}
 	}
 	return data, err
 }
@@ -330,7 +335,7 @@ func (b *Bot) say(ctx context.Context, p feature.Post) {
 	if len(p.Audio) > 0 {
 		kept = strings.TrimSpace(kept + " [sent an audio clip]")
 	}
-	if p.Label == "" || b.ai == nil { // with no model, nothing would read it
+	if p.Label == "" || b.ai() == nil { // with no model, nothing would read it
 		sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, p.Audio, p.Markup)
 		b.keyboard(l, p, sent)
 		p.OnSent(sent, len(sent) == 0)
@@ -515,7 +520,7 @@ func (b *Bot) delivered(ctx context.Context, msg feature.Message) {
 		chats.Claim(known, m.Name, m.ID)
 	}
 	p := b.pending()
-	if b.ai != nil { // with no model, nothing would read it
+	if b.ai() != nil { // with no model, nothing would read it
 		b.chats.Add(key, b.now(), msg.Expires, chats.Entry{Role: "user", Content: cmp.Or(msg.Name, "someone") + ": " + msg.Text, Context: true, Refs: []chats.Ref{p}})
 	}
 	b.sendKept(key, p, msg.Chat, msg.Text, nil, known, pinMarkup(msg))

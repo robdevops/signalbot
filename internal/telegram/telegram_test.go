@@ -1017,7 +1017,7 @@ func TestCommandMenu(t *testing.T) {
 func TestAnyoneAnswered(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
-	c.dm = allow.Parse("")
+	c.dm.Set(allow.Parse(""))
 	r, ok := c.event(parse(t, `{"update_id":1,"my_chat_member":{`+inGroup+`,"from":{"id":2222222,"first_name":"Bob"},"old_chat_member":{"status":"left"},"new_chat_member":{"status":"member","user":{"id":777000}}}}`))
 	if _, isGC := r.(bot.GroupChanged); !ok || !isGC {
 		t.Fatalf("added by a stranger: %T %v", r, ok)

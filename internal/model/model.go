@@ -741,9 +741,19 @@ func errorText(data []byte) string {
 // assumed until a request carrying them is rejected (ErrImages, ErrFiles,
 // ErrTools). Either way it says so.
 func (c *Client) Capabilities(ctx context.Context) Caps {
+	caps, err := c.Check(ctx)
+	if err != nil {
+		logx.Warnf("%v; images and audio are off", err)
+	}
+	return caps
+}
+
+// Check is Capabilities, with an error, and images and audio off, if the
+// model isn't on OpenRouter's list or the list can't be read.
+func (c *Client) Check(ctx context.Context) (Caps, error) {
 	if !c.openRouter {
 		logx.Noticef("only OpenRouter's model list says what a model supports, so images, files and tools are on until the API rejects them")
-		return Caps{Images: true, Audio: true, PDFs: true, CallsTools: true}
+		return Caps{Images: true, Audio: true, PDFs: true, CallsTools: true}, nil
 	}
 	unknown := Caps{PDFs: true, CallsTools: true}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -752,8 +762,7 @@ func (c *Client) Capabilities(ctx context.Context) Caps {
 	c.authorize(req)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		logx.Warnf("could not check what %s supports, so images and audio are off: %v", c.model, err)
-		return unknown
+		return unknown, fmt.Errorf("could not check what %s supports: %w", c.model, err)
 	}
 	defer resp.Body.Close()
 	var r struct {
@@ -766,21 +775,28 @@ func (c *Client) Capabilities(ctx context.Context) Caps {
 		} `json:"data"`
 	}
 	if resp.StatusCode != http.StatusOK {
-		logx.Warnf("could not check what %s supports, so images and audio are off: status %d", c.model, resp.StatusCode)
-		return unknown
+		return unknown, fmt.Errorf("could not check what %s supports: status %d", c.model, resp.StatusCode)
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&r) != nil {
-		logx.Warnf("could not check what %s supports, so images and audio are off: the model list couldn't be read", c.model)
-		return unknown
+		return unknown, fmt.Errorf("could not check what %s supports: the model list couldn't be read", c.model)
 	}
 	for _, m := range r.Data {
 		if m.ID == c.model {
 			in := m.Architecture.InputModalities
 			c.nativeFiles = slices.Contains(in, "file")
 			return Caps{Images: slices.Contains(in, "image"), Audio: slices.Contains(in, "audio"), PDFs: true,
-				CallsTools: slices.Contains(m.SupportedParameters, "tools")}
+				CallsTools: slices.Contains(m.SupportedParameters, "tools")}, nil
 		}
 	}
-	logx.Warnf("MODEL is %q, but OpenRouter has no model with that ID; if it's a typo, replies will fail. Images and audio are off.", c.model)
-	return unknown
+	return unknown, fmt.Errorf("MODEL is %q, but OpenRouter has no model with that ID; if it's a typo, replies will fail", c.model)
+}
+
+// With is a client of the same API for another model, or the same one, at
+// reasoning. For another model, Check it before it is used; c isn't
+// changed.
+func (c *Client) With(model, reasoning string) *Client {
+	n := *c
+	n.nativeFiles = c.nativeFiles && model == c.model
+	n.model, n.reasoning = model, reasoning
+	return &n
 }

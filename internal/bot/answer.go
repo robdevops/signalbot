@@ -93,15 +93,15 @@ func (b *Bot) respond(ctx context.Context, msg feature.Message, act feature.Acti
 			act.OnSent(sent, len(sent) == 0)
 		}
 		return
-	case b.ai == nil:
+	case b.ai() == nil:
 		return // no model: no typing, no reply
 	case msg.Text == "" && len(b.turns) == 0:
 		return // nothing to answer
 	}
 	key := msg.Chat.Key()
-	if b.budget != nil {
-		if over, left := b.budget.over(key); over {
-			if b.budget.markTold(key) { // once a day; then a ⏳ until midnight
+	if day := b.spending(); day != nil {
+		if over, left := day.over(key); over {
+			if day.markTold(key) { // once a day; then a ⏳ until midnight
 				l.Warnf("a chat reached its daily budget; it is answered again at midnight")
 				b.net.Send(msg.Chat, limitNotice(left), nil, b.chats.Names(key), 0, nil, feature.Markup{})
 			} else if msg.Timestamp != 0 { // a scheduled post can't be reacted to
@@ -129,8 +129,9 @@ func (b *Bot) respond(ctx context.Context, msg feature.Message, act feature.Acti
 			return
 		}
 		var tools []feature.Tool
+		ai := b.ai()
 		offered, tools = b.offer(key, msg.Text, act.ToolChoice, t.content)
-		reply, err = b.ai.Ask(ctx, model.Request{
+		reply, err = ai.Ask(ctx, model.Request{
 			System:     b.system(msg.Chat, offered),
 			History:    contextBlocks(b.chats.History(key)),
 			Text:       strings.TrimSpace(t.asked) + nudge,
@@ -139,8 +140,11 @@ func (b *Bot) respond(ctx context.Context, msg feature.Message, act feature.Acti
 			Tools:      tools,
 			ToolChoice: act.ToolChoice,
 		})
-		if b.budget != nil && reply.Costed { // every request counts, a failed or rejected one too
-			b.budget.add(key, reply.Cost)
+		if day := b.spending(); day != nil && reply.Costed { // every request counts, a failed or rejected one too
+			day.add(key, reply.Cost)
+		}
+		if ai != b.ai() && rejected(err) {
+			continue // a reload changed the model meanwhile: what the old one can't take says nothing of the new
 		}
 		off, again := b.fallBack(l, err, imagesOff)
 		if err == nil && nudge == "" && b.ignoredRequest(offered, msg, reply) {
@@ -278,6 +282,11 @@ func (t turn) empty(msg feature.Message) bool {
 	return msg.Text == "" && !t.added && len(t.images) == 0 && len(t.files) == 0
 }
 
+// rejected reports whether err is the API rejecting what a request carried.
+func rejected(err error) bool {
+	return errors.Is(err, model.ErrImages) || errors.Is(err, model.ErrFiles) || errors.Is(err, model.ErrTools)
+}
+
 // fallBack reports whether err is the API rejecting a request for its
 // images, files or tools (again), which it turns off for the rest of the
 // run, with one warning, so the turn is asked again without them; off names
@@ -363,6 +372,9 @@ func (b *Bot) offer(key, text, choice string, content bool) (offered []int, tool
 		return nil, nil
 	}
 	for i, g := range b.groups {
+		if g.Off != nil && g.Off() {
+			continue
+		}
 		chosen := slices.IndexFunc(g.Tools, func(t feature.Tool) bool { return choice != "" && t.Name == choice })
 		own := slices.ContainsFunc(g.Tools, func(t feature.Tool) bool { return t.Server == "" })
 		switch {
@@ -400,7 +412,7 @@ func (b *Bot) toolNames(all bool) []string {
 	}
 	var out []string
 	for _, g := range b.groups {
-		if all || len(g.Tools) > 0 {
+		if (all || len(g.Tools) > 0) && (g.Off == nil || !g.Off()) {
 			out = append(out, g.Names...)
 		}
 	}
@@ -461,8 +473,8 @@ func (b *Bot) system(chat feature.Chat, offered []int) string {
 			p += "\n" + s
 		}
 	}
-	if b.cfg.SystemPrompt != "" {
-		p += "\n" + b.cfg.SystemPrompt
+	if own := b.tuned.Load().SystemPrompt; own != "" {
+		p += "\n" + own
 	}
 	// The date near the end, so the prompt before it stays the same for
 	// the API's cache; the intro last, for its tests.
@@ -478,8 +490,9 @@ func (b *Bot) system(chat feature.Chat, offered []int) string {
 func (b *Bot) intro(dm bool) string { return b.introOn(b.net, dm) }
 
 func (b *Bot) introOn(net Network, dm bool) string {
-	model := b.cfg.Model[strings.LastIndex(b.cfg.Model, "/")+1:] // without the provider
-	if b.ai == nil {
+	set := b.tuned.Load()
+	model := set.Model[strings.LastIndex(set.Model, "/")+1:] // without the provider
+	if set.ai == nil {
 		model = "no model"
 	}
 	var lines []string
@@ -490,7 +503,7 @@ func (b *Bot) introOn(net Network, dm bool) string {
 	}
 	more := "\n\n" + strings.Join(lines, "\n\n") + "\n\n" // each feature line padded with blank lines
 	s := strings.NewReplacer("{name}", net.BotName(), "{model}", model, "{more}", more,
-		"{tools}", cmp.Or(strings.Join(b.toolNames(false), "\n\n"), "none")).Replace(b.cfg.Intro)
+		"{tools}", cmp.Or(strings.Join(b.toolNames(false), "\n\n"), "none")).Replace(set.Intro)
 	s = lineEnds.ReplaceAllString(s, "\n")
 	return strings.TrimSpace(blankLines.ReplaceAllString(s, "\n\n")) // never two blank lines in a row
 }

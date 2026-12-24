@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/robdevops/signalbot/internal/config"
 	"github.com/robdevops/signalbot/internal/feature"
 )
 
@@ -158,4 +159,11 @@ func (c *Client) keepVerdict(uid string, v verdict, gen uint64) {
 func (c *Client) forgetVerdicts() {
 	clear(c.verdicts)
 	c.forgets++
+}
+
+// ReadSettings reads DISCORD_DM_USERS again (bot.Reconfigurer).
+func (c *Client) ReadSettings() {
+	if c.dm.Read(config.Env("DISCORD_DM_USERS", "")) {
+		log.Noticef("who may DM the bot is now: %s", c.dm.Get())
+	}
 }
