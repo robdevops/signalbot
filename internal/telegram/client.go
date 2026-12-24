@@ -154,9 +154,12 @@ func (c *Client) upload(ctx context.Context, method string, fields map[string]st
 		w.WriteField(k, v)
 	}
 	for name, data := range files {
-		ext := ".png" // pictures are sent as PNG; a voice message is MP3
-		if name == "voice" {
+		ext := ".png" // pictures are sent as PNG; a voice message is MP3, a sticker WebP
+		switch name {
+		case "voice":
 			ext = ".mp3"
+		case "sticker":
+			ext = ".webp"
 		}
 		fw, err := w.CreateFormFile(name, name+ext)
 		if err != nil {

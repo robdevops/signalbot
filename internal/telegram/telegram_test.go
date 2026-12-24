@@ -1,9 +1,13 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -754,6 +758,69 @@ func waitCalls(t *testing.T, f *fakeAPI, method string, n int) {
 		if time.Now().After(end) {
 			t.Fatalf("%d %s calls, want %d", len(f.callsTo(method)), method, n)
 		}
+	}
+}
+
+// A lone picture marked as a sticker goes as one, its text a message of its
+// own after it with the buttons; refused or unreadable, it goes as a photo.
+func TestSendSticker(t *testing.T) {
+	logs := captureLogs(t)
+	f := newFake(t)
+	f.results["sendSticker"], f.results["sendPhoto"] = `{"message_id":701}`, `{"message_id":601}`
+	c := connected(f.client())
+	var b bytes.Buffer
+	seal := image.NewNRGBA(image.Rect(0, 0, 40, 20))
+	seal.SetNRGBA(20, 10, color.NRGBA{250, 240, 230, 255})
+	if err := png.Encode(&b, seal); err != nil {
+		t.Fatal(err)
+	}
+	pic := []feature.Picture{{Data: []byte("\x89PNG\r\n\x1a\nxx"), Sticker: b.Bytes()}}
+	mk := feature.Markup{Silent: true, Buttons: [][]feature.Button{{{Label: "Go", Data: "go"}}}}
+	alice := feature.Chat{User: "1111111"}
+
+	if ids := c.Send(alice, "**An** emblem.", pic, nil, 43, nil, mk); !reflect.DeepEqual(ids, []int64{701, 500}) {
+		t.Fatalf("ids %v", ids)
+	}
+	st, msg := f.callsTo("sendSticker")[0], f.callsTo("sendMessage")[0]
+	m, format, err := image.Decode(bytes.NewReader(st.Files["sticker"]))
+	if err != nil || format != "webp" || m.Bounds() != image.Rect(0, 0, 512, 256) {
+		t.Fatalf("the sticker is a %s: %v", format, err)
+	}
+	if st.Params["reply_markup"] != nil || st.Params["caption"] != nil || st.Params["disable_notification"] != "true" || !strings.Contains(fmt.Sprint(st.Params["reply_parameters"]), "43") {
+		t.Errorf("sticker %v", st.Params)
+	}
+	if msg.Params["text"] != "An emblem." || msg.Params["reply_parameters"] != nil || !strings.Contains(fmt.Sprint(msg.Params["reply_markup"]), "Go") {
+		t.Errorf("text %v", msg.Params)
+	}
+	if ids := c.Send(alice, "", pic, nil, 0, nil, mk); !reflect.DeepEqual(ids, []int64{701}) {
+		t.Fatalf("alone: ids %v", ids)
+	}
+	if st := f.callsTo("sendSticker")[1]; !strings.Contains(fmt.Sprint(st.Params["reply_markup"]), "Go") {
+		t.Errorf("alone %v", st.Params)
+	}
+	if n := len(f.callsTo("sendPhoto")); n != 0 {
+		t.Fatalf("%d photos", n)
+	}
+
+	f.errs["sendSticker"] = `{"ok":false,"error_code":400,"description":"Bad Request: not enough rights to send stickers to the chat"}`
+	if ids := c.Send(feature.Chat{GroupID: groupS}, "An emblem.", pic, nil, 0, nil, mk); !reflect.DeepEqual(ids, []int64{601}) {
+		t.Fatalf("refused: ids %v", ids)
+	}
+	if ph := f.callsTo("sendPhoto")[0]; ph.Params["caption"] != "An emblem." || string(ph.Files["p0"]) != string(pic[0].Data) {
+		t.Errorf("the photo in its place %v", ph.Params)
+	}
+	pic[0].Sticker = []byte("not a picture")
+	if ids := c.Send(alice, "", pic, nil, 0, nil, mk); !reflect.DeepEqual(ids, []int64{601}) || len(f.callsTo("sendSticker")) != 3 {
+		t.Fatalf("unreadable: ids %v", ids)
+	}
+	if strings.Count(logs.String(), "a sticker goes as a photo instead") != 2 {
+		t.Errorf("logs %s", logs.String())
+	}
+
+	f.errs["sendSticker"] = "no answer" // it may have gone: no photo as well
+	pic[0].Sticker = b.Bytes()
+	if ids := c.Send(alice, "An emblem.", pic, nil, 0, nil, mk); !reflect.DeepEqual(ids, []int64{500}) || len(f.callsTo("sendPhoto")) != 2 {
+		t.Fatalf("no answer: ids %v", ids)
 	}
 }
 

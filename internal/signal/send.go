@@ -35,7 +35,9 @@ func (c *Client) Prompt() string {
 // @name, made a real mention, and with the images, each named after its
 // Name or else image_<local time>, quoting the bot's own message sent at
 // replyTo if it isn't 0. A failure is logged, as is a message signal-cli
-// says it could not deliver. Signal shows none of mk: no buttons, no
+// says it could not deliver. A lone picture that is one of a set of stickers
+// goes as a sticker if a pack has it, the text a message of its own after
+// it (see stickers). Signal shows none of mk: no buttons, no
 // keyboard, and no silent send.
 func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
 	if n := utf8.RuneCountInString(text); n > maxReply {
@@ -59,6 +61,18 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 	}
 	msg, ok := prepare(text, c.BotName(), mk.LinkTexts)
 	known = c.withSelf(chat, known)
+	if len(pics) == 1 && pics[0].Sticker != nil && pics[0].Set != nil && len(audio) == 0 {
+		if ts, went := c.sendSticker(chat, pics[0], replyTo); went { // a sticker has no caption: the text follows
+			if ts != 0 {
+				sent = append(sent, ts)
+				c.keepSent(chat, ts, kept)
+			}
+			if !ok {
+				return sent
+			}
+			attachments, kept, replyTo = nil, nil, 0
+		}
+	}
 	if !ok && len(attachments) == 0 && len(audio) == 0 {
 		log.Warnf("empty reply, nothing sent")
 		return nil
@@ -86,19 +100,28 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 	}
 	if ts != 0 {
 		sent = append(sent, ts)
-		if self := c.self(); self != "" && len(kept) > 0 {
-			for i := range kept {
-				kept[i].ID = fmt.Sprintf("%s%d:%d", sentPrefix, ts, i)
-			}
-			c.recent.add(chat.Key(), self, ts, kept)
-		}
+		c.keepSent(chat, ts, kept)
 	}
 	return sent
 }
 
+// keepSent holds on to the pictures of the bot's own message sent at ts,
+// for a reply that quotes it.
+func (c *Client) keepSent(chat feature.Chat, ts int64, kept []attachment) {
+	self := c.self()
+	if self == "" || len(kept) == 0 {
+		return
+	}
+	for i := range kept {
+		kept[i].ID = fmt.Sprintf("%s%d:%d", sentPrefix, ts, i)
+	}
+	c.recent.add(chat.Key(), self, ts, kept)
+}
+
 // Buttons reports that Signal shows no Markup.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Edit: true, EditLimit: maxEdits, EditWindow: editWindow, Styles: feature.AllStyles}
+	return feature.Caps{Edit: true, EditLimit: maxEdits, EditWindow: editWindow, Styles: feature.AllStyles,
+		StickerSets: true, StickerUpload: c.stickers.uploads()}
 }
 
 // Signal's apps show at most maxEdits edits of a message, and only within
@@ -183,14 +206,19 @@ func (c *Client) postVoice(chat feature.Chat, attachments []string, quote int64)
 	return c.postWith(chat, "", nil, nil, attachments, quote, 0, true)
 }
 
+// postSticker sends the sticker called name, "packID:number", of a pack
+// signal-cli knows, quoting the bot's own message sent at quote if it isn't 0.
+func (c *Client) postSticker(chat feature.Chat, name string, quote int64) (int64, error) {
+	p := target(chat)
+	p["sticker"] = name
+	return c.postParams(p, quote)
+}
+
 func (c *Client) postWith(chat feature.Chat, text string, mentions, styles, attachments []string, quote, edit int64, voice bool) (int64, error) {
 	p := target(chat)
 	p["message"] = text
 	if voice {
 		p["voiceNote"] = true
-	}
-	if self := c.self(); quote != 0 && self != "" {
-		p["quoteTimestamp"], p["quoteAuthor"] = quote, self
 	}
 	if edit != 0 {
 		p["editTimestamp"] = edit
@@ -203,6 +231,14 @@ func (c *Client) postWith(chat feature.Chat, text string, mentions, styles, atta
 	}
 	if len(attachments) > 0 {
 		p["attachments"] = attachments
+	}
+	return c.postParams(p, quote)
+}
+
+// postParams is a send request of p, quoting as post says.
+func (c *Client) postParams(p map[string]any, quote int64) (int64, error) {
+	if self := c.self(); quote != 0 && self != "" {
+		p["quoteTimestamp"], p["quoteAuthor"] = quote, self
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 	defer cancel()

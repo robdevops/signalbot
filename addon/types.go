@@ -95,6 +95,10 @@ type Capability struct {
 	// bot without it (older) drops an edit op, so send one only to a bot
 	// that offers it (Server.Edits).
 	Edits bool `json:"edits,omitempty"`
+	// StickerUpload is the bot's: its owner lets it publish a set of
+	// stickers as a pack (SIGNAL_STICKER_DIR), so an Image's Set may carry
+	// all the set's Pictures. Without it, leave them out.
+	StickerUpload bool `json:"stickerUpload,omitempty"`
 	// Reload is the addon's: it takes MethodReload (Config.Reload).
 	Reload bool `json:"reload,omitempty"`
 }
@@ -435,6 +439,39 @@ type Image struct {
 	Data     string `json:"data"` // base64
 	MimeType string `json:"mimeType"`
 	Name     string `json:"name,omitempty"`
+	// Sticker marks a still PNG or WebP that is see-through around what it
+	// shows, such as an emblem, not a photo or a chart. Alone in its post,
+	// it goes as a sticker where the network has them for a bot (Telegram),
+	// the post's Text a message of its own after it; anywhere else it goes
+	// as a picture, laid on dark grey so that light art shows. A bot that
+	// doesn't know the field sends the picture as it is.
+	Sticker bool `json:"sticker,omitempty"`
+	// Set, with Sticker, says which fixed set of stickers the picture is
+	// of, for a network whose stickers come only from a published pack
+	// (Signal). Without it, or with no pack to be had, the picture goes
+	// there on dark grey.
+	Set *StickerSet `json:"set,omitempty"`
+}
+
+// StickerSet is a small, fixed set of pictures an addon posts as stickers,
+// such as a story's emblems, and which of them an Image is. The bot sends
+// the picture as a sticker of Pack if it is given, else of the pack it once
+// published for the set itself, else, if its owner lets it publish packs
+// (Capability.StickerUpload) and Pictures is given, of one it publishes
+// then. A pack can't be deleted and anyone in a chat that gets one of its
+// stickers can open it, so give a set only for pictures meant for that.
+type StickerSet struct {
+	ID       string       `json:"id"`                 // StickerSetID of all its pictures' hashes
+	Picture  string       `json:"picture"`            // the PictureHash of this one
+	Pack     *StickerPack `json:"pack,omitempty"`     // the pack that has it, if the addon knows one: nothing is published then
+	Pictures []string     `json:"pictures,omitempty"` // every picture of the set, PNGs in base64, this one too: only for a bot with Capability.StickerUpload
+}
+
+// StickerPack is a sticker of a pack published on Signal.
+type StickerPack struct {
+	ID     string `json:"id"`     // the pack's ID, in hex
+	Key    string `json:"key"`    // the pack's key, in hex: with ID, what opens it
+	Number int    `json:"number"` // the sticker's number in it, from 0
 }
 
 // Page is what reading the outbox at OutboxURI + "/" + cursor returns.

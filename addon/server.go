@@ -60,26 +60,27 @@ type Server struct {
 
 	reloading sync.Mutex // held while cfg.Reload runs
 
-	mu           sync.Mutex
-	network      string
-	networks     []string
-	sampling     bool // the bot offered sampling in initialize
-	watchReplies bool // the bot takes a watch with Replies
-	watchReacts  bool // the bot takes a watch with Reactions
-	buttons      bool // the bot's network shows buttons under a post
-	noReasoning  bool // the bot takes SampleMeta.Reasoning
-	reports      bool // the bot takes Op.Report
-	edits        bool // the bot takes edit ops
-	keyboard     bool // a network of the bot's shows a DM's reply keyboard
-	dmFromGroups bool // a group context may carry the sender's DM
-	subscribed   bool
-	outbox       []held                 // ops the bot hasn't read past, oldest first
-	seq          int64                  // the last op's sequence number
-	wire         *wire                  // Run's, while it runs
-	asked        int64                  // the last request's sequence number
-	pending      map[string]chan answer // the requests to the bot awaiting an answer, by ID
-	logs         []logParams            // Log's lines before Run, sent once it starts
-	flushing     bool                   // Run is still sending logs, so Log queues behind them
+	mu            sync.Mutex
+	network       string
+	networks      []string
+	sampling      bool // the bot offered sampling in initialize
+	watchReplies  bool // the bot takes a watch with Replies
+	watchReacts   bool // the bot takes a watch with Reactions
+	buttons       bool // the bot's network shows buttons under a post
+	noReasoning   bool // the bot takes SampleMeta.Reasoning
+	reports       bool // the bot takes Op.Report
+	edits         bool // the bot takes edit ops
+	stickerUpload bool // the bot may publish a set of stickers as a pack
+	keyboard      bool // a network of the bot's shows a DM's reply keyboard
+	dmFromGroups  bool // a group context may carry the sender's DM
+	subscribed    bool
+	outbox        []held                 // ops the bot hasn't read past, oldest first
+	seq           int64                  // the last op's sequence number
+	wire          *wire                  // Run's, while it runs
+	asked         int64                  // the last request's sequence number
+	pending       map[string]chan answer // the requests to the bot awaiting an answer, by ID
+	logs          []logParams            // Log's lines before Run, sent once it starts
+	flushing      bool                   // Run is still sending logs, so Log queues behind them
 }
 
 // logParams is notifications/message's params: a log line for the bot's
@@ -295,6 +296,15 @@ func (s *Server) Edits() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.edits
+}
+
+// StickerUpload reports whether the bot said in initialize that it may
+// publish a set of stickers as a pack: only then give a StickerSet its
+// Pictures.
+func (s *Server) StickerUpload() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stickerUpload
 }
 
 // DMFromGroups reports whether the bot said in initialize that a group
@@ -817,6 +827,7 @@ func (s *Server) methods() map[string]handler {
 			s.noReasoning = addon.NoReasoning
 			s.reports = addon.Reports
 			s.edits = addon.Edits
+			s.stickerUpload = addon.StickerUpload
 			s.keyboard = addon.Keyboard
 			s.dmFromGroups = addon.DMFromGroups
 			s.sampling = p.Capabilities.Sampling != nil

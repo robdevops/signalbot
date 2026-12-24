@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -164,26 +167,89 @@ func (a *addon) dmFrom(ctx context.Context, chat feature.Chat, sender string) (e
 // action is what a direct call's result says in chat: its text, with
 // placeholders filled in, and its images made safe.
 func (a *addon) action(log logx.L, chat feature.Chat, r toolResult) feature.Action {
-	var parts, images []string
+	var parts []string
+	var images []ext.Image
 	for _, p := range r.Content {
 		switch p.Type {
 		case "text":
 			parts = append(parts, p.Text)
 		case "image":
-			images = append(images, p.Data)
+			images = append(images, ext.Image{Data: p.Data})
 		}
 	}
 	text := strings.TrimSpace(strings.Join(parts, "\n"))
 	return feature.Action{Answer: txt.Clamp(a.fill(chat, text), maxAnswer), Pictures: a.pictures(log, images)}
 }
 
-// pictures are images, in base64, made safe: at most maxAddonPictures, of
-// at most maxPictureBytes in all. Those left out are counted in the log.
-func (a *addon) pictures(log logx.L, images []string) []feature.Picture {
+// The most pictures a set of stickers has, and their most bytes in all.
+const (
+	maxSetPictures = 30
+	maxSetBytes    = 2 << 20
+)
+
+// What a set's ID and a picture's hash, and a pack's ID and its key, look like.
+var (
+	contentHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	packID      = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	packKey     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// stickerSet is s checked, or nil if it is none or wrong. Its pictures are
+// kept only if they are all sound and hash to s's own ID, so the ID names
+// what would be published, and only for a network that publishes them.
+func (a *addon) stickerSet(log logx.L, s *ext.StickerSet) *feature.StickerSet {
+	if s == nil {
+		return nil
+	}
+	if !contentHash.MatchString(s.ID) || !contentHash.MatchString(s.Picture) {
+		log.Warnf("MCP server %s: a sticker's set ignored: its ID or picture isn't a SHA-256 in lower-case hex", a.server)
+		return nil
+	}
+	set := &feature.StickerSet{ID: s.ID, Picture: s.Picture}
+	if p := s.Pack; p != nil {
+		if !packID.MatchString(p.ID) || !packKey.MatchString(p.Key) || p.Number < 0 {
+			log.Warnf("MCP server %s: a sticker's pack ignored: its ID, key or number isn't one", a.server)
+			return nil // rather than publish what the addon says is published
+		}
+		set.Pack, set.Key, set.Number = p.ID, p.Key, p.Number
+		return set
+	}
+	if len(s.Pictures) == 0 || a.host == nil || !a.host.Info().Caps.StickerUpload {
+		return set
+	}
+	byHash, total := map[string][]byte{}, 0
+	for _, b64 := range s.Pictures[:min(len(s.Pictures), maxSetPictures+1)] {
+		data, err := base64.StdEncoding.DecodeString(b64)
+		total += len(data)
+		if err != nil || total > maxSetBytes {
+			break
+		}
+		hash, err := ext.PictureHash(data)
+		if err != nil {
+			break
+		}
+		byHash[hash] = data
+	}
+	hashes := slices.Sorted(maps.Keys(byHash))
+	if len(byHash) != len(s.Pictures) || len(byHash) > maxSetPictures || byHash[s.Picture] == nil || ext.StickerSetID(hashes) != s.ID {
+		log.Warnf("MCP server %s: a set of stickers can't be published: its pictures aren't all different PNGs, at most %d of %d MB in all, that its ID names", a.server, maxSetPictures, maxSetBytes>>20)
+		return set
+	}
+	for _, h := range hashes {
+		set.Pictures, set.Hashes = append(set.Pictures, byHash[h]), append(set.Hashes, h)
+	}
+	return set
+}
+
+// pictures are images made safe: at most maxAddonPictures, of at most
+// maxPictureBytes in all. Those left out are counted in the log. One marked
+// as a sticker is laid on dark grey, for wherever it goes as a picture, and
+// keeps its own bytes as the sticker.
+func (a *addon) pictures(log logx.L, images []ext.Image) []feature.Picture {
 	var pics []feature.Picture
 	total, left := 0, 0
-	for _, b64 := range images {
-		data, err := base64.StdEncoding.DecodeString(b64)
+	for _, im := range images {
+		data, err := base64.StdEncoding.DecodeString(im.Data)
 		if err == nil {
 			data, err = img.Safe(data)
 		}
@@ -192,7 +258,12 @@ func (a *addon) pictures(log logx.L, images []string) []feature.Picture {
 			continue
 		}
 		total += len(data)
-		pics = append(pics, feature.Picture{Data: data})
+		pic := feature.Picture{Data: data}
+		if im.Sticker {
+			pic.Data, pic.Sticker = img.Flatten(data), data
+			pic.Set = a.stickerSet(log, im.Set)
+		}
+		pics = append(pics, pic)
 	}
 	if left > 0 {
 		log.Warnf("MCP server %s: %d images left out: not images, or past %d images or %d MB", a.server, left, maxAddonPictures, maxPictureBytes>>20)

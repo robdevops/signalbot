@@ -29,6 +29,7 @@ import (
 	"github.com/robdevops/signalbot/internal/kit/allow"
 	"github.com/robdevops/signalbot/internal/kit/img"
 	"github.com/robdevops/signalbot/internal/kit/logx"
+	"github.com/robdevops/signalbot/internal/kit/state"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
@@ -89,6 +90,7 @@ type Client struct {
 	members      members                                 // each group's members, to tell who joined and left
 	commands     atomic.Pointer[map[string]bool]         // the commands features registered (Watch)
 	pass         atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
+	stickers     stickers                                // the sticker packs the bot sends from
 	test         *config.Test                            // nil in production
 }
 
@@ -96,7 +98,9 @@ type Client struct {
 // (signal-cli's daemon --tcp on this host by default) or a unix socket path,
 // SIGNAL_DM_USERS, who may DM the bot: by default a group's admins, and
 // SIGNAL_GROUP_IDS, the groups it answers in: by default any, and
-// SIGNAL_ACCOUNT, the number or ACI the bot uses when signal-cli serves several.
+// SIGNAL_ACCOUNT, the number or ACI the bot uses when signal-cli serves several,
+// and SIGNAL_STICKER_DIR, where it may put a sticker pack for signal-cli to
+// publish: by default nowhere, and it publishes none.
 func New(test *config.Test) *Client {
 	addr := config.Env("SIGNALCLI_SOCKET", "127.0.0.1:7583")
 	dm := allow.Parse(config.Env("SIGNAL_DM_USERS", ""))
@@ -106,6 +110,7 @@ func New(test *config.Test) *Client {
 	c := newClient(addr, dm, test)
 	c.account = strings.TrimSpace(config.Env("SIGNAL_ACCOUNT", ""))
 	c.groupIDs.set(parseGroups(config.Env("SIGNAL_GROUP_IDS", "all")))
+	c.stickers.open(state.Open(state.Dir(config.Env("STATE_DIRECTORY", "")), state.SignalStickers), config.Env("SIGNAL_STICKER_DIR", ""))
 	c.report.Store(true) // once connected, the groups it is in
 	switch {
 	case c.groupIDs.get().all: // once connected, it warns, with the line to set
@@ -350,7 +355,7 @@ func (c *Client) write(id int64, method string, params any) error {
 	conn := c.conn
 	c.mu.Unlock()
 	if conn == nil {
-		return errors.New("not connected")
+		return errNotConnected
 	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
@@ -361,6 +366,17 @@ func (c *Client) write(id int64, method string, params any) error {
 	}
 	return err
 }
+
+// errNotConnected is a request never sent.
+var errNotConnected = errors.New("not connected")
+
+// refusal is signal-cli's error in answer to a request.
+type refusal struct {
+	code    int
+	message string
+}
+
+func (r *refusal) Error() string { return fmt.Sprintf("rpc error %d: %s", r.code, r.message) }
 
 // call sends a request and decodes its result into out.
 func (c *Client) call(ctx context.Context, method string, params, out any) error {
@@ -383,7 +399,7 @@ func (c *Client) call(ctx context.Context, method string, params, out any) error
 			return errors.New(method + " result too large")
 		}
 		if resp.Error != nil {
-			return fmt.Errorf("rpc error %d: %s", resp.Error.Code, txt.Clamp(resp.Error.Message, 200))
+			return &refusal{resp.Error.Code, txt.Clamp(resp.Error.Message, 200)}
 		}
 		if json.Unmarshal(resp.Result, out) != nil {
 			return errors.New("malformed " + method + " result") // not the error: it can quote the result

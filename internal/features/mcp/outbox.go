@@ -390,13 +390,20 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	case !leased || !a.allows(l.Chat):
 		return "for a chat without a lease"
 	}
-	var b64 []string
-	for _, im := range o.Images {
-		b64 = append(b64, im.Data)
-	}
-	out := &outgoing{Post: feature.Post{Chat: l.Chat, Label: a.title, Text: txt.Clamp(a.fill(l.Chat, strings.TrimSpace(o.Text)), maxAnswer), Pictures: a.pictures(a.logFor(l.Chat), b64)},
+	out := &outgoing{Post: feature.Post{Chat: l.Chat, Label: a.title, Text: txt.Clamp(a.fill(l.Chat, strings.TrimSpace(o.Text)), maxAnswer), Pictures: a.pictures(a.logFor(l.Chat), o.Images)},
 		ops: []string{o.ID}, replyTo: o.ReplyTo, report: o.Report, offer: of}
 	out.texts = []string{out.Text}
+	if len(out.Pictures) > 0 {
+		var caps feature.Caps
+		if a.host != nil && len(out.Pictures) == 1 {
+			caps = a.host.Net(l.Chat).Caps
+		}
+		for i := range out.Pictures {
+			if p := &out.Pictures[i]; !caps.Stickers && !(caps.StickerSets && p.Set != nil) {
+				p.Sticker, p.Set = nil, nil // a picture like any other here
+			}
+		}
+	}
 	if o.Audio != nil {
 		clip, err := base64.StdEncoding.DecodeString(o.Audio.Data)
 		if err != nil || o.Audio.MimeType != "audio/mpeg" || len(clip) == 0 || len(clip) > maxPictureBytes {
@@ -472,11 +479,15 @@ type outgoing struct {
 // their texts whole, so a merge never cuts a post that fit on its own.
 // A reply joins no other post, and none joins it, so it stays a message
 // of its own and a later post a new one; so does a post with buttons, one
-// with a report, which is one op's alone, and one under a DM pass offered.
+// with a report, which is one op's alone, one under a DM pass offered, and
+// a sticker, which has no caption to hold another's text.
 func (o *outgoing) fits(p *outgoing) bool {
 	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" || o.typing || p.typing || o.edit != "" || p.edit != "" ||
 		o.report != "" || p.report != "" || o.offer != nil || p.offer != nil || o.keyboard || p.keyboard {
 		return false // a reply, a clip, buttons, a report or a DM pass offered make a message of its own
+	}
+	if o.sticker() || p.sticker() {
+		return false
 	}
 	if o.Markup.Silent != p.Markup.Silent {
 		return false // a post that notifies is never folded into a silent one, or the reverse
@@ -488,6 +499,9 @@ func (o *outgoing) fits(p *outgoing) bool {
 	return len(o.Pictures)+len(p.Pictures) <= maxAddonPictures && size <= maxPictureBytes &&
 		utf8.RuneCountInString(merged(o.Text, p.Text)) <= maxAnswer
 }
+
+// sticker reports whether o goes as a sticker, its text after it.
+func (o *outgoing) sticker() bool { return len(o.Pictures) == 1 && o.Pictures[0].Sticker != nil }
 
 // merged is two posts' texts as one.
 func merged(a, b string) string { return strings.TrimSpace(a + "\n\n" + b) }
@@ -575,9 +589,11 @@ func (a *addon) mail(id string, out *outgoing) {
 			a.rememberPosted(id, out.ops, sent)
 			a.keepEditable(id, out, sent)
 			if out.tool != "" && len(sent) > 0 {
-				// its buttons are under its last message
+				// its buttons are under its last message; after a
+				// sticker, that is all of its text, in a message of its own
+				after := out.sticker() && p.Text != "" && len(sent) == 2
 				a.keepPress(pressPost{Chat: p.Chat, Sent: sent[len(sent)-1], Tool: out.tool, Post: out.ops[0],
-					Text: p.Text, Single: len(sent) == 1, Pics: len(p.Pictures) > 0})
+					Text: p.Text, Single: len(sent) == 1 || after, Pics: len(p.Pictures) > 0 && !after})
 			}
 		}
 		// A post with a report is tried once, unless it was dropped as the

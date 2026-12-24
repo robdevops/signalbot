@@ -187,10 +187,16 @@ type Additions struct {
 
 // Picture is an image sent with a reply.
 type Picture struct {
-	Data        []byte
-	Name        string // its file name without the extension, e.g. a title; "" lets the network choose
-	Caption     string // sent in place of the reply's text
-	HistoryNote string // what history keeps of it; "" keeps "[sent an image]"
+	Data []byte
+	// Sticker, if set, is the picture before it was laid on a background:
+	// what a network with Caps.Stickers sends in place of Data, if it is
+	// the only picture, as a sticker, with the text a message of its own
+	// after it. Data goes where that can't.
+	Sticker     []byte
+	Set         *StickerSet // the fixed set Sticker is of, for a network with Caps.StickerSets; nil for none
+	Name        string      // its file name without the extension, e.g. a title; "" lets the network choose
+	Caption     string      // sent in place of the reply's text
+	HistoryNote string      // what history keeps of it; "" keeps "[sent an image]"
 	// Post, if set, is told of the post a model's reply goes out in when
 	// this is the reply's only picture, before it is sent, and may give it
 	// Markup and OnSent (a tool's, to put buttons under it). Ignored
@@ -239,6 +245,15 @@ type Tool struct {
 	Run               func(ctx context.Context, args string) (string, []Picture, error)
 }
 
+// StickerSet is a fixed set of stickers, and which of them a Picture is.
+type StickerSet struct {
+	ID, Picture string   // names the set and the picture by content (addon.StickerSetID, addon.PictureHash), checked
+	Pack, Key   string   // the published pack that has it, in hex; "" if none is known
+	Number      int      // the sticker's number in Pack
+	Pictures    [][]byte // all its pictures, in the order of their hashes, if the pack may be published; else nil
+	Hashes      []string // of Pictures
+}
+
 // Caps is what a chat network can show and do beyond plain messages, so a
 // feature can offer each where it works and something else where not.
 type Caps struct {
@@ -252,7 +267,12 @@ type Caps struct {
 	EditLimit  int           // how many times a message may be edited; 0 for no limit
 	EditWindow time.Duration // how long after it is sent a message may be edited; 0 for no limit
 	Caption    int           // the longest text one picture carries in its own message, in UTF-16 units; 0 for no limit
-	Text       int           // the longest text that goes out as one message, in UTF-16 units, before it is split; 0 if a reply is never split
+	Stickers   bool          // a lone picture with Sticker goes as a sticker
+	// StickerSets says that a lone picture with Sticker and Set may go as
+	// a sticker, of a pack; StickerUpload, that the network may publish
+	// the pack itself, so Set may have its Pictures.
+	StickerSets, StickerUpload bool
+	Text                       int // the longest text that goes out as one message, in UTF-16 units, before it is split; 0 if a reply is never split
 	// Fits, if set, says exactly whether text, sent with known (a chat's
 	// names, which may become mentions), goes out as one message, where
 	// Text can only say about how much does (Discord's, whose text and

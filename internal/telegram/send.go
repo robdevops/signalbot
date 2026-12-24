@@ -52,7 +52,8 @@ type sentMsg struct {
 // Send posts a reply to chat: its Markdown as Telegram's entities, a link
 // under its own text, each @Name in known (lowercased name to ID) a text
 // mention, split at Telegram's limit, the pictures first with the reply as
-// their caption when it fits, the first message a reply to the bot's own
+// their caption when it fits, or a lone sticker first and the reply after
+// it, as a sticker has no caption, the first message a reply to the bot's own
 // message replyTo if it isn't 0 (sent anyway if that message is gone). mk's
 // buttons, or in a DM its keyboard, go on the last message, which can't be
 // an album, and with Silent every message is sent without a notification.
@@ -121,7 +122,18 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		sent, replyTo = append(sent, msgID), 0
 		c.noteSent(ch, c.dest(ch).chat, msgID) // at a group's new ID, if the send found it moved
 	}
-	if len(pics) > 0 {
+	asSticker := false
+	if len(pics) == 1 && pics[0].Sticker != nil {
+		var last any // the markup, if nothing follows the sticker
+		if len(t.Runes) == 0 && len(audio) == 0 {
+			last = markup(ch, mk)
+		}
+		var id int64
+		if id, asSticker = c.sendSticker(ctx, ch, pics[0].Sticker, replyTo, mk.Silent, last); id != 0 {
+			note(id)
+		}
+	}
+	if len(pics) > 0 && !asSticker {
 		var caption *mdstyle.Text
 		if u := mdstyle.UTF16At(t.Runes); u[len(t.Runes)] <= maxCaption && len(t.Runes) > 0 {
 			c := t
@@ -146,7 +158,7 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		if len(t.Runes) == 0 {
 			last = markup(ch, mk)
 		}
-		id, err := c.sendVoice(ctx, ch, audio, replyTo, mk.Silent, last)
+		id, err := c.sendFile(ctx, ch, "voice", audio, replyTo, mk.Silent, last)
 		if err != nil {
 			log.Errorf("send failed: audio: %v", err) // the text still goes
 		} else {
@@ -403,11 +415,31 @@ func (c *Client) sendPhotosOnce(ctx context.Context, ch feature.Chat, pics []fea
 	return ids, nil
 }
 
-// sendVoice sends audio, an MP3 clip, as a voice message, which plays in
-// the chat and shows no title or performer, without a notification if
-// silent and with rm as its reply_markup if not nil, and returns its
-// message ID.
-func (c *Client) sendVoice(ctx context.Context, ch feature.Chat, audio []byte, replyTo int64, silent bool, rm any) (int64, error) {
+// sendSticker sends pic as a sticker, as sendFile does, and returns its
+// message ID, or 0 if the send failed, which is logged; ok is false if pic
+// is to go as a photo instead: it can't be made a sticker, or Telegram
+// refused it, as in a group that allows none.
+func (c *Client) sendSticker(ctx context.Context, ch feature.Chat, pic []byte, replyTo int64, silent bool, rm any) (id int64, ok bool) {
+	data, err := img.Sticker(pic)
+	if err == nil {
+		id, err = c.sendFile(ctx, ch, "sticker", data, replyTo, silent, rm)
+		if _, refused := errors.AsType[*apiError](err); err != nil && !refused {
+			log.Errorf("send failed: sticker: %v", err) // it may have gone, so no photo follows
+			return 0, true
+		}
+	}
+	if err != nil {
+		log.Warnf("a sticker goes as a photo instead: %v", err)
+		return 0, false
+	}
+	return id, true
+}
+
+// sendFile sends data as kind: "voice", an MP3 clip as a voice message,
+// which plays in the chat and shows no title or performer, or "sticker", a
+// WebP; without a notification if silent and with rm as its reply_markup if
+// not nil. It returns its message ID.
+func (c *Client) sendFile(ctx context.Context, ch feature.Chat, kind string, data []byte, replyTo int64, silent bool, rm any) (int64, error) {
 	d := c.dest(ch)
 	fields := d.fields(map[string]string{})
 	if replyTo != 0 {
@@ -421,9 +453,10 @@ func (c *Client) sendVoice(ctx context.Context, ch feature.Chat, audio []byte, r
 		j, _ := json.Marshal(rm)
 		fields["reply_markup"] = string(j)
 	}
+	method := map[string]string{"voice": "sendVoice", "sticker": "sendSticker"}[kind]
 	var m sentMsg
 	err := c.retrying(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error {
-		return c.upload(ctx, "sendVoice", fields, map[string][]byte{"voice": audio}, &m)
+		return c.upload(ctx, method, fields, map[string][]byte{kind: data}, &m)
 	})
 	return m.MessageID, err
 }

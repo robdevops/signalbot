@@ -63,7 +63,8 @@ type fake struct {
 	sock  string
 	conns chan net.Conn
 	mu    sync.Mutex
-	res   map[string]string // method: result JSON
+	res   map[string]string                             // method: result JSON
+	hooks map[string]func(params map[string]any) string // method: what answers it instead
 	reqs  []request
 	sends int // send requests answered, for their timestamps
 }
@@ -112,12 +113,18 @@ func (f *fake) serve(c net.Conn) {
 		f.mu.Lock()
 		f.reqs = append(f.reqs, request{req.Method, req.Params})
 		res, ok := f.res[req.Method]
+		hook := f.hooks[req.Method]
 		if !ok && req.Method == "send" { // as signal-cli does: the message's timestamp
 			f.sends++
 			res, ok = fmt.Sprintf(`{"timestamp":%d,"results":[{"type":"SUCCESS"}]}`, 1000+f.sends), true
 		}
 		f.mu.Unlock()
-		if ok {
+		if hook != nil {
+			res, ok = hook(req.Params), true
+		}
+		if e, failed := strings.CutPrefix(res, "error "); failed {
+			fmt.Fprintf(c, `{"jsonrpc":"2.0","error":%s,"id":%s}`+"\n", e, req.ID)
+		} else if ok {
 			fmt.Fprintf(c, `{"jsonrpc":"2.0","result":%s,"id":%s}`+"\n", res, req.ID)
 		}
 	}
@@ -127,6 +134,16 @@ func (f *fake) set(method, result string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.res[method] = result
+}
+
+// hook has fn answer method, with its result, or with "error " and an error.
+func (f *fake) hook(method string, fn func(params map[string]any) string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.hooks == nil {
+		f.hooks = map[string]func(map[string]any) string{}
+	}
+	f.hooks[method] = fn
 }
 
 func (f *fake) calls(method string) []map[string]any {

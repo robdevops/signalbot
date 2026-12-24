@@ -3,9 +3,13 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"slices"
 	"strings"
 	"sync"
@@ -457,6 +461,118 @@ func TestButtonsOp(t *testing.T) {
 	sact.OnSent([]int64{101}, false)
 	if why := s.apply(ext.Op{ID: "1", Op: "buttons", Chat: s.chatID(inA), Watch: "lobby1", Buttons: start}); why != "" || len(sh.Posts()) != 0 {
 		t.Errorf("signal: %q, posts %+v", why, sh.Posts())
+	}
+}
+
+// A picture marked as a sticker goes as one where the chat's network has
+// them, on its own, and its buttons are those of the text after it, which a
+// buttons op can change; elsewhere it is laid on dark grey, a picture like
+// any other. One not marked is sent as it is.
+func TestPostSticker(t *testing.T) {
+	var b bytes.Buffer
+	png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 4, 4)))
+	seal := ext.Image{Data: base64.StdEncoding.EncodeToString(b.Bytes()), MimeType: "image/png", Sticker: true}
+	choices := [][]ext.Button{{{Label: "Go left", Data: "p1.1"}}}
+	setup := func(caps feature.Caps) (*addon, *featuretest.Host, string) {
+		a, h := buttonAddon(&pressConn{result: `{"content":[]}`}, true)
+		h.Bot.Caps = caps
+		a.cfg.Post = true
+		a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+		a.lease(inA)
+		return a, h, a.chatID(inA)
+	}
+	onGrey := func(data []byte) bool {
+		m, err := png.Decode(bytes.NewReader(data))
+		return err == nil && color.NRGBAModel.Convert(m.At(1, 1)) == color.NRGBA{0x33, 0x33, 0x33, 0xff}
+	}
+
+	a, h, chat := setup(feature.Caps{Buttons: true, EditMedia: true, Stickers: true})
+	a.apply(ext.Op{ID: "s1", Op: "post", Chat: chat, Text: "Which way?", Images: []ext.Image{seal}, Buttons: choices, OnPress: "press"})
+	a.apply(ext.Op{ID: "s2", Op: "post", Chat: chat, Images: []ext.Image{seal}})
+	a.apply(ext.Op{ID: "s3", Op: "post", Chat: chat, Text: "Later."})
+	p := h.Posts()[0]
+	if len(p.Pictures) != 1 || !bytes.Equal(p.Pictures[0].Sticker, b.Bytes()) || !onGrey(p.Pictures[0].Data) || p.Text != "Which way?" {
+		t.Fatalf("posted %+v", p)
+	}
+	p.OnSent([]int64{701, 702}, false)
+	if posts := h.Posts(); len(posts) != 2 || posts[1].Text != "" { // no text joins it
+		t.Fatalf("after it %+v", posts)
+	}
+	h.Posts()[1].OnSent([]int64{703}, false)
+	if posts := h.Posts(); len(posts) != 3 || posts[2].Text != "Later." {
+		t.Fatalf("then %+v", posts)
+	}
+	if why := a.apply(ext.Op{ID: "b1", Op: "buttons", Chat: chat, Post: "s1", Text: "Which way?", Buttons: choices}); why != "" {
+		t.Fatal(why)
+	}
+	if posts := h.Posts(); len(posts) != 4 || posts[3].Edit != 702 || posts[3].Text != "Which way?" {
+		t.Fatalf("the buttons' change %+v", posts[len(posts)-1])
+	}
+
+	a, h, chat = setup(feature.Caps{Buttons: true, EditMedia: true})
+	plain := seal
+	plain.Sticker = false
+	a.apply(ext.Op{ID: "s1", Op: "post", Chat: chat, Images: []ext.Image{seal, plain}})
+	if p := h.Posts()[0]; len(p.Pictures) != 2 || p.Pictures[0].Sticker != nil || !onGrey(p.Pictures[0].Data) || !bytes.Equal(p.Pictures[1].Data, b.Bytes()) {
+		t.Fatalf("with no stickers %+v", p)
+	}
+}
+
+// A sticker's set is kept where a network sends packs' stickers, its
+// pictures only where one may be published and only if the set's ID names
+// them; a known pack is passed on, and never has pictures.
+func TestStickerSet(t *testing.T) {
+	var pics, hashes []string
+	for i := range 3 {
+		m := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+		m.SetNRGBA(i, 0, color.NRGBA{200, 100, 50, 255})
+		var b bytes.Buffer
+		png.Encode(&b, m)
+		h, err := ext.PictureHash(b.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pics, hashes = append(pics, base64.StdEncoding.EncodeToString(b.Bytes())), append(hashes, h)
+	}
+	id := ext.StickerSetID(hashes)
+	whole := ext.StickerSet{ID: id, Picture: hashes[1], Pictures: pics}
+	known := ext.StickerSet{ID: id, Picture: hashes[1], Pictures: pics, Pack: &ext.StickerPack{ID: strings.Repeat("ab", 16), Key: strings.Repeat("cd", 32), Number: 2}}
+	badPack := known
+	badPack.Pack = &ext.StickerPack{ID: "x", Key: "y"}
+	part, twice, other := whole, whole, whole
+	part.Pictures, twice.Pictures, other.ID = pics[:2], append(pics[:3:3], pics[0]), strings.Repeat("0", 64)
+	for _, tc := range []struct {
+		name     string
+		caps     feature.Caps
+		set      ext.StickerSet
+		sticker  bool
+		pictures int
+		pack     bool
+	}{
+		{"may publish", feature.Caps{StickerSets: true, StickerUpload: true}, whole, true, 3, false},
+		{"may not", feature.Caps{StickerSets: true}, whole, true, 0, false},
+		{"no packs", feature.Caps{}, whole, false, 0, false},
+		{"a known pack", feature.Caps{StickerSets: true, StickerUpload: true}, known, true, 0, true},
+		{"a wrong pack", feature.Caps{StickerSets: true, StickerUpload: true}, badPack, false, 0, false},
+		{"not all of it", feature.Caps{StickerSets: true, StickerUpload: true}, part, true, 0, false},
+		{"one twice", feature.Caps{StickerSets: true, StickerUpload: true}, twice, true, 0, false},
+		{"another's ID", feature.Caps{StickerSets: true, StickerUpload: true}, other, true, 0, false},
+		{"no ID", feature.Caps{StickerSets: true, StickerUpload: true}, ext.StickerSet{}, false, 0, false},
+	} {
+		a, h := buttonAddon(&pressConn{result: `{"content":[]}`}, true)
+		h.Bot.Caps = tc.caps
+		a.cfg.Post = true
+		a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+		a.lease(inA)
+		a.apply(ext.Op{ID: "s1", Op: "post", Chat: a.chatID(inA), Images: []ext.Image{{Data: pics[1], MimeType: "image/png", Sticker: true, Set: &tc.set}}})
+		p := h.Posts()[0].Pictures[0]
+		if (p.Sticker != nil) != tc.sticker || (p.Set != nil) != tc.sticker {
+			t.Errorf("%s: a sticker %v, of a set %v", tc.name, p.Sticker != nil, p.Set != nil)
+			continue
+		}
+		if p.Set != nil && (len(p.Set.Pictures) != tc.pictures || len(p.Set.Hashes) != tc.pictures || (p.Set.Pack != "") != tc.pack || !slices.IsSorted(p.Set.Hashes)) {
+			t.Errorf("%s: %d pictures, pack %q", tc.name, len(p.Set.Pictures), p.Set.Pack)
+		}
 	}
 }
 

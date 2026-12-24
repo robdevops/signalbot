@@ -23,11 +23,13 @@ const MaxBytes = 4 << 20
 
 // Reserved and Keyboards are the core's own saved states, the daily
 // budget and the DMs' reply keyboards, and TelegramGroups is the Telegram
-// client's list of the groups it is in: no feature may open them.
+// client's list of the groups it is in, and SignalStickers the Signal
+// client's sticker packs: no feature may open them.
 const (
 	Reserved       = "budget"
 	Keyboards      = "keyboards"
 	TelegramGroups = "telegram-groups"
+	SignalStickers = "signal-stickers"
 )
 
 // namePattern is what a saved state may be called: it names a file.
@@ -39,7 +41,7 @@ func CheckName(name string) error {
 	switch {
 	case !namePattern.MatchString(name):
 		return fmt.Errorf("a saved state can't be called %q: use lowercase letters, digits, - and _, up to 32", txt.Clamp(name, 40))
-	case name == Reserved || name == Keyboards || name == TelegramGroups:
+	case name == Reserved || name == Keyboards || name == TelegramGroups || name == SignalStickers:
 		return fmt.Errorf("a saved state can't be called %q: it is the bot's own", name)
 	}
 	return nil

@@ -8,6 +8,7 @@ Every setting, read from the environment (`/etc/signalbot.env` in the install). 
 | `SIGNAL_DM_USERS` | `admins, mods` | Who may DM the bot on Signal: unset, `admins, mods`: only an admin or moderator of a group the bot is in with them (see [Who may use the bot](#who-may-use-the-bot)); `all`: anyone; `none`: no one; or any of `admins`, `mods` and IDs, separated by commas or whitespace; an ID is a UUID or a number, with or without `signal:`. The startup log warns if no one may |
 | `SIGNAL_ACCOUNT` | empty | The bot's Signal number (`+15550001`) or ACI (case-insensitive UUID), as `signal-cli listAccounts` shows it, when signal-cli has several: all requests except `listAccounts` name it, and messages to other accounts are ignored. Empty, the bot is the first account signal-cli lists, and names none in its requests. See [several bots](MULTIPLE_BOTS.md#a-second-signal-number) |
 | `SIGNAL_GROUP_IDS` | `all` | The Signal groups the bot answers in: unset or `all` (anywhere in the list), any group anyone adds it to; `none`, no group; or the groups' IDs, as signal-cli's `listGroups` gives them (`signalctl call listGroups`), separated by commas, semicolons or whitespace; anything after `#` is ignored. From a group not listed the bot neither answers nor keeps anything (messages, chatter, reactions, member changes, edits, deletes), and logs the group's ID once a run; its admins don't count as admins for `SIGNAL_DM_USERS`, `/schedule` doesn't offer it, and a scheduled post to it is dropped. Once connected, at each start, the bot logs the groups it is in, by name and ID, marking any this setting doesn't list (and warning then), so a group someone else added it to shows. While it is `all`, it also warns and suggests the line that lists the groups it is in, with their names. Recommended: set it |
+| `SIGNAL_STICKER_DIR` | empty | Empty, the bot never publishes a sticker pack. Set to a directory the bot can write and signal-cli can read, the bot publishes each fixed set of stickers an addon offers as a Signal sticker pack, once, and logs its details. A published pack can't be deleted: read [Signal sticker packs](#signal-sticker-packs) first, and unset it afterwards |
 | `TELEGRAM_BOT_TOKEN` | empty | The bot's token from Telegram's BotFather. Set, the bot answers on Telegram instead of Signal; with `SIGNALCLI_SOCKET` set too, on both at once. Never logged; see [Telegram](../README.md#telegram) |
 | `TELEGRAM_API_URL` | `https://api.telegram.org` | The Bot API's base URL, for a self-hosted [Bot API server](https://github.com/tdlib/telegram-bot-api) |
 | `TELEGRAM_DM_USERS` | `admins, mods` | Who may DM the bot on Telegram: unset, `admins, mods`: only an admin or moderator of a group the bot is in with them (see [Who may use the bot](#who-may-use-the-bot)); `all`: anyone; `none`: no one; or any of `admins`, `mods` and IDs, separated by commas or whitespace; an ID is a user's numeric ID, with or without `telegram:` |
@@ -39,7 +40,7 @@ Every setting, read from the environment (`/etc/signalbot.env` in the install). 
 | `MCP_CONFIG` | empty | An MCP servers file, a directory of them (each `*.json`, such as `/etc/signalbot/mcp.d`, where `signalbot addon install` writes), or a glob of them; see [MCP connectors](FILES_LINKS_TOOLS_MCP.md#mcp-connectors) |
 | `<SERVER>_…` | none | An [addon's](FILES_LINKS_TOOLS_MCP.md#addons) own settings, read by the addon, not the bot. An addon server gets every variable that starts with its name in capitals, anything but letters and digits as `_`, then `_` (the server `geo` gets `GEO_STATE_DIR` and the rest; `GEO_STATE_DIR`, if not set, is `addons/geo` in `STATE_DIRECTORY`, which the addon creates), plus `PATH`, `HOME` and, if set, `TZ`, `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and `SSL_CERT_DIR`, and nothing else, so none of the other settings above reach it. A server whose prefix one of the settings above starts with (such as `model` or `mcp`) is a config error. Each addon documents its own, such as [GeoGuess's](https://github.com/robdevops/GeoGuess#settings) |
 | `RSS_INTERVAL` | `15m` | How often the bot checks the [RSS feeds](RSS.md) its chats follow: a duration such as `30m` or `1h` (a bare number is minutes), `off` turns `/rss` off. Under a minute is warned of at startup and taken as a minute; anything else is warned of, and the default kept |
-| `STATE_DIRECTORY` | working directory | Where features save their state, one file each, such as `/schedule`'s `schedules.json`, `mcp.json` when an MCP server is an [addon](FILES_LINKS_TOOLS_MCP.md#addons), `mcp-posts.json` for [direct commands](FILES_LINKS_TOOLS_MCP.md#direct-commands)' buttons on Telegram, `mcp-feeds.json` for [feeds](FEEDS.md), `rss.json` for [RSS feeds](RSS.md) (and the core its `budget.json`, and `keyboards.json` once `/keyboard` sets a Telegram DM's keyboard; on Telegram the bot also keeps `telegram-groups.json`, the groups it knows it is in, for the startup log, and warns if it can't write it); the bot won't start if a feature that saves can't list and write it. Set by systemd's `StateDirectory=signalbot` (`/var/lib/private/signalbot`) and by the Docker image (`/data`, which must be writable by user 65532) |
+| `STATE_DIRECTORY` | working directory | Where features save their state, one file each, such as `/schedule`'s `schedules.json`, `mcp.json` when an MCP server is an [addon](FILES_LINKS_TOOLS_MCP.md#addons), `mcp-posts.json` for [direct commands](FILES_LINKS_TOOLS_MCP.md#direct-commands)' buttons on Telegram, `mcp-feeds.json` for [feeds](FEEDS.md), `rss.json` for [RSS feeds](RSS.md) (and the core its `budget.json`, and `keyboards.json` once `/keyboard` sets a Telegram DM's keyboard; on Telegram the bot also keeps `telegram-groups.json`, the groups it knows it is in, for the startup log, and warns if it can't write it; on Signal, `signal-stickers.json`, once it has used a [sticker pack](#signal-sticker-packs)); the bot won't start if a feature that saves can't list and write it. Set by systemd's `StateDirectory=signalbot` (`/var/lib/private/signalbot`) and by the Docker image (`/data`, which must be writable by user 65532) |
 | `SCHEDULE_ALLOWED_USERS` | `admins, mods` | Who may [schedule](SCHEDULING.md) posts in a group: unset, `admins, mods`: that group's admins and moderators; `all`: anyone who shares the group with the bot; `none`: no one; or any of `admins`, `mods` and IDs, the networks' together (a Signal UUID or number, a Telegram numeric ID, a Discord ID, a Slack member ID `U…`, each with or without `signal:`, `telegram:`, `discord:` or `slack:`). Anyone allowed to DM the bot may schedule posts in their own DM. Checked again at each run: a run its user may no longer post is skipped, and a repeating schedule kept; a one-off is dropped, and its user told by DM |
 | `TOOL_LINGER_ROUNDS` | `2` | Replies a keyword-gated tool group (charts, an MCP server with `keywords`) stays offered after the last one that matched its keywords or used its tools; `0` offers it only on a matching message. Any use or match starts the count again, so a run of follow-ups keeps it. Capped at `HISTORY_MAX`. See [How tools are offered](FILES_LINKS_TOOLS_MCP.md#how-tools-are-offered) |
 | `TZ` | `UTC` in Docker, the host's under systemd | Time zone for `/schedule` times without an offset or a zone of their own (`[America/New_York]`) and for `DARKMODE` hours, e.g. `Australia/Sydney`; addons get it too, for the times they write (GeoGuess's round deadline) |
@@ -80,3 +81,37 @@ On Slack, people from another organisation can talk to the bot in a channel shar
 ---
 
 [Back to README.md](../README.md)
+
+## Signal sticker packs
+
+An addon may post a picture as a sticker. Signal has no sticker outside a pack: a pack is published on Signal's servers first, and each sticker names its pack. So on Signal a picture goes as a sticker only if the addon says which fixed set it is of, and a pack has that set. In order, the bot uses:
+
+1. the pack the addon knows, which it gives signal-cli once (`addStickerPack`). Nothing is ever published for such a set, whatever `SIGNAL_STICKER_DIR` says;
+2. the pack this bot published for the set earlier (`signal-stickers.json` in `STATE_DIRECTORY`), also while `SIGNAL_STICKER_DIR` is unset;
+3. a pack it publishes then, only if `SIGNAL_STICKER_DIR` is set;
+4. else, or if any of these fails or takes over 20 seconds, no sticker: the picture on dark grey (`#333333`), with its text.
+
+**Before you publish.** A pack is unlisted: Signal has no public list of them, and this one is called "Stickers" by "Bot", with nothing of your account. But anyone in a chat that gets one of its stickers can open the whole pack, add it, send its stickers elsewhere and share its link. **Nobody can delete or change a pack**, you included. So the setting is off unless you set it, and only one bot needs to publish a set: its details then go into the addon, and every other bot uses that pack.
+
+**To publish a set, once:**
+
+1. Make a directory both programs reach, and let the bot write there. signal-cli reads the pack from it itself, so both must see it at the same path:
+
+   ```sh
+   sudo install -d -m 1777 /var/lib/signalbot-stickers
+   sudo systemctl edit signalbot    # add: [Service]
+                                    #      ReadWritePaths=/var/lib/signalbot-stickers
+   ```
+
+   With Docker, mount it at that same path instead (`-v /var/lib/signalbot-stickers:/var/lib/signalbot-stickers`).
+2. Add `SIGNAL_STICKER_DIR=/var/lib/signalbot-stickers` to `/etc/signalbot.env` and restart the bot (a reload doesn't read it). It warns that packs may be published, or says why the directory can't be used.
+3. Have the addon post one of the set's pictures in a Signal chat. All of the set is published, and the bot logs one line:
+
+   ```
+   Signal: sticker pack published: {"set":"…","packId":"…","packKey":"…","stickers":{"…":0,"…":1}}
+   ```
+
+   Copy everything from `{` to `}` for the addon's maker: `set` names the set by what its pictures show, and `stickers` has each picture's hash and its sticker's number. The ID and key are no secret, as every message with a sticker carries them. The bot logs the line again at each start: `journalctl -u signalbot | grep 'sticker pack published'`.
+4. Take the setting out and restart. The bot goes on using the pack.
+
+A set is published at most once. If an upload ends without saying whether the pack was made (signal-cli lost its connection, or the bot stopped), the bot doesn't try again, as that could publish a second pack; it says so at each start. To try again anyway, stop the bot and remove that set from `signal-stickers.json`. An upload signal-cli refuses, or that never reached it, is tried again after a restart.
