@@ -98,9 +98,7 @@ type Client struct {
 // (signal-cli's daemon --tcp on this host by default) or a unix socket path,
 // SIGNAL_DM_USERS, who may DM the bot: by default a group's admins, and
 // SIGNAL_GROUP_IDS, the groups it answers in: by default any, and
-// SIGNAL_ACCOUNT, the number or ACI the bot uses when signal-cli serves several,
-// and SIGNAL_STICKER_DIR, where it may put a sticker pack for signal-cli to
-// publish: by default nowhere, and it publishes none.
+// SIGNAL_ACCOUNT, the number or ACI the bot uses when signal-cli serves several.
 func New(test *config.Test) *Client {
 	addr := config.Env("SIGNALCLI_SOCKET", "127.0.0.1:7583")
 	dm := allow.Parse(config.Env("SIGNAL_DM_USERS", ""))
@@ -110,7 +108,7 @@ func New(test *config.Test) *Client {
 	c := newClient(addr, dm, test)
 	c.account = strings.TrimSpace(config.Env("SIGNAL_ACCOUNT", ""))
 	c.groupIDs.set(parseGroups(config.Env("SIGNAL_GROUP_IDS", "all")))
-	c.stickers.open(state.Open(state.Dir(config.Env("STATE_DIRECTORY", "")), state.SignalStickers), config.Env("SIGNAL_STICKER_DIR", ""))
+	c.stickers.open(state.Open(state.Dir(config.Env("STATE_DIRECTORY", "")), state.SignalStickers))
 	c.report.Store(true) // once connected, the groups it is in
 	switch {
 	case c.groupIDs.get().all: // once connected, it warns, with the line to set

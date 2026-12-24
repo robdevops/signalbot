@@ -35,8 +35,8 @@ func (c *Client) Prompt() string {
 // @name, made a real mention, and with the images, each named after its
 // Name or else image_<local time>, quoting the bot's own message sent at
 // replyTo if it isn't 0. A failure is logged, as is a message signal-cli
-// says it could not deliver. A lone picture that is one of a set of stickers
-// goes as a sticker if a pack has it, the text a message of its own after
+// says it could not deliver. A lone picture whose sticker pack is known
+// goes as its sticker, the text a message of its own after
 // it (see stickers). Signal shows none of mk: no buttons, no
 // keyboard, and no silent send.
 func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
@@ -61,8 +61,8 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 	}
 	msg, ok := prepare(text, c.BotName(), mk.LinkTexts)
 	known = c.withSelf(chat, known)
-	if len(pics) == 1 && pics[0].Sticker != nil && pics[0].Set != nil && len(audio) == 0 {
-		if ts, went := c.sendSticker(chat, pics[0], replyTo); went { // a sticker has no caption: the text follows
+	if len(pics) == 1 && pics[0].Sticker != nil && pics[0].Pack != nil && len(audio) == 0 {
+		if ts, went := c.sendSticker(chat, *pics[0].Pack, replyTo); went { // a sticker has no caption: the text follows
 			if ts != 0 {
 				sent = append(sent, ts)
 				c.keepSent(chat, ts, kept)
@@ -121,7 +121,7 @@ func (c *Client) keepSent(chat feature.Chat, ts int64, kept []attachment) {
 // Buttons reports that Signal shows no Markup.
 func (c *Client) Caps() feature.Caps {
 	return feature.Caps{Edit: true, EditLimit: maxEdits, EditWindow: editWindow, Styles: feature.AllStyles,
-		StickerSets: true, StickerUpload: c.stickers.uploads()}
+		StickerPacks: true}
 }
 
 // Signal's apps show at most maxEdits edits of a message, and only within

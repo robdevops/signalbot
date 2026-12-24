@@ -473,9 +473,6 @@ type botInfo struct {
 	// dmFromGroups is the addon's dm_from_groups: a group command's
 	// context may carry the sender's DM
 	dmFromGroups bool
-	// stickerUpload is whether a network of the bot's may publish a set of
-	// stickers as a pack
-	stickerUpload bool
 	// openRouter is the model's API being OpenRouter's, the only one where
 	// a sampling request's "no reasoning" can turn reasoning off for sure
 	openRouter bool
@@ -488,7 +485,7 @@ type botInfo struct {
 func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	caps := map[string]any{"experimental": map[string]any{
 		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons, Keyboard: self.addon && self.keyboard, NoReasoning: self.sample && self.openRouter, Reports: self.addon,
-			DMFromGroups: self.addon && self.dmFromGroups, Edits: self.addon && self.edit, StickerUpload: self.addon && self.stickerUpload},
+			DMFromGroups: self.addon && self.dmFromGroups, Edits: self.addon && self.edit},
 	}}
 	if self.sample {
 		caps["sampling"] = map[string]any{}
@@ -571,7 +568,7 @@ func modelName(server, tool string) string {
 // run addons as plain servers; each addon started joins it.
 func start(ctx context.Context, h feature.Host, path string, servers map[string]server, k *keeper, again *reruns, fd *feeds) error {
 	info := h.Info()
-	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons, keyboard: info.Caps.Keyboard, edit: info.Caps.Edit, stickerUpload: info.Caps.StickerUpload, openRouter: info.Provider == "openrouter"}
+	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons, keyboard: info.Caps.Keyboard, edit: info.Caps.Edit, openRouter: info.Provider == "openrouter"}
 	if len(info.Networks) > 1 {
 		base.networks = info.Networks
 	}

@@ -193,10 +193,10 @@ type Picture struct {
 	// the only picture, as a sticker, with the text a message of its own
 	// after it. Data goes where that can't.
 	Sticker     []byte
-	Set         *StickerSet // the fixed set Sticker is of, for a network with Caps.StickerSets; nil for none
-	Name        string      // its file name without the extension, e.g. a title; "" lets the network choose
-	Caption     string      // sent in place of the reply's text
-	HistoryNote string      // what history keeps of it; "" keeps "[sent an image]"
+	Pack        *StickerPack // the published pack that has Sticker, for a network with Caps.StickerPacks; nil if none is known
+	Name        string       // its file name without the extension, e.g. a title; "" lets the network choose
+	Caption     string       // sent in place of the reply's text
+	HistoryNote string       // what history keeps of it; "" keeps "[sent an image]"
 	// Post, if set, is told of the post a model's reply goes out in when
 	// this is the reply's only picture, before it is sent, and may give it
 	// Markup and OnSent (a tool's, to put buttons under it). Ignored
@@ -245,34 +245,29 @@ type Tool struct {
 	Run               func(ctx context.Context, args string) (string, []Picture, error)
 }
 
-// StickerSet is a fixed set of stickers, and which of them a Picture is.
-type StickerSet struct {
-	ID, Picture string   // names the set and the picture by content (addon.StickerSetID, addon.PictureHash), checked
-	Pack, Key   string   // the published pack that has it, in hex; "" if none is known
-	Number      int      // the sticker's number in Pack
-	Pictures    [][]byte // all its pictures, in the order of their hashes, if the pack may be published; else nil
-	Hashes      []string // of Pictures
+// StickerPack is a sticker of a published pack: the pack's ID and key, in
+// hex, and the sticker's number in it.
+type StickerPack struct {
+	ID, Key string
+	Number  int
 }
 
 // Caps is what a chat network can show and do beyond plain messages, so a
 // feature can offer each where it works and something else where not.
 type Caps struct {
-	Buttons    bool          // buttons under a post, whose presses come back (OnPress)
-	MaxButtons int           // the most buttons one message may have; 0 for 25
-	ButtonRows int           // the most rows of them, a row at most 5; 0 for 5
-	Keyboard   bool          // a DM's reply keyboard of commands (Markup.Keyboard)
-	Silent     bool          // a post that doesn't notify (Markup.Silent)
-	EditMedia  bool          // an edit can replace a post's picture in place; otherwise it is sent anew
-	Edit       bool          // an edit replaces a text post's text in place, keeping the message
-	EditLimit  int           // how many times a message may be edited; 0 for no limit
-	EditWindow time.Duration // how long after it is sent a message may be edited; 0 for no limit
-	Caption    int           // the longest text one picture carries in its own message, in UTF-16 units; 0 for no limit
-	Stickers   bool          // a lone picture with Sticker goes as a sticker
-	// StickerSets says that a lone picture with Sticker and Set may go as
-	// a sticker, of a pack; StickerUpload, that the network may publish
-	// the pack itself, so Set may have its Pictures.
-	StickerSets, StickerUpload bool
-	Text                       int // the longest text that goes out as one message, in UTF-16 units, before it is split; 0 if a reply is never split
+	Buttons      bool          // buttons under a post, whose presses come back (OnPress)
+	MaxButtons   int           // the most buttons one message may have; 0 for 25
+	ButtonRows   int           // the most rows of them, a row at most 5; 0 for 5
+	Keyboard     bool          // a DM's reply keyboard of commands (Markup.Keyboard)
+	Silent       bool          // a post that doesn't notify (Markup.Silent)
+	EditMedia    bool          // an edit can replace a post's picture in place; otherwise it is sent anew
+	Edit         bool          // an edit replaces a text post's text in place, keeping the message
+	EditLimit    int           // how many times a message may be edited; 0 for no limit
+	EditWindow   time.Duration // how long after it is sent a message may be edited; 0 for no limit
+	Caption      int           // the longest text one picture carries in its own message, in UTF-16 units; 0 for no limit
+	Stickers     bool          // a lone picture with Sticker goes as a sticker
+	StickerPacks bool          // a lone picture with Sticker and Pack goes as that pack's sticker
+	Text         int           // the longest text that goes out as one message, in UTF-16 units, before it is split; 0 if a reply is never split
 	// Fits, if set, says exactly whether text, sent with known (a chat's
 	// names, which may become mentions), goes out as one message, where
 	// Text can only say about how much does (Discord's, whose text and

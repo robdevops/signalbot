@@ -19,7 +19,6 @@
         "dmFromGroups": {"description": "The bot's, offered only to an addon whose block has dm_from_groups: a group direct command's or press's context may carry the sender's DM (dm) and the network's DM link (dmLink).", "type": "boolean"},
         "keyboard": {"description": "The bot's: a network of its shows a DM's reply keyboard (Telegram), which a post op may set (keyboard).", "type": "boolean"},
         "edits": {"description": "The bot's: it takes edit ops, which replace the text of an earlier post in place, and each call's context says what its chat's network can edit and show (edit, editLimit, editWindow, styles). A bot without it drops edit ops, so send one only to a bot that offers it.", "type": "boolean"},
-        "stickerUpload": {"description": "The bot's: its owner lets it publish a set of stickers as a pack (SIGNAL_STICKER_DIR), so an image's set may carry all the set's pictures. Without it, leave them out.", "type": "boolean"},
         "reload": {"description": "The addon's: it takes the request io.github.robdevops.signalbot/reload, which the bot makes when it is itself told to reload (systemctl reload), to read again what it keeps. The request has no params, and its result is an empty object once the reload is done.", "type": "boolean"}
       },
       "required": ["version"]
@@ -216,25 +215,13 @@
         "mimeType": {"type": "string", "examples": ["image/jpeg", "image/png"]},
         "name": {"type": "string"},
         "sticker": {"description": "A still PNG or WebP, see-through around what it shows: alone in its post, sent as a sticker where the network has them for a bot (Telegram), the text a message of its own after it; else as a picture on dark grey. An older bot sends the picture as it is.", "type": "boolean"},
-        "set": {"$ref": "#/$defs/StickerSet"}
+        "pack": {"$ref": "#/$defs/StickerPack"}
       },
       "required": ["data", "mimeType"],
       "additionalProperties": false
     },
-    "StickerSet": {
-      "description": "With an image's sticker: the small, fixed set of pictures it is one of, for a network whose stickers come only from a published pack (Signal). The bot sends the sticker of pack if given, else of the pack it once published for the set, else, if stickerUpload, of one it publishes from pictures. A pack can't be deleted, and anyone in a chat that gets one of its stickers can open it. A picture's hash is the SHA-256, in hex, of WIDTHxHEIGHT, a newline, and its pixels row by row as red, green, blue, alpha bytes, not premultiplied, all zero where alpha is.",
-      "type": "object",
-      "properties": {
-        "id": {"description": "The SHA-256, in hex, of all the set's pictures' hashes, sorted, a newline after each.", "type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "picture": {"description": "This picture's hash.", "type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "pack": {"$ref": "#/$defs/StickerPack"},
-        "pictures": {"description": "Every picture of the set, this one too: different PNGs in base64, at most 2 MB in all. Only for a bot with stickerUpload.", "type": "array", "items": {"type": "string", "minLength": 1, "contentEncoding": "base64"}, "maxItems": 30}
-      },
-      "required": ["id", "picture"],
-      "additionalProperties": false
-    },
     "StickerPack": {
-      "description": "A sticker of a pack published on Signal. A known pack is only ever used, never published again.",
+      "description": "With an image's sticker: the pack published on Signal that has the picture, as Signal's stickers come only from one. Without it, the picture goes there on dark grey. Anyone in a chat that gets one of a pack's stickers can open the whole pack.",
       "type": "object",
       "properties": {
         "id": {"description": "The pack's ID.", "type": "string", "pattern": "^[0-9a-f]{32}$"},

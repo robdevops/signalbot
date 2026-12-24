@@ -48,13 +48,7 @@ func Flatten(data []byte) []byte {
 
 // Sticker is data, a PNG or WebP, as a still sticker: a WebP, its longer
 // side stickerSide pixels, what shows through it kept.
-func Sticker(data []byte) ([]byte, error) { return sticker(data, false, stickerBytes) }
-
-// SquareSticker is Sticker with see-through edges added to make it square,
-// as Signal has a pack's stickers, each at most 300 KiB.
-func SquareSticker(data []byte) ([]byte, error) { return sticker(data, true, 300<<10) }
-
-func sticker(data []byte, square bool, most int) ([]byte, error) {
+func Sticker(data []byte) ([]byte, error) {
 	fitting.Lock()
 	defer fitting.Unlock()
 	m, err := decodeStill(data)
@@ -64,18 +58,12 @@ func sticker(data []byte, square bool, most int) ([]byte, error) {
 	w, h := m.Bounds().Dx(), m.Bounds().Dy()
 	long := max(w, h)
 	w, h = max(w*stickerSide/long, 1), max(h*stickerSide/long, 1)
-	at := image.Rect(0, 0, w, h)
-	size := at
-	if square {
-		size = image.Rect(0, 0, stickerSide, stickerSide)
-		at = at.Add(image.Pt((stickerSide-w)/2, (stickerSide-h)/2))
-	}
-	scaled := image.NewRGBA(size) // premultiplied, so no colour bleeds from what isn't seen
-	draw.CatmullRom.Scale(scaled, at, m, m.Bounds(), draw.Src, nil)
+	scaled := image.NewRGBA(image.Rect(0, 0, w, h)) // premultiplied, so no colour bleeds from what isn't seen
+	draw.CatmullRom.Scale(scaled, scaled.Rect, m, m.Bounds(), draw.Src, nil)
 	dst := image.NewNRGBA(scaled.Rect)
 	draw.Draw(dst, dst.Rect, scaled, image.Point{}, draw.Src)
 	out, err := webp(dst)
-	if err == nil && len(out) > most {
+	if err == nil && len(out) > stickerBytes {
 		return nil, errors.New("too big for a sticker")
 	}
 	return out, err

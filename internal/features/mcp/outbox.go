@@ -399,8 +399,8 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 			caps = a.host.Net(l.Chat).Caps
 		}
 		for i := range out.Pictures {
-			if p := &out.Pictures[i]; !caps.Stickers && !(caps.StickerSets && p.Set != nil) {
-				p.Sticker, p.Set = nil, nil // a picture like any other here
+			if p := &out.Pictures[i]; !caps.Stickers && !(caps.StickerPacks && p.Pack != nil) {
+				p.Sticker, p.Pack = nil, nil // a picture like any other here
 			}
 		}
 	}

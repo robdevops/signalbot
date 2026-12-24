@@ -95,10 +95,6 @@ type Capability struct {
 	// bot without it (older) drops an edit op, so send one only to a bot
 	// that offers it (Server.Edits).
 	Edits bool `json:"edits,omitempty"`
-	// StickerUpload is the bot's: its owner lets it publish a set of
-	// stickers as a pack (SIGNAL_STICKER_DIR), so an Image's Set may carry
-	// all the set's Pictures. Without it, leave them out.
-	StickerUpload bool `json:"stickerUpload,omitempty"`
 	// Reload is the addon's: it takes MethodReload (Config.Reload).
 	Reload bool `json:"reload,omitempty"`
 }
@@ -446,25 +442,11 @@ type Image struct {
 	// as a picture, laid on dark grey so that light art shows. A bot that
 	// doesn't know the field sends the picture as it is.
 	Sticker bool `json:"sticker,omitempty"`
-	// Set, with Sticker, says which fixed set of stickers the picture is
-	// of, for a network whose stickers come only from a published pack
-	// (Signal). Without it, or with no pack to be had, the picture goes
-	// there on dark grey.
-	Set *StickerSet `json:"set,omitempty"`
-}
-
-// StickerSet is a small, fixed set of pictures an addon posts as stickers,
-// such as a story's emblems, and which of them an Image is. The bot sends
-// the picture as a sticker of Pack if it is given, else of the pack it once
-// published for the set itself, else, if its owner lets it publish packs
-// (Capability.StickerUpload) and Pictures is given, of one it publishes
-// then. A pack can't be deleted and anyone in a chat that gets one of its
-// stickers can open it, so give a set only for pictures meant for that.
-type StickerSet struct {
-	ID       string       `json:"id"`                 // StickerSetID of all its pictures' hashes
-	Picture  string       `json:"picture"`            // the PictureHash of this one
-	Pack     *StickerPack `json:"pack,omitempty"`     // the pack that has it, if the addon knows one: nothing is published then
-	Pictures []string     `json:"pictures,omitempty"` // every picture of the set, PNGs in base64, this one too: only for a bot with Capability.StickerUpload
+	// Pack, with Sticker, is the published pack that has the picture, for a
+	// network whose stickers come only from one (Signal). Without it, the
+	// picture goes there on dark grey. Anyone in a chat that gets one of a
+	// pack's stickers can open the whole pack.
+	Pack *StickerPack `json:"pack,omitempty"`
 }
 
 // StickerPack is a sticker of a pack published on Signal.

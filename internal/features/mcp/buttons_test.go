@@ -518,60 +518,35 @@ func TestPostSticker(t *testing.T) {
 	}
 }
 
-// A sticker's set is kept where a network sends packs' stickers, its
-// pictures only where one may be published and only if the set's ID names
-// them; a known pack is passed on, and never has pictures.
-func TestStickerSet(t *testing.T) {
-	var pics, hashes []string
-	for i := range 3 {
-		m := image.NewNRGBA(image.Rect(0, 0, 4, 4))
-		m.SetNRGBA(i, 0, color.NRGBA{200, 100, 50, 255})
-		var b bytes.Buffer
-		png.Encode(&b, m)
-		h, err := ext.PictureHash(b.Bytes())
-		if err != nil {
-			t.Fatal(err)
-		}
-		pics, hashes = append(pics, base64.StdEncoding.EncodeToString(b.Bytes())), append(hashes, h)
-	}
-	id := ext.StickerSetID(hashes)
-	whole := ext.StickerSet{ID: id, Picture: hashes[1], Pictures: pics}
-	known := ext.StickerSet{ID: id, Picture: hashes[1], Pictures: pics, Pack: &ext.StickerPack{ID: strings.Repeat("ab", 16), Key: strings.Repeat("cd", 32), Number: 2}}
-	badPack := known
-	badPack.Pack = &ext.StickerPack{ID: "x", Key: "y"}
-	part, twice, other := whole, whole, whole
-	part.Pictures, twice.Pictures, other.ID = pics[:2], append(pics[:3:3], pics[0]), strings.Repeat("0", 64)
+// A sticker's pack is kept where a network sends packs' stickers, if it is
+// a sound one; without it the picture goes as any other there.
+func TestStickerPack(t *testing.T) {
+	var b bytes.Buffer
+	png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 4, 4)))
+	known := ext.StickerPack{ID: strings.Repeat("ab", 16), Key: strings.Repeat("cd", 32), Number: 2}
+	below := known
+	below.Number = -1
 	for _, tc := range []struct {
-		name     string
-		caps     feature.Caps
-		set      ext.StickerSet
-		sticker  bool
-		pictures int
-		pack     bool
+		name    string
+		caps    feature.Caps
+		pack    *ext.StickerPack
+		sticker bool
 	}{
-		{"may publish", feature.Caps{StickerSets: true, StickerUpload: true}, whole, true, 3, false},
-		{"may not", feature.Caps{StickerSets: true}, whole, true, 0, false},
-		{"no packs", feature.Caps{}, whole, false, 0, false},
-		{"a known pack", feature.Caps{StickerSets: true, StickerUpload: true}, known, true, 0, true},
-		{"a wrong pack", feature.Caps{StickerSets: true, StickerUpload: true}, badPack, false, 0, false},
-		{"not all of it", feature.Caps{StickerSets: true, StickerUpload: true}, part, true, 0, false},
-		{"one twice", feature.Caps{StickerSets: true, StickerUpload: true}, twice, true, 0, false},
-		{"another's ID", feature.Caps{StickerSets: true, StickerUpload: true}, other, true, 0, false},
-		{"no ID", feature.Caps{StickerSets: true, StickerUpload: true}, ext.StickerSet{}, false, 0, false},
+		{"a pack", feature.Caps{StickerPacks: true}, &known, true},
+		{"no pack", feature.Caps{StickerPacks: true}, nil, false},
+		{"a wrong ID", feature.Caps{StickerPacks: true}, &ext.StickerPack{ID: "x", Key: known.Key}, false},
+		{"a wrong number", feature.Caps{StickerPacks: true}, &below, false},
+		{"no packs there", feature.Caps{}, &known, false},
 	} {
 		a, h := buttonAddon(&pressConn{result: `{"content":[]}`}, true)
 		h.Bot.Caps = tc.caps
 		a.cfg.Post = true
 		a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
 		a.lease(inA)
-		a.apply(ext.Op{ID: "s1", Op: "post", Chat: a.chatID(inA), Images: []ext.Image{{Data: pics[1], MimeType: "image/png", Sticker: true, Set: &tc.set}}})
+		a.apply(ext.Op{ID: "s1", Op: "post", Chat: a.chatID(inA), Images: []ext.Image{{Data: base64.StdEncoding.EncodeToString(b.Bytes()), MimeType: "image/png", Sticker: true, Pack: tc.pack}}})
 		p := h.Posts()[0].Pictures[0]
-		if (p.Sticker != nil) != tc.sticker || (p.Set != nil) != tc.sticker {
-			t.Errorf("%s: a sticker %v, of a set %v", tc.name, p.Sticker != nil, p.Set != nil)
-			continue
-		}
-		if p.Set != nil && (len(p.Set.Pictures) != tc.pictures || len(p.Set.Hashes) != tc.pictures || (p.Set.Pack != "") != tc.pack || !slices.IsSorted(p.Set.Hashes)) {
-			t.Errorf("%s: %d pictures, pack %q", tc.name, len(p.Set.Pictures), p.Set.Pack)
+		if (p.Sticker != nil) != tc.sticker || (p.Pack != nil) != tc.sticker || tc.sticker && *p.Pack != (feature.StickerPack{ID: known.ID, Key: known.Key, Number: 2}) {
+			t.Errorf("%s: a sticker %v, of the pack %+v", tc.name, p.Sticker != nil, p.Pack)
 		}
 	}
 }
