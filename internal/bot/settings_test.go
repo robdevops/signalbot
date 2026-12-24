@@ -10,13 +10,21 @@ import (
 	"github.com/robdevops/signalbot/internal/feature"
 )
 
-// tunable starts a bot whose Reloadable settings are the environment's.
+// tunable starts a bot whose Reloadable settings are the environment's,
+// with a state directory of its own, as a reload may start a budget.
 func tunable(t *testing.T, o options) *harness {
 	t.Helper()
 	for _, k := range config.Reloadable {
 		t.Setenv(k, "")
 	}
 	t.Setenv("MODEL", "test/test-model")
+	set := o.cfg
+	o.cfg = func(c *config.Config) {
+		c.StateDir = t.TempDir()
+		if set != nil {
+			set(c)
+		}
+	}
 	return start(t, o)
 }
 
@@ -84,7 +92,7 @@ func TestApplyModel(t *testing.T) {
 // A reload changes, ends and starts the daily budget; what was spent under
 // a cap still counts under the next. One that isn't a number changes nothing.
 func TestApplyBudget(t *testing.T) {
-	h := tunable(t, options{cfg: func(c *config.Config) { c.DailyBudget, c.StateDir = 5, t.TempDir() }})
+	h := tunable(t, options{cfg: func(c *config.Config) { c.DailyBudget = 5 }})
 	h.ask(dm("question 3")) // costs 0.001
 	set := func(v string) error { return h.apply(map[string]string{"DAILY_BUDGET": v}) }
 	if err := set("lots"); err == nil || h.b.spending() == nil || h.b.spending().limit != 5 {
@@ -108,7 +116,7 @@ func TestApplyBudget(t *testing.T) {
 	}
 	h.ask(dm("question 6"))
 
-	h = tunable(t, options{cfg: func(c *config.Config) { c.StateDir = t.TempDir() }}) // no cap at startup
+	h = tunable(t, options{}) // no cap at startup
 	if err := set("3"); err != nil || h.b.spending() == nil || h.b.spending().limit != 3 {
 		t.Fatalf("a first budget: %v", err)
 	}
