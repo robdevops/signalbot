@@ -70,6 +70,7 @@ type Server struct {
 	noReasoning  bool // the bot takes SampleMeta.Reasoning
 	reports      bool // the bot takes Op.Report
 	edits        bool // the bot takes edit ops
+	video        int  // the largest video the bot takes, in bytes; 0 for none
 	keyboard     bool // a network of the bot's shows a DM's reply keyboard
 	dmFromGroups bool // a group context may carry the sender's DM
 	subscribed   bool
@@ -134,7 +135,7 @@ type held struct {
 // holds as sent, well under the 4 MiB line the bot reads.
 const (
 	keepOps  = time.Hour
-	pageSize = 3 << 20
+	pageSize = 3 << 20 // a post whose video is larger has a page alone
 )
 
 // MaxImages is the most images a post may have; the bot also caps them at
@@ -297,6 +298,15 @@ func (s *Server) Edits() bool {
 	return s.edits
 }
 
+// Video is the largest video a post may have (Op.Video), in bytes before
+// base64, as the bot said in initialize; 0 for a bot that takes none (an
+// older one). Queue refuses a larger one.
+func (s *Server) Video() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.video
+}
+
 // DMFromGroups reports whether the bot said in initialize that a group
 // direct command's or press's context may carry the sender's DM
 // (Context.DM) and a group context the network's DM link
@@ -408,8 +418,8 @@ func (s *Server) settle(m message) {
 // Queue adds ops to the outbox, giving each its ID, and tells a subscribed
 // bot. The bot reads them when it can; save Outbox() afterwards to keep
 // them over a restart. It queues none, and says why, if one could never
-// reach the bot: a post with more than MaxImages images, or an op too big
-// for a page as it is sent.
+// reach the bot: a post with more than MaxImages images, a video larger
+// than the bot takes (Video), or an op too big for a page as it is sent.
 func (s *Server) Queue(ops ...Op) error {
 	_, err := s.QueueIDs(ops...)
 	return err
@@ -418,12 +428,19 @@ func (s *Server) Queue(ops ...Op) error {
 // QueueIDs is Queue, returning the ID it gave each op, in order, such as
 // for a later post's ReplyTo or a reaction's Post.
 func (s *Server) QueueIDs(ops ...Op) (ids []string, err error) {
+	video := s.Video()
 	for _, o := range ops {
+		text := sentSize(o)
+		if o.Video != nil {
+			text -= len(o.Video.Data) // it has a page of its own size (read)
+		}
 		switch {
+		case o.Video != nil && o.Video.size() > video:
+			return nil, fmt.Errorf("a video is %d bytes; the most the bot takes is %d", o.Video.size(), video)
 		case len(o.Images) > MaxImages:
 			return nil, fmt.Errorf("a post has %d images; the most is %d", len(o.Images), MaxImages)
-		case sentSize(o) > pageSize:
-			return nil, fmt.Errorf("an op is %d bytes as sent; the most is %d", sentSize(o), pageSize)
+		case text > pageSize:
+			return nil, fmt.Errorf("an op is %d bytes as sent; the most is %d", text, pageSize)
 		}
 	}
 	if len(ops) == 0 {
@@ -443,11 +460,18 @@ func (s *Server) QueueIDs(ops ...Op) (ids []string, err error) {
 }
 
 // sentSize is o's size as the bot gets it: JSON inside the JSON string of
-// a resource's text, where every quote and backslash is escaped again.
+// a resource's text, where every quote and backslash is escaped again. A
+// video's base64 has none, so it is counted, not copied.
 func sentSize(o Op) int {
+	video := 0
+	if o.Video != nil {
+		v := *o.Video
+		video, v.Data = len(v.Data), ""
+		o.Video = &v
+	}
 	data, _ := json.Marshal(o)
 	quoted, _ := json.Marshal(string(data))
-	return len(quoted)
+	return len(quoted) + video
 }
 
 // Outbox is what the bot hasn't read past yet, oldest first, to save.
@@ -817,6 +841,7 @@ func (s *Server) methods() map[string]handler {
 			s.noReasoning = addon.NoReasoning
 			s.reports = addon.Reports
 			s.edits = addon.Edits
+			s.video = addon.Video
 			s.keyboard = addon.Keyboard
 			s.dmFromGroups = addon.DMFromGroups
 			s.sampling = p.Capabilities.Sampling != nil
@@ -940,6 +965,9 @@ func (s *Server) read(cursor string) Page {
 	page := Page{Ops: []Op{}}
 	size := 0
 	for _, h := range s.outbox {
+		if h.Op.Video != nil && h.Op.Video.size() > s.video {
+			h.Op.Video = nil // restored, and this bot takes less, or none: a longer line than it reads would stop the addon
+		}
 		data := sentSize(h.Op)
 		if len(page.Ops) > 0 && size+data > pageSize {
 			page.More = true

@@ -52,6 +52,7 @@ var wireTypes = map[string]reflect.Type{
 	"Op":         reflect.TypeFor[Op](),
 	"Image":      reflect.TypeFor[Image](),
 	"Audio":      reflect.TypeFor[Audio](),
+	"Video":      reflect.TypeFor[Video](),
 
 	"StickerPack": reflect.TypeFor[StickerPack](),
 
@@ -438,6 +439,8 @@ func TestSchemaSamples(t *testing.T) {
 		{"Op", Op{ID: "2", Op: "post", Chat: chatID, Images: []Image{{Data: "aGk=", MimeType: "image/png", Sticker: true}}}},
 		{"StickerPack", StickerPack{ID: strings.Repeat("0c", 16), Key: strings.Repeat("0d", 32)}},
 		{"Op", Op{ID: "6", Op: "post", Chat: chatID, Audio: &Audio{Data: "SUQz", MimeType: "audio/mpeg"}}},
+		{"Op", Op{ID: "17", Op: "post", Chat: chatID, Video: &Video{Data: "bXA0", MimeType: "video/mp4", Name: "intro"}}},
+		{"Capability", Capability{Version: Version, Network: "signal", Video: 1 << 20}},
 		{"Op", Op{ID: "3", Op: "react", Ref: refID, Emoji: "🎯"}},
 		{"Op", Op{ID: "4", Op: "unwatch", Chat: chatID, Watch: "r1"}},
 		{"Op", Op{ID: "8", Op: "buttons", Chat: chatID, Watch: "lobby1", Buttons: [][]Button{{{Label: "▶️ Start", Data: "start:g1"}, {Label: "✖️ Cancel", Data: "cancel:g1"}}}}},
@@ -513,6 +516,8 @@ func TestSchemaSamples(t *testing.T) {
 		{"Op", "an image without its type", map[string]any{"id": "1", "op": "post", "chat": chatID, "images": []any{map[string]any{"data": "aGk="}}}},
 		{"Op", "a reaction without an emoji", Op{ID: "1", Op: "react", Ref: refID}},
 		{"Op", "audio that isn't MP3", Op{ID: "1", Op: "post", Chat: chatID, Audio: &Audio{Data: "T2dn", MimeType: "audio/ogg"}}},
+		{"Op", "a video that isn't MP4", Op{ID: "1", Op: "post", Chat: chatID, Video: &Video{Data: "R0lG", MimeType: "image/gif"}}},
+		{"Op", "a video without its bytes", Op{ID: "1", Op: "post", Chat: chatID, Video: &Video{MimeType: "video/mp4"}}},
 		{"Op", "a reaction to a chat", Op{ID: "1", Op: "react", Ref: chatID, Emoji: "🎯"}},
 		{"Op", "an unwatch without its watch", Op{ID: "1", Op: "unwatch", Chat: chatID}},
 		{"Op", "a buttons op without buttons", Op{ID: "1", Op: "buttons", Chat: chatID, Watch: "lobby1"}},

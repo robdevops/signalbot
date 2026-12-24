@@ -19,6 +19,7 @@
         "dmFromGroups": {"description": "The bot's, offered only to an addon whose block has dm_from_groups: a group direct command's or press's context may carry the sender's DM (dm) and the network's DM link (dmLink).", "type": "boolean"},
         "keyboard": {"description": "The bot's: a network of its shows a DM's reply keyboard (Telegram), which a post op may set (keyboard).", "type": "boolean"},
         "edits": {"description": "The bot's: it takes edit ops, which replace the text of an earlier post in place, and each call's context says what its chat's network can edit and show (edit, editLimit, editWindow, styles). A bot without it drops edit ops, so send one only to a bot that offers it.", "type": "boolean"},
+        "video": {"description": "The bot's: a post may have a video, and this is the largest it takes, in bytes before base64; on several networks, the largest any of them does. A bot without it takes none, so send one only to a bot that offers it, and only if it fits.", "type": "integer"},
         "reload": {"description": "The addon's: it takes the request io.github.robdevops.signalbot/reload, which the bot makes when it is itself told to reload (systemctl reload), to read again what it keeps. The request has no params, and its result is an empty object once the reload is done.", "type": "boolean"}
       },
       "required": ["version"]
@@ -164,9 +165,10 @@
         "id": {"description": "Unique among the addon's ops, for as long as the bot may read it again.", "type": "string", "minLength": 1},
         "op": {"description": "typing: the bot shown typing in chat, once the addon's posts waiting there have gone, until its next post there or 10 seconds at most; it needs what a post needs, but isn't counted against rate. edit (send it only to a bot whose capability has edits): the text of the addon's earlier post op post in chat replaced with text, filled in and cut as a post's, by an edit of its message in place, such as a draft struck through and then its final words. It needs what a post needs, isn't counted against rate, and keeps its place among the addon's posts and typing ops in the chat. Only a post of text alone that went in one message can be edited (posts merged into it keep their text), within the network's limits (the context's editLimit and editWindow) and while the bot remembers its text, in memory only, so not after a restart; a post with buttons is edited by a buttons op with text. An edit that can't be made is dropped, never sent as a new message; with report, its report says so.", "enum": ["post", "react", "unwatch", "buttons", "typing", "edit"]},
         "chat": {"description": "A post's, unwatch's, buttons op's or edit op's chat, or that of the post a reaction with post is for.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
-        "text": {"description": "A post's text, with {u_…} placeholders the bot fills in with names; at most 4000 characters, names filled in. A post with neither text nor images is dropped. Or a buttons op's: the answer's new text, in place of the one it was sent or last edited with, such as a lobby's after its rounds change, filled in and cut to 4000 characters as a post's; later buttons ops without text keep it. Empty or left out, the text is kept. Or an edit op's: the post's new text, cut as a post's.", "type": "string"},
+        "text": {"description": "A post's text, with {u_…} placeholders the bot fills in with names; at most 4000 characters, names filled in. A post with no text, images, audio or video is dropped. Or a buttons op's: the answer's new text, in place of the one it was sent or last edited with, such as a lobby's after its rounds change, filled in and cut to 4000 characters as a post's; later buttons ops without text keep it. Empty or left out, the text is kept. Or an edit op's: the post's new text, cut as a post's.", "type": "string"},
         "images": {"description": "A post's images: at most 2, and 2 MiB in all.", "type": "array", "items": {"$ref": "#/$defs/Image"}, "maxItems": 2},
         "audio": {"description": "A post's clip to play, MP3, at most 2 MiB: sent with no title of its own. A post with audio is never merged with another.", "$ref": "#/$defs/Audio"},
+        "video": {"description": "A post's video to play, MP4, with text as its caption where that fits. Only for a bot whose capability has video, and no larger than that says; if the chat's network won't take it, the post goes without it. A post with a video is never merged with another.", "$ref": "#/$defs/Video"},
         "ref": {"description": "The message a reaction is for: a context's ref. A reaction has ref or post, not both.", "type": "string", "pattern": "^r_[a-z2-7]{26}$"},
         "emoji": {"description": "A reaction's: one emoji.", "type": "string", "minLength": 1},
         "watch": {"description": "The ID of the watch an unwatch ends; or a buttons op's, in place of post: the ID of the watch whose direct answer's buttons it replaces.", "type": "string", "minLength": 1, "maxLength": 64},
@@ -182,7 +184,7 @@
       "required": ["id", "op"],
       "additionalProperties": false,
       "allOf": [
-        {"if": {"properties": {"op": {"const": "post"}}}, "then": {"required": ["chat"], "anyOf": [{"required": ["text"], "properties": {"text": {"pattern": "\\S"}}}, {"required": ["images"], "properties": {"images": {"minItems": 1}}}, {"required": ["audio"]}]}},
+        {"if": {"properties": {"op": {"const": "post"}}}, "then": {"required": ["chat"], "anyOf": [{"required": ["text"], "properties": {"text": {"pattern": "\\S"}}}, {"required": ["images"], "properties": {"images": {"minItems": 1}}}, {"required": ["audio"]}, {"required": ["video"]}]}},
         {"if": {"properties": {"op": {"const": "react"}}}, "then": {"required": ["emoji"], "if": {"required": ["post"]}, "then": {"required": ["chat"], "not": {"required": ["ref"]}}, "else": {"required": ["ref"]}}},
         {"if": {"properties": {"op": {"const": "unwatch"}}}, "then": {"required": ["chat", "watch"]}},
         {"if": {"properties": {"op": {"const": "typing"}}}, "then": {"required": ["chat"]}},
@@ -203,6 +205,17 @@
       "properties": {
         "data": {"description": "The MP3's bytes, in base64.", "type": "string", "minLength": 1, "contentEncoding": "base64"},
         "mimeType": {"type": "string", "const": "audio/mpeg"}
+      },
+      "required": ["data", "mimeType"],
+      "additionalProperties": false
+    },
+    "Video": {
+      "description": "A video in a post, to play.",
+      "type": "object",
+      "properties": {
+        "data": {"description": "The MP4's bytes, in base64.", "type": "string", "minLength": 1, "contentEncoding": "base64"},
+        "mimeType": {"type": "string", "const": "video/mp4"},
+        "name": {"description": "Its file's name, without an extension, where the network shows one; left out, it is video.", "type": "string"}
       },
       "required": ["data", "mimeType"],
       "additionalProperties": false

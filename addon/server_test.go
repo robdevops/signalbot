@@ -3,6 +3,7 @@ package addon
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -33,7 +34,7 @@ func start(t *testing.T, s *Server) *client {
 	go func() { c.done <- s.Run(context.Background(), inR, outW); outW.Close() }()
 	go func() {
 		sc := bufio.NewScanner(outR)
-		sc.Buffer(nil, 4<<20)
+		sc.Buffer(nil, 16<<20)
 		for sc.Scan() {
 			line := json.RawMessage(append([]byte(nil), sc.Bytes()...))
 			if !json.Valid(line) {
@@ -870,5 +871,68 @@ func TestLog(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("no log line")
 		}
+	}
+}
+
+// A post's video goes to a bot that offered to take one, up to the size it
+// said, on a page alone if it is larger than a page; Queue refuses a
+// larger one, and one restored for a bot that takes less goes without it.
+func TestVideo(t *testing.T) {
+	video := func(n int) *Video {
+		return &Video{Data: base64.StdEncoding.EncodeToString(make([]byte, n)), MimeType: "video/mp4"}
+	}
+	for n := range 5 {
+		if got := video(n).size(); got != n {
+			t.Errorf("a video of %d bytes is counted as %d", n, got)
+		}
+	}
+	s := New(Config{Name: "game"})
+	c := start(t, s)
+	offer := func(n int) {
+		c.result("initialize", map[string]any{"protocolVersion": Protocol, "capabilities": map[string]any{
+			"experimental": map[string]any{KeyAddon: Capability{Version: Version, Network: "signal", Video: n}}}}, nil)
+	}
+	read := func(cursor string) (p Page) {
+		var r struct{ Contents []resourceContent }
+		c.result("resources/read", uriParams{OutboxURI + "/" + cursor}, &r)
+		if err := json.Unmarshal([]byte(r.Contents[0].Text), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	initialize(c, "signal")
+	if s.Video() != 0 || s.Queue(Op{Op: "post", Chat: "c_one", Text: "hi", Video: video(1)}) == nil {
+		t.Errorf("an older bot takes %d bytes, or a video was queued for it", s.Video())
+	}
+	const most = 4 << 20
+	offer(most)
+	if s.Video() != most || s.Queue(Op{Op: "post", Chat: "c_one", Video: video(most + 1)}) == nil {
+		t.Errorf("the bot takes %d bytes, or a video over it was queued", s.Video())
+	}
+	if err := s.Queue(Op{Op: "post", Chat: "c_one", Text: "before"}, Op{Op: "post", Chat: "c_one", Text: "the video", Video: video(most)},
+		Op{Op: "post", Chat: "c_one", Text: "after"}); err != nil {
+		t.Fatal(err)
+	}
+	held := s.Outbox()
+	p := read("0")
+	if len(p.Ops) != 1 || p.Ops[0].Text != "before" || !p.More {
+		t.Fatalf("first page: %d ops, more %v", len(p.Ops), p.More)
+	}
+	if p = read(p.Cursor); len(p.Ops) != 1 || p.Ops[0].Video == nil || p.Ops[0].Video.size() != most || !p.More {
+		t.Fatalf("the video's page: %d ops, more %v", len(p.Ops), p.More)
+	}
+	if p = read(p.Cursor); len(p.Ops) != 1 || p.Ops[0].Text != "after" || p.More {
+		t.Fatalf("last page: %d ops, more %v", len(p.Ops), p.More)
+	}
+
+	s = New(Config{Name: "game"})
+	s.Restore(held)
+	c = start(t, s)
+	initialize(c, "signal")
+	if p = read("0"); len(p.Ops) != 3 || p.Ops[1].Video != nil || p.Ops[1].Text != "the video" {
+		t.Errorf("restored for an older bot: %d ops, a video %v", len(p.Ops), len(p.Ops) > 1 && p.Ops[1].Video != nil)
+	}
+	if s.Outbox()[1].Op.Video == nil {
+		t.Error("the outbox lost the video")
 	}
 }

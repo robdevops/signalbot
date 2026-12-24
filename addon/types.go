@@ -12,7 +12,9 @@
 package addon
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -95,6 +97,12 @@ type Capability struct {
 	// bot without it (older) drops an edit op, so send one only to a bot
 	// that offers it (Server.Edits).
 	Edits bool `json:"edits,omitempty"`
+	// Video is the bot's: a post may have a video (Op.Video), and this is
+	// the largest it takes, in bytes, before base64; on several networks,
+	// the largest any of them does. A bot without it (older) takes none,
+	// so send one only to a bot that offers it, and only if it fits
+	// (Server.Video).
+	Video int `json:"video,omitempty"`
 	// Reload is the addon's: it takes MethodReload (Config.Reload).
 	Reload bool `json:"reload,omitempty"`
 }
@@ -344,6 +352,11 @@ type Op struct {
 	Watch   string  `json:"watch,omitempty"`   // the ID of the watch an unwatch ends, or whose answer a buttons op is for (or Post)
 	ReplyTo string  `json:"replyTo,omitempty"` // a post's: the ID of an earlier post of the addon's in the same chat, which it is sent as a reply to
 	Audio   *Audio  `json:"audio,omitempty"`   // a post's: one clip to play, MP3, at most 2 MB
+	// Video is a post's: one video to play, with Text as its caption where
+	// that fits. Send it only to a bot whose Capability has Video, and
+	// only if it is no larger than that. If the chat's network won't take
+	// it, the post goes without it, so Text shouldn't count on it.
+	Video *Video `json:"video,omitempty"`
 	// Post is a reaction's, in place of Ref: the ID of an earlier post of
 	// the addon's in Chat, as ReplyTo names it, so the bot reacts to its
 	// own message, such as ⏰ on a question whose time runs out. Or a
@@ -428,6 +441,19 @@ const (
 type Audio struct {
 	Data     string `json:"data"`     // base64
 	MimeType string `json:"mimeType"` // "audio/mpeg"
+}
+
+// Video is a video in a post, sent to play in the chat.
+type Video struct {
+	Data     string `json:"data"`           // base64
+	MimeType string `json:"mimeType"`       // "video/mp4"
+	Name     string `json:"name,omitempty"` // its file's name, without an extension, where the network shows one; "" is "video"
+}
+
+// size is v's size in bytes, before base64.
+func (v *Video) size() int {
+	pad := len(v.Data) - len(strings.TrimRight(v.Data, "="))
+	return base64.StdEncoding.DecodedLen(len(v.Data)) - pad
 }
 
 // Image is an image in a post.
