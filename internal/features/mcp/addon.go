@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ext "github.com/robdevops/signalbot/addon"
@@ -320,6 +321,7 @@ type addon struct {
 	changed  func()                // its saved state changed: save it soon, without waiting
 	dirty    chan struct{}         // its outbox has news: read it
 	up       chan struct{}         // it has started again
+	reloads  atomic.Bool           // it takes ext.MethodReload
 	settled  chan struct{}         // its posts read from the outbox have all been sent or dropped
 	matches  chan match            // matched messages, for the watch worker
 	posts    *limiter              // its posts, per chat

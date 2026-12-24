@@ -65,6 +65,7 @@ type Host struct {
 	life      context.Context   // what Go passes; ended by Stop
 	end       context.CancelFunc
 	running   sync.WaitGroup
+	reloads   []func(context.Context)
 }
 
 // Timer is a timer a feature set.
@@ -541,6 +542,16 @@ func (h *Host) Go(fn func(context.Context)) {
 	}
 	ctx := h.life
 	h.running.Go(func() { fn(ctx) })
+}
+
+// OnReload registers fn for Reload.
+func (h *Host) OnReload(fn func(context.Context)) { h.reloads = append(h.reloads, fn) }
+
+// Reload runs the OnReload hooks, as the core does on SIGHUP.
+func (h *Host) Reload(ctx context.Context) {
+	for _, fn := range h.reloads {
+		fn(ctx)
+	}
 }
 
 // Stop ends the ctx of what runs with Go, as the core does when the bot

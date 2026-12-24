@@ -18,7 +18,8 @@
         "reports": {"description": "The bot's: a post op may name a report tool (Op's report), called once the post has been sent, or won't be. A bot without it ignores report, so send one only to a bot that offers it.", "type": "boolean"},
         "dmFromGroups": {"description": "The bot's, offered only to an addon whose block has dm_from_groups: a group direct command's or press's context may carry the sender's DM (dm) and the network's DM link (dmLink).", "type": "boolean"},
         "keyboard": {"description": "The bot's: a network of its shows a DM's reply keyboard (Telegram), which a post op may set (keyboard).", "type": "boolean"},
-        "edits": {"description": "The bot's: it takes edit ops, which replace the text of an earlier post in place, and each call's context says what its chat's network can edit and show (edit, editLimit, editWindow, styles). A bot without it drops edit ops, so send one only to a bot that offers it.", "type": "boolean"}
+        "edits": {"description": "The bot's: it takes edit ops, which replace the text of an earlier post in place, and each call's context says what its chat's network can edit and show (edit, editLimit, editWindow, styles). A bot without it drops edit ops, so send one only to a bot that offers it.", "type": "boolean"},
+        "reload": {"description": "The addon's: it takes the request io.github.robdevops.signalbot/reload, which the bot makes when it is itself told to reload (systemctl reload), to read again what it keeps. The request has no params, and its result is an empty object once the reload is done.", "type": "boolean"}
       },
       "required": ["version"]
     },

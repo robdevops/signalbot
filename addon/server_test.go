@@ -205,6 +205,31 @@ func TestInitializeAndTools(t *testing.T) {
 	}
 }
 
+// An addon with Reload offers it, runs it when the bot asks, and answers
+// once it is done; one without neither offers nor takes it.
+func TestReload(t *testing.T) {
+	var fail error
+	ran := 0
+	c := start(t, New(Config{Name: "game", Version: "1", Reload: func(context.Context) error { ran++; return fail }}))
+	r := initialize(c, "signal")
+	if caps, _ := json.Marshal(r["capabilities"]); !strings.Contains(string(caps), `"`+KeyAddon+`":{"reload":true,"version":1}`) {
+		t.Fatalf("capabilities %s", caps)
+	}
+	c.result(MethodReload, nil, nil)
+	if ran != 1 {
+		t.Fatalf("ran %d times", ran)
+	}
+	fail = errors.New("Alice's file broke")
+	if resp, _ := c.reply(c.request(MethodReload, nil)); resp.Error == nil || resp.Error.Code != codeInternal || strings.Contains(resp.Error.Message, "Alice") {
+		t.Errorf("failed reload %+v", resp)
+	}
+	none := start(t, New(Config{Name: "game", Version: "1"}))
+	initialize(none, "signal")
+	if resp, _ := none.reply(none.request(MethodReload, nil)); resp.Error == nil || resp.Error.Code != codeNoMethod {
+		t.Errorf("reload not offered %+v", resp)
+	}
+}
+
 // With no Version, an addon says the one go build stamped, never nothing.
 func TestBuildVersion(t *testing.T) {
 	if v := New(Config{Name: "game"}).cfg.Version; v == "" || v != buildVersion() {

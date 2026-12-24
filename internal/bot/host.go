@@ -224,6 +224,8 @@ func (b *Bot) CallAPI(ctx context.Context, path string, body map[string]any) (js
 // budget.
 var errOverBudget = errors.New("the chat has reached its daily budget")
 
+func (b *Bot) OnReload(fn func(context.Context)) { b.reloads = append(b.reloads, fn) }
+
 func (b *Bot) Go(fn func(context.Context)) {
 	b.running.Go(func() { fn(b.ctx) })
 }

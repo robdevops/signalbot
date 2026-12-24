@@ -44,6 +44,7 @@ func (n *stubNet) got() []string {
 func (n *stubNet) Name() string       { return n.name }
 func (n *stubNet) BotName() string    { return n.name + "bot" }
 func (n *stubNet) Caps() feature.Caps { return n.caps }
+func (n *stubNet) Reload()            { n.log("reload") }
 func (n *stubNet) Watch(Watch)        { n.log("watch") }
 func (n *stubNet) Run(ctx context.Context, handle func(Received)) {
 	n.log("run")
@@ -119,6 +120,22 @@ func TestJoin(t *testing.T) {
 	b := &Bot{net: j, cfg: &config.Config{Model: "p/m", Intro: "I am {name}"}}
 	if n := b.Net(feature.Chat{User: "z9"}); n.Name != "z" || n.Bot != "zbot" || !n.Caps.Buttons || n.Intro != "I am zbot" {
 		t.Errorf("Net %+v", n)
+	}
+}
+
+// A reload reaches every network that takes one, then each feature's hook;
+// none does once the bot is stopping.
+func TestBotReload(t *testing.T) {
+	a, z := &stubNet{name: "a"}, &stubNet{name: "z"}
+	b := &Bot{net: Join(a, z), ctx: context.Background()}
+	ran := 0
+	b.OnReload(func(context.Context) { ran++ })
+	b.OnReload(func(context.Context) { ran++ })
+	b.Reload()
+	b.closing.Store(true)
+	b.Reload()
+	if !slices.Equal(a.got(), []string{"reload"}) || !slices.Equal(z.got(), []string{"reload"}) || ran != 2 {
+		t.Fatalf("a %q, z %q, hooks %d", a.got(), z.got(), ran)
 	}
 }
 

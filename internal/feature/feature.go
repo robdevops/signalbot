@@ -455,6 +455,9 @@ type Host interface {
 	// that takes it (ok) wins; its answer, if not "", is shown to the
 	// presser for a moment.
 	OnPress(func(context.Context, Press) (answer string, ok bool))
+	// OnReload runs fn each time the bot is told to reload (SIGHUP), one
+	// reload at a time, so it may block. ctx ends when the bot stops.
+	OnReload(fn func(ctx context.Context))
 	// Command registers /name: an addressed message whose text is "/name"
 	// or "/name args", the name in any case, gets fn's Action. A name is 1
 	// to 32 lowercase letters, digits, _ or -, and is refused if another

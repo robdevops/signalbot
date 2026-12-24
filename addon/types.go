@@ -25,6 +25,12 @@ const (
 	OutboxURI = "signalbot://outbox"
 )
 
+// MethodReload is the request the bot makes of an addon that offers
+// Capability.Reload when it is itself told to reload (systemctl reload):
+// read again what you keep. It has no params, and its result is an empty
+// object once the reload is done; the addon logs what it found.
+const MethodReload = Vendor + "reload"
+
 // The extension's keys: the capability both sides offer in initialize, and
 // the _meta keys on a call (the context), a tool (who may call it), a
 // result (a watch to start, a reaction to put on the message, buttons
@@ -55,7 +61,7 @@ const (
 
 // Capability is the extension's entry in capabilities.experimental under
 // KeyAddon. The bot offers its chat network and what it can do; an addon
-// answers with the version alone.
+// answers with the version, and Reload if it can.
 type Capability struct {
 	Version        int      `json:"version"`
 	Network        string   `json:"network,omitempty"`        // the bot's chat network, as it names itself: "signal", "telegram"; on several, the first
@@ -89,6 +95,8 @@ type Capability struct {
 	// bot without it (older) drops an edit op, so send one only to a bot
 	// that offers it (Server.Edits).
 	Edits bool `json:"edits,omitempty"`
+	// Reload is the addon's: it takes MethodReload (Config.Reload).
+	Reload bool `json:"reload,omitempty"`
 }
 
 // The text styles a network may show from a post's Markdown

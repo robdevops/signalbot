@@ -292,6 +292,9 @@ func (c *Client) loadNames(ctx context.Context, env *envelope) {
 	}
 }
 
+// Reload loads the contact list again (bot.Reloader).
+func (c *Client) Reload() { c.refreshSoon() }
+
 // refreshSoon loads the contact list as soon as the rate limit allows. A
 // burst of calls folds into one load and one timer.
 func (c *Client) refreshSoon() {

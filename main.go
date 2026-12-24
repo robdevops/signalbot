@@ -31,6 +31,18 @@ func buildVersion() string {
 // of the bot and gives the exit status, such as "signalbot addon list".
 var commands = map[string]func(args []string) int{}
 
+// reloadSignals gets each SIGHUP (systemctl reload), one waiting at most.
+// With a terminal, SIGHUP means it was closed, and still stops the bot.
+func reloadSignals() <-chan os.Signal {
+	c := make(chan os.Signal, 1)
+	if tty, err := os.Open("/dev/tty"); err == nil {
+		tty.Close()
+		return c
+	}
+	ossignal.Notify(c, syscall.SIGHUP)
+	return c
+}
+
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "-version" || os.Args[1] == "--version") {
 		fmt.Println("signalbot", buildVersion())
@@ -44,6 +56,7 @@ func main() {
 		return
 	}
 	logx.Init()
+	reloads := reloadSignals() // before anything slow, so a reload during startup waits rather than stops the bot
 	logx.Noticef("signalbot %s starting", buildVersion())
 	cfg := config.Load()
 	cfg.Version = buildVersion()
@@ -71,6 +84,11 @@ func main() {
 		logx.Noticef("shutting down: finishing replies in flight")
 		b.Shutdown(8 * time.Second) // under Docker's default 10s stop timeout
 		closeConn()
+	}()
+	go func() {
+		for range reloads {
+			b.Reload()
+		}
 	}()
 	b.Run()
 	logx.Noticef("stopped")

@@ -17,6 +17,9 @@ EnvironmentFile=/etc/signalbot.env
 #LoadCredential=mcp.d:/etc/signalbot/mcp.d
 #Environment=MCP_CONFIG=%d/mcp.d_*.json
 ExecStart=/usr/local/bin/signalbot
+# systemctl reload: the contact names, and the add-ons that can. The settings
+# above are read only at a restart.
+ExecReload=/bin/kill -HUP $MAINPID
 # The bot's saved state: /var/lib/private/signalbot, as $STATE_DIRECTORY
 StateDirectory=signalbot
 Restart=on-failure

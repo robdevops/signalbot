@@ -139,6 +139,7 @@ type Bot struct {
 	stores     []string          // the names of the saved states features opened
 	events     []func(context.Context, feature.Event) string
 	presses    []func(context.Context, feature.Press) (string, bool)
+	reloads    []func(context.Context)
 	pass       feature.PassHooks // OnPassed's; Passed nil: none
 	now        func() time.Time  // the clock history and the budget go by
 	keys       *keyboards        // each DM's reply keyboard
@@ -206,6 +207,23 @@ func (b *Bot) Run() {
 	b.net.Run(b.ctx, b.handle)
 	b.stopTimers()
 	b.running.Wait()
+}
+
+// Reload has the networks load again what they keep, then runs the
+// features' OnReload hooks, and waits for them. Settings from the
+// environment stay as they were at startup.
+func (b *Bot) Reload() {
+	if b.closing.Load() {
+		return
+	}
+	logx.Noticef("reloading: contact names and add-ons (settings are read only at startup)")
+	if r, ok := b.net.(Reloader); ok {
+		r.Reload()
+	}
+	for _, fn := range b.reloads {
+		fn(b.ctx)
+	}
+	logx.Noticef("reload done")
 }
 
 // Shutdown stops the timers and new work, and waits up to d for the work in

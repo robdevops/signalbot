@@ -73,14 +73,15 @@ var addonTools = map[string]string{
 
 // TestAddonProcess is not a real test: run as a subprocess with the
 // argument "addon" (or "plain", which doesn't speak the extension, or
-// "sleep", a process it starts that only sleeps), it is a stdio MCP server
+// "reload" or "badreload", an addon that takes a reload, or refuses the
+// one it gets, or "sleep", a process it starts that only sleeps), it is a stdio MCP server
 // with addonTools and an outbox (see fakeOutbox). It answers calls at
 // once, each on its own, echoes every line it gets to stderr, and exits
 // when its stdin closes.
 func TestAddonProcess(t *testing.T) {
 	mode := flag.Arg(0)
 	switch mode {
-	case "addon", "plain":
+	case "addon", "plain", "reload", "badreload":
 	case "sleep":
 		time.Sleep(time.Hour)
 		os.Exit(0)
@@ -130,8 +131,11 @@ func TestAddonProcess(t *testing.T) {
 		switch req.Method {
 		case "initialize":
 			caps := `{"tools":{}}`
-			if mode == "addon" && p.Caps.Experimental[ext.KeyAddon].Version == 1 { // only if offered
+			if mode != "plain" && p.Caps.Experimental[ext.KeyAddon].Version == 1 { // only if offered
 				caps = `{"tools":{},"resources":{"subscribe":true},"experimental":{"io.github.robdevops.signalbot/addon":{"version":1}}}`
+				if mode != "addon" {
+					caps = strings.Replace(caps, `"version":1`, `"version":1,"reload":true`, 1)
+				}
 			}
 			reply(id, `"result":{"protocolVersion":"`+protocol+`","capabilities":`+caps+`,"serverInfo":{"name":"game","title":"Game","version":"1"}}`)
 		case "tools/list":
@@ -193,6 +197,13 @@ func TestAddonProcess(t *testing.T) {
 					reply(id, text("called "+p.Name))
 				}
 			}()
+		case ext.MethodReload:
+			fakeLog("reload in " + mode)
+			if mode == "badreload" {
+				reply(id, `"error":{"code":-32603,"message":"Bob's file broke"}`)
+				continue
+			}
+			reply(id, `"result":{}`)
 		case "resources/subscribe":
 			fakeLog("subscribed")
 			reply(id, `"result":{}`)

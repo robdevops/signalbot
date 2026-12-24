@@ -204,6 +204,7 @@ func Register(h feature.Host) error {
 				logx.Errorf("addons' DM passes are off: %v", err)
 			}
 		}
+		h.OnReload(k.reload)
 		h.Go(k.run)
 	}
 	return nil
@@ -456,6 +457,7 @@ type handshake struct {
 	version      string // the version it says it is; "" if none
 	addon        bool   // it speaks signalbot's extension, at the bot's version
 	subscribe    bool   // it takes resource subscriptions
+	reload       bool   // an addon that takes ext.MethodReload
 }
 
 // botInfo is what the bot tells a server of itself in the handshake.
@@ -518,6 +520,7 @@ func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 		title:        txt.SafeName(cmp.Or(r.ServerInfo.Title, r.ServerInfo.Name)),
 		version:      txt.Clamp(txt.SafeName(r.ServerInfo.Version), 60),
 		addon:        addon,
+		reload:       addon && offered.Reload,
 		subscribe:    r.Capabilities.Resources.Subscribe,
 	}, c.notify(ctx, "notifications/initialized", nil)
 }

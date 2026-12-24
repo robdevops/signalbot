@@ -41,6 +41,12 @@ type Config struct {
 	// Outbox(). It isn't called for Queue: Queue's caller knows to save. It
 	// can run on several goroutines at once, so saving must allow that.
 	Changed func()
+	// Reload, if set, reads again what the addon keeps, such as its data
+	// files, when the bot is told to reload (systemctl reload); the addon
+	// then says so to the bot. It runs one at a time, beside calls. ctx
+	// ends if the bot stops waiting, after 10 minutes. The bot logs whether
+	// it failed but not the error's text: say what was found with Log.
+	Reload func(ctx context.Context) error
 }
 
 // Server is an addon's side of the protocol, on stdin and stdout: MCP's
@@ -51,6 +57,8 @@ type Server struct {
 	tools map[string]Tool
 	nonce string        // this run's, in each outbox cursor, op ID and request ID
 	dirty chan struct{} // the outbox gained ops: tell the bot
+
+	reloading sync.Mutex // held while cfg.Reload runs
 
 	mu           sync.Mutex
 	network      string
@@ -814,9 +822,20 @@ func (s *Server) methods() map[string]handler {
 			s.sampling = p.Capabilities.Sampling != nil
 			s.mu.Unlock()
 			r := initializeResult{ProtocolVersion: Protocol, ServerInfo: serverInfo{Name: s.cfg.Name, Title: s.cfg.Title, Version: s.cfg.Version}}
-			r.Capabilities.Experimental = map[string]Capability{KeyAddon: {Version: Version}}
+			r.Capabilities.Experimental = map[string]Capability{KeyAddon: {Version: Version, Reload: s.cfg.Reload != nil}}
 			r.Capabilities.Resources.Subscribe = true
 			return r, nil
+		},
+		MethodReload: func(ctx context.Context, _ json.RawMessage) (any, error) {
+			if s.cfg.Reload == nil {
+				return nil, &rpcError{codeNoMethod, "method not found"}
+			}
+			s.reloading.Lock()
+			defer s.reloading.Unlock()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return struct{}{}, s.cfg.Reload(ctx)
 		},
 		"ping": func(context.Context, json.RawMessage) (any, error) { return struct{}{}, nil },
 		"tools/list": func(context.Context, json.RawMessage) (any, error) {

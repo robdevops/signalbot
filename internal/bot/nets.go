@@ -69,6 +69,12 @@ type Nester interface {
 	Within(chat feature.Chat) string
 }
 
+// Reloader is a Network that keeps something it can load again, for
+// Bot.Reload, such as Signal's contact list. It never blocks.
+type Reloader interface {
+	Reload()
+}
+
 // joined is several networks as one: each chat's calls go to the network
 // that owns it, and Run, Watch and WaitID go to all of them. Its Name,
 // BotName and Prompt are the first network's, and Caps what any of them
@@ -109,6 +115,14 @@ func (j *joined) Run(ctx context.Context, handle func(Received)) {
 func (j *joined) Watch(w Watch) {
 	for _, n := range j.all {
 		n.Watch(w)
+	}
+}
+
+func (j *joined) Reload() {
+	for _, n := range j.all {
+		if r, ok := n.(Reloader); ok {
+			r.Reload()
+		}
 	}
 }
 

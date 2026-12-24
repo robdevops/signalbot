@@ -38,6 +38,7 @@ const (
 // it takes subscriptions, then reads the outbox, for anything sent while
 // the bot wasn't listening.
 func (a *addon) ready(ctx context.Context, hs handshake) {
+	a.reloads.Store(hs.reload)
 	select {
 	case a.up <- struct{}{}:
 	default:
