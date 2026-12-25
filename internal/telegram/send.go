@@ -23,6 +23,7 @@ import (
 const (
 	maxChars   = 4096 // a message's limit, in UTF-16 units
 	maxCaption = 1024 // a photo caption's
+	maxAlbum   = 10   // the photos of an album: "must include 2-10 items"
 	// maxReply caps a whole reply, so one request can't fan out into many
 	// messages.
 	maxReply  = 8000
@@ -166,7 +167,12 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 	}
 	if len(pics) > 0 && !asSticker {
 		var caption *mdstyle.Text
-		if u := mdstyle.UTF16At(t.Runes); u[len(t.Runes)] <= maxCaption && len(t.Runes) > 0 {
+		if len(pics) > 1 && markup(ch, mk) != nil && !mk.KeyboardIfStale {
+			// An album takes no markup: it goes with the text, after it.
+			if len(t.Runes) == 0 {
+				t.Add([]rune("·"), 0)
+			}
+		} else if u := mdstyle.UTF16At(t.Runes); u[len(t.Runes)] <= maxCaption && len(t.Runes) > 0 {
 			c := t
 			caption = &c
 		}
@@ -378,7 +384,7 @@ func utf16Slice(rs []rune, u []int, start, n int) []rune {
 // with rm as one photo's reply_markup if not nil (an album takes none), and
 // returns the IDs of the messages sent.
 func (c *Client) sendPhotos(ctx context.Context, ch feature.Chat, pics []feature.Picture, caption *mdstyle.Text, known map[string]string, replyTo int64, silent bool, rm any) ([]int64, error) {
-	pics = pics[:min(len(pics), 10)] // an album's limit
+	pics = pics[:min(len(pics), maxAlbum)]
 	files := map[string][]byte{}
 	for i, p := range pics {
 		files["p"+strconv.Itoa(i)] = p.Data

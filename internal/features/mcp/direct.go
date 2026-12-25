@@ -26,10 +26,15 @@ const (
 	// maxAnswer caps a direct command's answer, in runes: the most any
 	// network sends as one reply (its maxReply), split into messages there.
 	maxAnswer = 8000
-	// An addon's answer or post has at most maxAddonPictures pictures, of
-	// at most maxPictureBytes in all.
+	// Posts merged into one have at most maxAddonPictures pictures, of at
+	// most maxPictureBytes in all; so has any post on a network that tells
+	// no Caps.Pictures.
 	maxAddonPictures = 2
 	maxPictureBytes  = 2 << 20
+	// maxGalleryBytes is the most one post's or answer's pictures may be in all: 20
+	// phone photos, at the 300 KB of a large one. Their number is the
+	// network's (Caps.Pictures).
+	maxGalleryBytes = 6 << 20
 )
 
 // directTimeout is how long a direct call may take, unless its command sets
@@ -103,7 +108,7 @@ func (a *addon) direct(ctx context.Context, m feature.Message, name string, c ch
 		// the chat's reply watches, and for presses of its buttons, which
 		// are under its last message.
 		pics := w != nil && len(act.Pictures) > 0
-		kept := pressPost{Chat: m.Chat, Tool: tool, Text: act.Answer, Pics: len(act.Pictures) > 0}
+		kept := pressPost{Chat: m.Chat, Tool: tool, Text: act.Answer}
 		if r.Meta.Watch != nil {
 			kept.Watch = r.Meta.Watch.ID // the addon's name for it, even if refused
 		}
@@ -115,7 +120,8 @@ func (a *addon) direct(ctx context.Context, m feature.Message, name string, c ch
 				a.replied(m.Chat, sent)
 			}
 			if !dropped && len(sent) > 0 && tool != "" {
-				kept.Sent, kept.Single = sent[len(sent)-1], len(sent) == 1
+				after := a.textAfter(m.Chat, act.Answer, act.Pictures, sent)
+				kept.Sent, kept.Single, kept.Pics = sent[len(sent)-1], len(sent) == 1 || after, len(act.Pictures) > 0 && !after
 				a.keepPress(kept)
 			}
 		}
@@ -176,7 +182,13 @@ func (a *addon) action(log logx.L, chat feature.Chat, r toolResult) feature.Acti
 		}
 	}
 	text := strings.TrimSpace(strings.Join(parts, "\n"))
-	return feature.Action{Answer: txt.Clamp(a.fill(chat, text), maxAnswer), Pictures: a.pictures(log, images)}
+	return feature.Action{Answer: txt.Clamp(a.fill(chat, text), maxAnswer), Pictures: a.pictures(log, chat, images)}
+}
+
+// textAfter reports whether sent, the messages of text and pics in chat, end
+// with one that is all of the text, on its own after an album.
+func (a *addon) textAfter(chat feature.Chat, text string, pics []feature.Picture, sent []int64) bool {
+	return len(pics) > 1 && a.host != nil && a.host.Net(chat).Caps.Album && text != "" && len(sent) == len(pics)+1
 }
 
 // What a sticker pack's ID and its key look like.
@@ -197,11 +209,17 @@ func (a *addon) stickerPack(log logx.L, p *ext.StickerPack) *feature.StickerPack
 	return &feature.StickerPack{ID: p.ID, Key: p.Key, Number: p.Number}
 }
 
-// pictures are images made safe: at most maxAddonPictures, of at most
-// maxPictureBytes in all. Those left out are counted in the log. One marked
+// pictures are images made safe: at most what chat's network shows in one
+// post, of at most maxGalleryBytes in all. Those left out are counted in the log. One marked
 // as a sticker is laid on dark grey, for wherever it goes as a picture, and
 // keeps its own bytes as the sticker.
-func (a *addon) pictures(log logx.L, images []ext.Image) []feature.Picture {
+func (a *addon) pictures(log logx.L, chat feature.Chat, images []ext.Image) []feature.Picture {
+	most, size := maxAddonPictures, maxPictureBytes
+	if a.host != nil {
+		if n := a.host.Net(chat).Caps.Pictures; n > 0 {
+			most, size = n, maxGalleryBytes
+		}
+	}
 	var pics []feature.Picture
 	total, left := 0, 0
 	for _, im := range images {
@@ -209,7 +227,7 @@ func (a *addon) pictures(log logx.L, images []ext.Image) []feature.Picture {
 		if err == nil {
 			data, err = img.Safe(data)
 		}
-		if err != nil || len(pics) == maxAddonPictures || total+len(data) > maxPictureBytes {
+		if err != nil || len(pics) == most || total+len(data) > size {
 			left++
 			continue
 		}
@@ -222,7 +240,7 @@ func (a *addon) pictures(log logx.L, images []ext.Image) []feature.Picture {
 		pics = append(pics, pic)
 	}
 	if left > 0 {
-		log.Warnf("MCP server %s: %d images left out: not images, or past %d images or %d MB", a.server, left, maxAddonPictures, maxPictureBytes>>20)
+		log.Warnf("MCP server %s: %d images left out: not images, or past %d images or %d MB", a.server, left, most, size>>20)
 	}
 	return pics
 }

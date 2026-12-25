@@ -155,8 +155,12 @@ func (c *Client) keepSent(chat feature.Chat, ts int64, kept []attachment) {
 // Buttons reports that Signal shows no Markup.
 func (c *Client) Caps() feature.Caps {
 	return feature.Caps{Edit: true, EditLimit: maxEdits, EditWindow: editWindow, Styles: feature.AllStyles,
-		StickerPacks: true, Video: feature.MaxVideo}
+		StickerPacks: true, Video: feature.MaxVideo, Pictures: maxPictures}
 }
+
+// maxPictures is the most attachments Signal's apps put in a message
+// (Desktop's composer, iOS's maxAllowedVisualMedia).
+const maxPictures = 32
 
 // Signal's apps show at most maxEdits edits of a message, and only within
 // editWindow of its sending.
@@ -267,7 +271,7 @@ func (c *Client) postWith(chat feature.Chat, text string, mentions, styles, atta
 		p["attachments"] = attachments
 	}
 	wait := sendTimeout
-	if slices.ContainsFunc(attachments, func(a string) bool { return strings.HasPrefix(a, videoType) }) {
+	if len(attachments) > feature.MaxPictures || slices.ContainsFunc(attachments, func(a string) bool { return strings.HasPrefix(a, videoType) }) {
 		wait = max(wait, videoTimeout)
 	}
 	return c.postParams(p, quote, wait)
@@ -302,7 +306,7 @@ func (c *Client) postParams(p map[string]any, quote int64, wait time.Duration) (
 // which takes longer with attachments.
 var sendTimeout = time.Minute
 
-// videoTimeout is sendTimeout with a video; tests shorten both.
+// videoTimeout is sendTimeout with a video, or a gallery's many pictures; tests shorten both.
 var videoTimeout = feature.VideoTimeout
 
 // React puts emoji on msg, as a reaction from the bot. The bot's own

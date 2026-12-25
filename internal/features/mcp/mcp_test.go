@@ -2550,7 +2550,7 @@ func TestReadLines(t *testing.T) {
 // Only an addon is told the bot takes videos, and only its lines may be
 // long enough for one.
 func TestVideoOffered(t *testing.T) {
-	for _, self := range []botInfo{{}, {addon: true, video: 20 << 20}, {addon: true, video: 20 << 20, editVideo: true}} {
+	for _, self := range []botInfo{{}, {addon: true, video: 20 << 20}, {addon: true, video: 20 << 20, editVideo: true, pictures: 10}} {
 		var got struct {
 			Capabilities struct {
 				Experimental map[string]ext.Capability `json:"experimental"`
@@ -2563,6 +2563,9 @@ func TestVideoOffered(t *testing.T) {
 			}
 		})
 		initialize(context.Background(), c, self)
+		if v := got.Capabilities.Experimental[ext.KeyAddon]; v.MaxImages != self.pictures || (v.ImageBytes > 0) != (self.pictures > 0) {
+			t.Errorf("offered %d images of %d bytes, want %d", v.MaxImages, v.ImageBytes, self.pictures)
+		}
 		if v := got.Capabilities.Experimental[ext.KeyAddon]; v.Video != self.video || v.EditVideo != self.editVideo {
 			t.Errorf("offered %d, %v, want %d, %v", v.Video, v.EditVideo, self.video, self.editVideo)
 		}
@@ -2570,7 +2573,7 @@ func TestVideoOffered(t *testing.T) {
 	if n := (&stdioConn{}).lineLimit(); n != 4<<20 {
 		t.Errorf("a plain server's lines: %d", n)
 	}
-	if n := (&stdioConn{bot: botInfo{video: 20 << 20}}).lineLimit(); n < 20<<20*4/3+4<<20 {
+	if n := (&stdioConn{bot: botInfo{addon: true, video: 20 << 20, pictures: 10}}).lineLimit(); n < (20<<20+maxGalleryBytes)*4/3+4<<20 {
 		t.Errorf("an addon's lines: %d", n)
 	}
 }

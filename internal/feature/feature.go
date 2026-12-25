@@ -268,6 +268,8 @@ type Caps struct {
 	EditLimit    int           // how many times a message may be edited; 0 for no limit
 	EditWindow   time.Duration // how long after it is sent a message may be edited; 0 for no limit
 	Caption      int           // the longest text one picture carries in its own message, in UTF-16 units; 0 for no limit
+	Pictures     int           // the most pictures one post shows together
+	Album        bool          // several pictures are a message each, their post's buttons under its text in one after them
 	Stickers     bool          // a lone picture with Sticker goes as a sticker
 	StickerPacks bool          // a lone picture with Sticker and Pack goes as that pack's sticker
 	Text         int           // the longest text that goes out as one message, in UTF-16 units, before it is split; 0 if a reply is never split

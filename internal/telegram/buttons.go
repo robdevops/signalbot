@@ -31,7 +31,7 @@ const maxVideo = 50_000_000
 
 // Buttons reports that Telegram shows a post's Markup.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, MaxButtons: maxButtons, ButtonRows: maxButtons, Keyboard: true, Silent: true, EditMedia: true, Edit: true, Caption: maxCaption, Stickers: true, Text: maxChars, Pin: true, Styles: feature.AllStyles, Video: maxVideo, EditVideo: true}
+	return feature.Caps{Buttons: true, MaxButtons: maxButtons, ButtonRows: maxButtons, Keyboard: true, Silent: true, EditMedia: true, Edit: true, Caption: maxCaption, Stickers: true, Text: maxChars, Pin: true, Styles: feature.AllStyles, Video: maxVideo, EditVideo: true, Pictures: maxAlbum, Album: true}
 }
 
 // pressed is a press as the core gets it: in a DM, only from someone

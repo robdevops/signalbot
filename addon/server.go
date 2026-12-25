@@ -2,6 +2,7 @@ package addon
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -73,6 +75,8 @@ type Server struct {
 	ogg          bool // the bot takes Ogg audio
 	video        int  // the largest video the bot takes, in bytes; 0 for none
 	editVideo    bool // a buttons op's video replaces the post's
+	maxImages    int  // the most images a post may have; 0 for an older bot
+	imageBytes   int  // the most they may be in all; 0 for an older bot
 	keyboard     bool // a network of the bot's shows a DM's reply keyboard
 	dmFromGroups bool // a group context may carry the sender's DM
 	subscribed   bool
@@ -137,12 +141,16 @@ type held struct {
 // holds as sent, well under the 4 MiB line the bot reads.
 const (
 	keepOps  = time.Hour
-	pageSize = 3 << 20 // a post whose video is larger has a page alone
+	pageSize = 3 << 20 // a post whose video or images are larger has a page alone
 )
 
-// MaxImages is the most images a post may have; the bot also caps them at
-// 2 MB in all.
-const MaxImages = 2
+// MaxImages is the most images a post may have on a bot that doesn't say
+// (Context.MaxImages, Server.MaxImages), and imageBytes the most they may
+// be in all there.
+const (
+	MaxImages  = 2
+	imageBytes = 2 << 20
+)
 
 // maxLine caps one incoming line. The bot's requests are small: a
 // command's arguments or one chat message; so are its answers to Sample,
@@ -326,6 +334,89 @@ func (s *Server) Video() int {
 	return s.video
 }
 
+// MaxImages is the most images a post may have on any of the bot's
+// networks, as it said in initialize; MaxImages for an older bot. Queue
+// refuses more. Decide per chat with Context.MaxImages, or Galleries.
+func (s *Server) MaxImages() int {
+	n, _ := s.imageLimits()
+	return n
+}
+
+// imageLimits are the most images a post may have, and the most they may
+// be in all, in bytes before base64.
+func (s *Server) imageLimits() (n, size int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cmp.Or(s.maxImages, MaxImages), cmp.Or(s.imageBytes, imageBytes)
+}
+
+// Galleries is post, whose images may be more than one post takes, as the
+// post ops that show them all, in order, to give Queue together: as few as
+// can be, each with at most most images (the chat's Context.MaxImages; 0,
+// an older bot's, is MaxImages) of no more bytes than the bot takes, and as
+// even in number as the bytes allow (12 at 10 are 6 and 6). The first has
+// ReplyTo. The last has the buttons,
+// keyboard, report and clips, and the text too if there are buttons or a
+// keyboard, so they stay together under the pictures; else the first has
+// the text, as the caption. An image too large for any post is on its own, and Queue
+// refuses it.
+func (s *Server) Galleries(most int, post Op) []Op {
+	_, size := s.imageLimits()
+	sets := split(post.Images, cmp.Or(most, MaxImages), size)
+	if len(sets) < 2 {
+		return []Op{post}
+	}
+	ops := make([]Op, len(sets))
+	for i, set := range sets {
+		o := Op{Op: post.Op, Chat: post.Chat, Silent: post.Silent}
+		if i == len(sets)-1 {
+			o = post
+			o.Text, o.ReplyTo = "", ""
+		}
+		o.Images = set
+		ops[i] = o
+	}
+	ops[0].ReplyTo = post.ReplyTo
+	if len(post.Buttons) > 0 || len(post.Keyboard) > 0 || post.NoKeyboard {
+		ops[len(ops)-1].Text = post.Text
+	} else {
+		ops[0].Text = post.Text
+	}
+	return ops
+}
+
+// split is images in order in the fewest sets of at most most images and
+// size bytes, as even in number as the bytes allow: the least sum of their
+// squares, the larger first.
+func split(images []Image, most, size int) (sets [][]Image) {
+	all := len(images)
+	cost, take := make([]int, all+1), make([]int, all) // of the images from each on
+	for i := all - 1; i >= 0; i-- {
+		cost[i] = math.MaxInt
+		for n := 1; n <= max(1, fitting(images[i:], most, size)); n++ {
+			// A set more costs more than any squares do.
+			if c := all*all + 1 + n*n + cost[i+n]; c <= cost[i] {
+				cost[i], take[i] = c, n
+			}
+		}
+	}
+	for i := 0; i < all; i += take[i] {
+		sets = append(sets, images[i:i+take[i]:i+take[i]])
+	}
+	return sets
+}
+
+// fitting is how many of images, from the first, are at most most, of at
+// most size bytes in all.
+func fitting(images []Image, most, size int) int {
+	for i, im := range images {
+		if size -= rawSize(im.Data); size < 0 || i == most {
+			return i
+		}
+	}
+	return len(images)
+}
+
 // DMFromGroups reports whether the bot said in initialize that a group
 // direct command's or press's context may carry the sender's DM
 // (Context.DM) and a group context the network's DM link
@@ -437,8 +528,9 @@ func (s *Server) settle(m message) {
 // Queue adds ops to the outbox, giving each its ID, and tells a subscribed
 // bot. The bot reads them when it can; save Outbox() afterwards to keep
 // them over a restart. It queues none, and says why, if one could never
-// reach the bot: a post with more than MaxImages images, a video larger
-// than the bot takes (Video), or an op too big for a page as it is sent.
+// reach the bot: a post with more images than the bot takes (MaxImages; see
+// Galleries), or larger ones, a video larger than it takes (Video), or an op
+// too big for a page as it is sent.
 func (s *Server) Queue(ops ...Op) error {
 	_, err := s.QueueIDs(ops...)
 	return err
@@ -448,10 +540,16 @@ func (s *Server) Queue(ops ...Op) error {
 // for a later post's ReplyTo or a reaction's Post.
 func (s *Server) QueueIDs(ops ...Op) (ids []string, err error) {
 	video, ogg, editVideo := s.Video(), s.Ogg(), s.EditVideo()
+	most, size := s.imageLimits()
 	for _, o := range ops {
 		text := sentSize(o)
 		if o.Video != nil {
 			text -= len(o.Video.Data) // it has a page of its own size (read)
+		}
+		if size > imageBytes { // so do more images than an older bot takes
+			for _, im := range o.Images {
+				text -= len(im.Data)
+			}
 		}
 		switch {
 		case o.Audio.ogg() && !ogg:
@@ -460,8 +558,10 @@ func (s *Server) QueueIDs(ops ...Op) (ids []string, err error) {
 			return nil, errors.New("the bot can't replace a post's video")
 		case o.Video != nil && o.Video.size() > video:
 			return nil, fmt.Errorf("a video is %d bytes; the most the bot takes is %d", o.Video.size(), video)
-		case len(o.Images) > MaxImages:
-			return nil, fmt.Errorf("a post has %d images; the most is %d", len(o.Images), MaxImages)
+		case len(o.Images) > most:
+			return nil, fmt.Errorf("a post has %d images; the most is %d", len(o.Images), most)
+		case size > imageBytes && fitting(o.Images, most, size) < len(o.Images):
+			return nil, fmt.Errorf("a post's images are over %d bytes, the most the bot takes", size)
 		case text > pageSize:
 			return nil, fmt.Errorf("an op is %d bytes as sent; the most is %d", text, pageSize)
 		}
@@ -864,6 +964,7 @@ func (s *Server) methods() map[string]handler {
 			s.noReasoning = addon.NoReasoning
 			s.reports = addon.Reports
 			s.edits = addon.Edits
+			s.maxImages, s.imageBytes = addon.MaxImages, addon.ImageBytes
 			s.ogg, s.video, s.editVideo = addon.Ogg, addon.Video, addon.EditVideo
 			s.keyboard = addon.Keyboard
 			s.dmFromGroups = addon.DMFromGroups
@@ -973,6 +1074,7 @@ func (s *Server) subscribe(raw json.RawMessage, on bool) (any, error) {
 // the ops up to it, which the bot has read; any other, such as one from
 // before a restart, gets everything still held.
 func (s *Server) read(cursor string) Page {
+	most, imageSize := s.imageLimits()
 	s.mu.Lock()
 	after, known := s.cursor(cursor)
 	now := s.cfg.Now()
@@ -994,6 +1096,8 @@ func (s *Server) read(cursor string) Page {
 		if h.Op.Video != nil && h.Op.Video.size() > s.video {
 			h.Op.Video = nil // restored, and this bot takes less, or none: a longer line than it reads would stop the addon
 		}
+		// Restored too, for a bot that took more than this one, an older one.
+		h.Op.Images = h.Op.Images[:fitting(h.Op.Images, most, imageSize)]
 		data := sentSize(h.Op)
 		if len(page.Ops) > 0 && size+data > pageSize {
 			page.More = true

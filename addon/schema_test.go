@@ -68,6 +68,9 @@ var wireTypes = map[string]reflect.Type{
 	"SampleResult":  reflect.TypeFor[SampleResult](),
 }
 
+// schemaImages is the most images a post has on any network (Signal).
+const schemaImages = 32
+
 // The schema and the Go types say the same: the same objects, each with
 // the same keys, the same keys required (those Go always writes), and the
 // same type for each.
@@ -164,8 +167,8 @@ func TestSchemaMatchesTypes(t *testing.T) {
 	if v := d["Capability"].(map[string]any)["properties"].(map[string]any)["version"].(map[string]any)["const"]; v != float64(Version) {
 		t.Errorf("the schema's version is %v; the package's %d", v, Version)
 	}
-	if n := d["Op"].(map[string]any)["properties"].(map[string]any)["images"].(map[string]any)["maxItems"]; n != float64(MaxImages) {
-		t.Errorf("the schema's most images is %v; the package's %d", n, MaxImages)
+	if n := d["Op"].(map[string]any)["properties"].(map[string]any)["images"].(map[string]any)["maxItems"]; n != float64(schemaImages) {
+		t.Errorf("the schema's most images is %v, not %d", n, schemaImages)
 	}
 	if title := schema(t)["title"].(string); !strings.Contains(title, Protocol) {
 		t.Errorf("the title %q doesn't name MCP %s", title, Protocol)
@@ -443,7 +446,7 @@ func TestSchemaSamples(t *testing.T) {
 		{"Capability", Capability{Version: Version, Network: "signal", Ogg: true}},
 		{"Op", Op{ID: "17", Op: "post", Chat: chatID, Video: &Video{Data: "bXA0", MimeType: "video/mp4", Name: "intro"}}},
 		{"Capability", Capability{Version: Version, Network: "signal", Video: 1 << 20}},
-		{"Capability", Capability{Version: Version, Network: "telegram", Video: 1 << 20, EditVideo: true}},
+		{"Capability", Capability{Version: Version, Network: "telegram", Video: 1 << 20, EditVideo: true, MaxImages: 10, ImageBytes: 6 << 20}},
 		{"Op", Op{ID: "18", Op: "buttons", Chat: chatID, Post: "17", Text: "The pond", Video: &Video{Data: "bXA0", MimeType: "video/mp4"}, Buttons: [][]Button{{{Label: "Next", Data: "next"}}}}},
 		{"Op", Op{ID: "3", Op: "react", Ref: refID, Emoji: "🎯"}},
 		{"Op", Op{ID: "4", Op: "unwatch", Chat: chatID, Watch: "r1"}},
@@ -516,7 +519,7 @@ func TestSchemaSamples(t *testing.T) {
 		{"Op", "an empty post", Op{ID: "1", Op: "post", Chat: chatID}},
 		{"Op", "a post of empty text", map[string]any{"id": "1", "op": "post", "chat": chatID, "text": " \n"}},
 		{"Op", "a post of no images", map[string]any{"id": "1", "op": "post", "chat": chatID, "images": []any{}}},
-		{"Op", "three images", Op{ID: "1", Op: "post", Chat: chatID, Images: slices.Repeat([]Image{{Data: "aGk=", MimeType: "image/png"}}, MaxImages+1)}},
+		{"Op", "too many images", Op{ID: "1", Op: "post", Chat: chatID, Images: slices.Repeat([]Image{{Data: "aGk=", MimeType: "image/png"}}, schemaImages+1)}},
 		{"Op", "an image without its type", map[string]any{"id": "1", "op": "post", "chat": chatID, "images": []any{map[string]any{"data": "aGk="}}}},
 		{"Op", "a reaction without an emoji", Op{ID: "1", Op: "react", Ref: refID}},
 		{"Op", "audio that isn't MP3 or Ogg", Op{ID: "1", Op: "post", Chat: chatID, Audio: &Audio{Data: "UklG", MimeType: "audio/wav"}}},

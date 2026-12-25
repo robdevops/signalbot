@@ -606,6 +606,46 @@ func TestSend(t *testing.T) {
 	}
 }
 
+// Three or more pictures without buttons are the files of one message, the
+// text its comment, whose ts Slack tells after; with buttons, or refused,
+// they are image blocks.
+func TestSendGallery(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client(t))
+	ch := feature.Chat{GroupID: "slack:" + channel}
+	pics := slices.Repeat([]feature.Picture{{Data: []byte("png")}}, 9)
+	f.results["files.info"] = `"file":{"shares":{"private":{"` + channel + `":[{"ts":"1700000200.000001"}]}}}`
+	sent := c.Send(ch, "The **garden**", pics, nil, 0, nil, feature.Markup{})
+	done := f.callsTo("files.completeUploadExternal")
+	if len(sent) != 1 || sent[0] != tsInt("1700000200.000001") || !c.sentByBot(channel, "1700000200.000001") || len(done) != 1 || len(f.callsTo("chat.postMessage")) != 0 {
+		t.Fatalf("sent %v, %d shares", sent, len(done))
+	}
+	if p := done[0].Params; len(p["files"].([]any)) != 9 || p["initial_comment"] != "The *garden*" || p["channel_id"] != channel {
+		t.Fatalf("shared %v", p)
+	}
+	f.results["files.info"] = "" // it doesn't say where
+	if sent = c.Send(ch, "", pics, nil, 0, nil, feature.Markup{}); len(sent) != 1 || len(f.callsTo("chat.postMessage")) != 0 {
+		t.Fatalf("sent %v", sent)
+	}
+	images := func(i int) int {
+		p := f.callsTo("chat.postMessage")
+		if len(p) != i+1 {
+			t.Fatalf("%d messages", len(p))
+		}
+		b, _ := json.Marshal(p[i].Params["blocks"])
+		return strings.Count(string(b), `"slack_file"`)
+	}
+	c.Send(ch, "The garden", pics, nil, 0, nil, feature.Markup{Buttons: [][]feature.Button{{{Label: "Go on", Data: "on"}}}})
+	if n := images(0); n != 9 {
+		t.Errorf("with buttons, %d image blocks", n)
+	}
+	f.fail("files.completeUploadExternal", "posting_to_channel_denied")
+	c.Send(ch, "The garden", pics, nil, 0, nil, feature.Markup{})
+	if n := images(1); n != 9 {
+		t.Errorf("refused, %d image blocks", n)
+	}
+}
+
 // A picture is named and typed as what its data is: a JPEG goes as .jpg.
 func TestSendJPEG(t *testing.T) {
 	f := newFake(t)

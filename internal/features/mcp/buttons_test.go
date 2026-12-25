@@ -517,6 +517,53 @@ func TestSwapVideo(t *testing.T) {
 	}
 }
 
+// A post has as many pictures as its chat's network shows together, and the
+// context says how many; where they are messages of their own, a buttons op
+// changes the text's message after them.
+func TestPostGallery(t *testing.T) {
+	var b bytes.Buffer
+	png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 4, 4)))
+	images := slices.Repeat([]ext.Image{{Data: base64.StdEncoding.EncodeToString(b.Bytes()), MimeType: "image/png"}}, 12)
+	next := [][]ext.Button{{{Label: "Go on", Data: "on"}}}
+	for _, tc := range []struct {
+		caps feature.Caps
+		want int
+	}{{feature.Caps{Pictures: 32}, 12}, {feature.Caps{Pictures: 10, Album: true, Buttons: true}, 10}, {feature.Caps{}, 2}} {
+		a, h := buttonAddon(&pressConn{result: `{"content":[]}`}, true)
+		h.Bot.Caps = tc.caps
+		a.cfg.Post = true
+		a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+		a.lease(inA)
+		chat := a.chatID(inA)
+		if c := a.context(said(inA, "alice-id", 1, "hi"), time.Unix(1, 0)); c.MaxImages != tc.caps.Pictures {
+			t.Errorf("the context says %d", c.MaxImages)
+		}
+		a.apply(ext.Op{ID: "1", Op: "post", Chat: chat, Text: "The garden", Images: images, Buttons: next, OnPress: "press"})
+		p := h.Posts()[0]
+		if len(p.Pictures) != tc.want {
+			t.Errorf("%+v: %d pictures", tc.caps, len(p.Pictures))
+		}
+		var res toolResult
+		content := strings.TrimSuffix(strings.Repeat(`{"type":"image","data":"`+images[0].Data+`"},`, 12), ",")
+		if err := json.Unmarshal([]byte(`{"content":[`+content+`]}`), &res); err != nil {
+			t.Fatal(err)
+		}
+		if act := a.action(logx.L{}, inA, res); len(act.Pictures) != tc.want {
+			t.Errorf("%+v: an answer has %d pictures", tc.caps, len(act.Pictures))
+		}
+		if !tc.caps.Album {
+			continue
+		}
+		p.OnSent([]int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, false)
+		if why := a.apply(ext.Op{ID: "2", Op: "buttons", Chat: chat, Post: "1", Buttons: next}); why != "" {
+			t.Fatal(why)
+		}
+		if posts := h.Posts(); len(posts) != 2 || posts[1].Edit != 11 || posts[1].Text != "The garden" {
+			t.Fatalf("the buttons' change %+v", posts[1:])
+		}
+	}
+}
+
 // A picture marked as a sticker goes as one where the chat's network has
 // them, on its own, and its buttons are those of the text after it, which a
 // buttons op can change; elsewhere it is laid on dark grey, a picture like

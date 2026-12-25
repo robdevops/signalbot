@@ -209,9 +209,13 @@ func (c *stdioConn) start(ctx context.Context) error {
 }
 
 // lineLimit is the longest line the server may write: maxLine, and for an
-// addon whose posts may have a video, one in base64 with it.
+// addon whose posts may have a video, one in base64 with it, and a gallery.
 func (c *stdioConn) lineLimit() int {
-	return maxLine + base64.StdEncoding.EncodedLen(c.bot.video)
+	n := maxLine + base64.StdEncoding.EncodedLen(c.bot.video)
+	if c.bot.pictures > 0 {
+		n += base64.StdEncoding.EncodedLen(maxGalleryBytes)
+	}
+	return n
 }
 
 // readLines calls each with every line of r, valid until it returns, until

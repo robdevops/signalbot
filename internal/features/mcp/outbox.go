@@ -392,7 +392,7 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	case !leased || !a.allows(l.Chat):
 		return "for a chat without a lease"
 	}
-	out := &outgoing{Post: feature.Post{Chat: l.Chat, Label: a.title, Text: txt.Clamp(a.fill(l.Chat, strings.TrimSpace(o.Text)), maxAnswer), Pictures: a.pictures(a.logFor(l.Chat), o.Images)},
+	out := &outgoing{Post: feature.Post{Chat: l.Chat, Label: a.title, Text: txt.Clamp(a.fill(l.Chat, strings.TrimSpace(o.Text)), maxAnswer), Pictures: a.pictures(a.logFor(l.Chat), l.Chat, o.Images)},
 		ops: []string{o.ID}, replyTo: o.ReplyTo, report: o.Report, offer: of}
 	out.texts = []string{out.Text}
 	if len(out.Pictures) > 0 {
@@ -624,8 +624,9 @@ func (a *addon) mail(id string, out *outgoing) {
 			a.keepEditable(id, out, sent)
 			if out.tool != "" && len(sent) > 0 {
 				// its buttons are under its last message; after a
-				// sticker, that is all of its text, in a message of its own
-				after := out.sticker() && p.Text != "" && len(sent) == 2
+				// sticker or an album, that is all of its text, in a
+				// message of its own
+				after := out.sticker() && p.Text != "" && len(sent) == 2 || a.textAfter(p.Chat, p.Text, p.Pictures, sent)
 				a.keepPress(pressPost{Chat: p.Chat, Sent: sent[len(sent)-1], Tool: out.tool, Post: out.ops[0],
 					Text: p.Text, Single: len(sent) == 1 || after, Pics: (len(p.Pictures) > 0 || p.Video != nil) && !after})
 			}

@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -406,6 +407,21 @@ func TestSendPictures(t *testing.T) {
 	}
 	if mg := f.callsTo("sendMediaGroup")[0]; len(mg.Files) != 2 || !strings.Contains(mg.Params["media"].(string), `"attach://p1"`) {
 		t.Fatalf("album %v", mg.Params)
+	}
+
+	// An album takes no buttons: they go under the text, after it, or
+	// under a dot; with none, the text is its caption.
+	mk := feature.Markup{Buttons: [][]feature.Button{{{Label: "Go on", Data: "on"}}}}
+	for i, text := range []string{"The garden", ""} {
+		ids := c.Send(feature.Chat{GroupID: groupS}, text, []feature.Picture{{Data: png}, {Data: png}}, nil, 0, nil, mk)
+		mg, m := f.callsTo("sendMediaGroup"), f.callsTo("sendMessage")
+		if len(ids) != 3 || len(m) != i+1 || m[i].Params["text"] != cmp.Or(text, "·") || m[i].Params["reply_markup"] == nil || strings.Contains(mg[i+1].Params["media"].(string), "caption") {
+			t.Fatalf("an album with buttons: %v, %+v", ids, m)
+		}
+	}
+	c.Send(feature.Chat{GroupID: groupS}, "The garden", []feature.Picture{{Data: png}, {Data: png}}, nil, 0, nil, feature.Markup{})
+	if mg := f.callsTo("sendMediaGroup"); strings.Count(mg[3].Params["media"].(string), `"caption":"The garden"`) != 1 || len(f.callsTo("sendMessage")) != 2 {
+		t.Fatalf("an album's caption: %+v", mg[3].Params)
 	}
 }
 

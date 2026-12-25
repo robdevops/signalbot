@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"slices"
@@ -948,6 +949,100 @@ func TestEditVideo(t *testing.T) {
 		if err := s.Queue(swap); s.EditVideo() != can || (err == nil) != can {
 			t.Errorf("offered %v: %v, queued: %v", can, s.EditVideo(), err)
 		}
+	}
+}
+
+// Galleries splits a post's images by the chat's number and the bot's
+// bytes, in order, as few and as even as can be, with the text and the
+// buttons once; Queue takes what it made, and refuses more.
+func TestGalleries(t *testing.T) {
+	s := New(Config{Name: "game"})
+	c := start(t, s)
+	offer := func(cap Capability) {
+		c.result("initialize", map[string]any{"protocolVersion": Protocol, "capabilities": map[string]any{"experimental": map[string]any{KeyAddon: cap}}}, nil)
+	}
+	set := func(n, kb int) (images []Image) {
+		for i := range n {
+			b := make([]byte, kb<<10)
+			b[0] = byte(i)
+			images = append(images, Image{Data: base64.StdEncoding.EncodeToString(b), MimeType: "image/jpeg"})
+		}
+		return images
+	}
+	for _, tc := range []struct {
+		n, kb, most int
+		old         bool
+		want        string
+	}{
+		{17, 300, 10, false, "[9 8]"},
+		{17, 300, 32, false, "[17]"},
+		{11, 100, 10, false, "[6 5]"},
+		{21, 100, 10, false, "[7 7 7]"},
+		{25, 100, 10, false, "[9 8 8]"},
+		{12, 100, 10, false, "[6 6]"},
+		{25, 300, 32, false, "[13 12]"},
+		{3, 3000, 10, false, "[2 1]"}, // each two are nearly all it takes
+		{5, 100, 0, true, "[2 2 1]"},
+		{4, 1500, 0, true, "[1 1 1 1]"},
+		{1, 100, 10, false, "[1]"},
+		{0, 0, 10, false, "[0]"},
+	} {
+		offer(Capability{Version: Version, MaxImages: 32, ImageBytes: 6 << 20})
+		if tc.old {
+			offer(Capability{Version: Version})
+		}
+		post := Op{Op: "post", Chat: "c_one", Text: "The garden", ReplyTo: "1", Images: set(tc.n, tc.kb)}
+		ops := s.Galleries(tc.most, post)
+		var sizes []int
+		var all []Image
+		for _, o := range ops {
+			sizes, all = append(sizes, len(o.Images)), append(all, o.Images...)
+		}
+		if got := fmt.Sprint(sizes); got != tc.want || !slices.Equal(all, post.Images) {
+			t.Errorf("%+v: %s", tc, got)
+		}
+		if err := s.Queue(ops...); err != nil {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+
+	// Where the bytes don't allow even ones, they are as near as can be.
+	uneven := slices.Concat(set(1, 5000), set(1, 1200), set(4, 50))
+	if sets := split(uneven, 10, 6<<20); len(sets) != 2 || len(sets[0]) != 1 || len(sets[1]) != 5 {
+		t.Errorf("uneven images in %d sets", len(sets))
+	}
+
+	offer(Capability{Version: Version, MaxImages: 10, ImageBytes: 6 << 20})
+	post := Op{Op: "post", Chat: "c_one", Text: "The garden", ReplyTo: "1", Silent: true, Report: "sent", Images: set(17, 1)}
+	ops := s.Galleries(10, post)
+	if a, b := ops[0], ops[1]; a.Text != "The garden" || a.ReplyTo != "1" || a.Report != "" || b.Text != "" || b.ReplyTo != "" || b.Report != "sent" || !a.Silent || !b.Silent || b.Chat != "c_one" {
+		t.Errorf("without buttons: %+v", ops)
+	}
+	post.Buttons, post.OnPress = [][]Button{{{Label: "Go on", Data: "on"}}}, "press"
+	ops = s.Galleries(10, post)
+	if a, b := ops[0], ops[1]; a.Text != "" || a.Buttons != nil || a.OnPress != "" || a.ReplyTo != "1" || b.Text != "The garden" || len(b.Buttons) != 1 || b.OnPress != "press" {
+		t.Errorf("with buttons: %+v", ops)
+	}
+	if ops = s.Galleries(10, Op{Op: "post", Text: "The garden", NoKeyboard: true, Images: post.Images}); ops[0].Text != "" || ops[1].Text != "The garden" || !ops[1].NoKeyboard {
+		t.Errorf("with a keyboard's end: %+v", ops)
+	}
+	if s.MaxImages() != 10 || s.Queue(post) == nil || s.Queue(Op{Op: "post", Chat: "c_one", Images: set(3, 2100)}) == nil {
+		t.Error("too many images, or too large, were queued")
+	}
+
+	// A gallery is a page's only op if large; an older bot gets what it takes.
+	big := New(Config{Name: "game"})
+	c = start(t, big)
+	offer(Capability{Version: Version, MaxImages: 10, ImageBytes: 6 << 20})
+	if err := big.Queue(Op{Op: "post", Chat: "c_one", Images: set(10, 500)}, Op{Op: "post", Chat: "c_one", Text: "after"}); err != nil {
+		t.Fatal(err)
+	}
+	if p := big.read("0"); len(p.Ops) != 1 || len(p.Ops[0].Images) != 10 || !p.More {
+		t.Errorf("%d ops, more %v", len(p.Ops), p.More)
+	}
+	offer(Capability{Version: Version})
+	if p := big.read("0"); len(p.Ops) != 2 || len(p.Ops[0].Images) != 2 || len(big.Outbox()[0].Op.Images) != 10 {
+		t.Errorf("for an older bot: %d ops", len(p.Ops))
 	}
 }
 

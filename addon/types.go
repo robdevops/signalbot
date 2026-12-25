@@ -112,6 +112,13 @@ type Capability struct {
 	// (Context.EditVideo). A bot without it (older) changes the buttons
 	// alone, so send one only to a bot that offers it (Server.EditVideo).
 	EditVideo bool `json:"editVideo,omitempty"`
+	// MaxImages is the bot's: the most images one post, or a direct
+	// command's answer, may have on any of
+	// its networks (Context.MaxImages is a chat's own), and ImageBytes the
+	// most they may be in all, before base64. A bot without them (older)
+	// takes 2, of 2 MiB (Server.Galleries).
+	MaxImages  int `json:"maxImages,omitempty"`
+	ImageBytes int `json:"imageBytes,omitempty"`
 	// Reload is the addon's: it takes MethodReload (Config.Reload).
 	Reload bool `json:"reload,omitempty"`
 }
@@ -174,6 +181,11 @@ type Context struct {
 	// the addon's post with buttons in this chat in place (Telegram).
 	// Where it isn't true, post the next video as a new message.
 	EditVideo bool `json:"editVideo,omitempty"`
+	// MaxImages is the most images one post in this chat, or a direct
+	// command's answer, may have, shown
+	// together: 10 on Telegram, Discord and Slack, 32 on Signal. 0 from an
+	// older bot, which takes 2. Server.Galleries splits a larger set.
+	MaxImages int `json:"maxImages,omitempty"`
 	// Styles are the text styles this chat's network shows from a post's
 	// Markdown, of StyleBold, StyleItalic, StyleStrike, StyleMono and
 	// StyleSpoiler, in that order; one it can't show goes as plain text
@@ -359,7 +371,7 @@ type Op struct {
 	Op      string  `json:"op"`
 	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's, edit op's, typing op's or reaction-to-a-post's chat pseudonym
 	Text    string  `json:"text,omitempty"`    // a post's, with {u_…} placeholders the bot fills in with names; or a buttons op's: its answer's new text; or an edit op's: the post's new text
-	Images  []Image `json:"images,omitempty"`  // a post's: at most 2, 2 MB in all
+	Images  []Image `json:"images,omitempty"`  // a post's, shown together: at most Context.MaxImages, of Capability.ImageBytes in all (an older bot: 2, of 2 MiB); see Server.Galleries
 	Ref     string  `json:"ref,omitempty"`     // a reaction's message: a context's ref; or else Post
 	Emoji   string  `json:"emoji,omitempty"`   // a reaction's
 	Watch   string  `json:"watch,omitempty"`   // the ID of the watch an unwatch ends, or whose answer a buttons op is for (or Post)
@@ -476,9 +488,12 @@ type Video struct {
 }
 
 // size is v's size in bytes, before base64.
-func (v *Video) size() int {
-	pad := len(v.Data) - len(strings.TrimRight(v.Data, "="))
-	return base64.StdEncoding.DecodedLen(len(v.Data)) - pad
+func (v *Video) size() int { return rawSize(v.Data) }
+
+// rawSize is the size in bytes of what data, in base64, holds.
+func rawSize(data string) int {
+	pad := len(data) - len(strings.TrimRight(data, "="))
+	return base64.StdEncoding.DecodedLen(len(data)) - pad
 }
 
 // Image is an image in a post.

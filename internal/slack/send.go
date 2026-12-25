@@ -83,7 +83,8 @@ func (c *Client) dest(ctx context.Context, chat feature.Chat) (channel, thread s
 
 // Send posts a reply to chat: its Markdown as Slack's mrkdwn in section
 // blocks, each @Name in known (lowercased name to ID) a mention, the
-// pictures as image blocks above the text, mk's buttons under it, split
+// pictures as image blocks above the text, or without buttons as a gallery
+// of files under it (minGallery), mk's buttons under it, split
 // into more messages past a message's blocks. In a thread it goes in the
 // thread. Slack has no replies outside threads, each a chat of its own, so
 // replyTo is not used, nor mk.Silent: a bot's message can't be silent. audio
@@ -147,9 +148,21 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		log.Errorf("send failed: %v", err)
 		return nil
 	}
-	images := c.uploadPictures(ctx, pics)
 	sections := sections(t, known)
-	if len(sections) == 0 && len(images) == 0 && len(audio) == 0 && video == nil {
+	if len(pics) >= minGallery && len(mk.Buttons) == 0 && len(sections) <= 1 {
+		ts, err := c.shareGallery(ctx, channel, thread, pics, sections)
+		switch {
+		case err == nil:
+			sent, pics, sections = append(sent, tsInt(ts)), nil, nil
+		case code(err) == "" && !errors.Is(err, errNoPictures):
+			log.Errorf("send failed: pictures: %v", err) // it may have gone, so nothing follows
+			return nil
+		default:
+			log.Warnf("a gallery goes as image blocks: %v", err)
+		}
+	}
+	images := c.uploadPictures(ctx, pics)
+	if len(sections) == 0 && len(images) == 0 && len(audio) == 0 && video == nil && len(sent) == 0 {
 		log.Warnf("empty reply, nothing sent")
 		return nil
 	}
@@ -405,9 +418,19 @@ func actions(buttons [][]feature.Button) []any {
 }
 
 // upload puts data, of type mime, on Slack as a file named name, titled
-// title, and returns its ID: files.getUploadURLExternal, the bytes to the URL it
-// gives, then files.completeUploadExternal, shared in channel if not "".
+// title, shared in channel if not "", and returns its ID.
 func (c *Client) upload(ctx context.Context, name, title, mime string, data []byte, channel, thread string) (string, error) {
+	id, err := c.put(ctx, name, mime, data)
+	if err != nil {
+		return "", err
+	}
+	return id, c.complete(ctx, []map[string]string{{"id": id, "title": title}}, channel, thread, "")
+}
+
+// put sends data to Slack as a file, which complete then finishes, and
+// returns its ID: files.getUploadURLExternal, then the bytes to the URL it
+// gives.
+func (c *Client) put(ctx context.Context, name, mime string, data []byte) (string, error) {
 	var u struct {
 		URL    string `json:"upload_url"`
 		FileID string `json:"file_id"`
@@ -428,22 +451,97 @@ func (c *Client) upload(ctx context.Context, name, title, mime string, data []by
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("upload: status %d", resp.StatusCode)
 	}
-	params := map[string]any{"files": []map[string]string{{"id": u.FileID, "title": title}}}
+	return u.FileID, nil
+}
+
+// complete finishes the upload of files, each an id and a title, by
+// files.completeUploadExternal: shared in channel if not "", in one message
+// with comment, in mrkdwn, as its text.
+func (c *Client) complete(ctx context.Context, files []map[string]string, channel, thread, comment string) error {
+	params := map[string]any{"files": files}
+	if comment != "" {
+		params["initial_comment"] = comment
+	}
 	if channel != "" {
 		params["channel_id"] = channel
 		if thread != "" {
 			params["thread_ts"] = thread
 		}
 	}
-	return u.FileID, c.call(ctx, "files.completeUploadExternal", params, nil)
+	return c.call(ctx, "files.completeUploadExternal", params, nil)
 }
 
-// uploadPictures uploads pics, at most 10, each with the extension and
+var errNoPictures = errors.New("none of its pictures were uploaded")
+
+// shareGallery shares pics, at most maxPictures, as the files of one
+// message, which Slack shows as a grid, with text, at most one section, as
+// its comment; it can have no buttons. It returns the message's ts, or now's
+// if Slack doesn't say in time which message it is. One that can't be
+// uploaded is logged and left out.
+func (c *Client) shareGallery(ctx context.Context, channel, thread string, pics []feature.Picture, text []any) (string, error) {
+	var files []map[string]string
+	for _, p := range pics[:min(len(pics), maxPictures)] {
+		name := cmp.Or(p.Name, "image")
+		mime, ext := img.Type(p.Data)
+		id, err := c.put(ctx, name+"."+ext, mime, p.Data)
+		if err != nil {
+			log.Errorf("send failed: picture: %v", err)
+			continue
+		}
+		files = append(files, map[string]string{"id": id, "title": name})
+	}
+	if len(files) == 0 {
+		return "", errNoPictures
+	}
+	comment := ""
+	if len(text) > 0 {
+		comment = fallback(text)
+	}
+	if err := c.complete(ctx, files, channel, thread, comment); err != nil {
+		return "", err
+	}
+	for range 5 { // it is shared a moment after
+		var r struct {
+			File struct {
+				Shares map[string]map[string][]struct {
+					TS string `json:"ts"`
+				} `json:"shares"` // by "public" or "private", then channel
+			} `json:"file"`
+		}
+		if err := c.form(ctx, "files.info", c.token, url.Values{"file": {files[0]["id"]}}, &r); err != nil {
+			break
+		}
+		for _, in := range r.File.Shares {
+			if s := in[channel]; len(s) > 0 && s[0].TS != "" {
+				c.noteSent(channel, s[0].TS)
+				if thread != "" {
+					c.noteThread(channel, s[0].TS, thread)
+				}
+				return s[0].TS, nil
+			}
+		}
+		if !sleep(ctx, c.settle) {
+			break
+		}
+	}
+	log.Debugf("a gallery's message isn't known")
+	return tsString(time.Now().UnixMicro()), nil
+}
+
+// maxPictures is the most pictures a message shows: the most files one may
+// have. From minGallery on they are files, a grid (shareGallery); fewer are
+// image blocks, one under another.
+const (
+	maxPictures = 10
+	minGallery  = 3
+)
+
+// uploadPictures uploads pics, at most maxPictures, each with the extension and
 // type its data has, and returns them as image blocks; one that fails is
 // logged and left out.
 func (c *Client) uploadPictures(ctx context.Context, pics []feature.Picture) []any {
 	var out []any
-	for _, p := range pics[:min(len(pics), 10)] {
+	for _, p := range pics[:min(len(pics), maxPictures)] {
 		name := cmp.Or(p.Name, "image")
 		mime, ext := img.Type(p.Data)
 		id, err := c.upload(ctx, name+"."+ext, name, mime, p.Data, "", "")

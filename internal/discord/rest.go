@@ -223,7 +223,7 @@ const maxVideo = 20 << 20
 // its embeds (pack); Fits says exactly, cutting the text as a reply is cut,
 // as its Markdown escapes and where it breaks change how much fits.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Edit: true, Caption: maxChars, Text: maxPart + embedBudget, Fits: c.fits, Pin: true, Styles: feature.AllStyles, Video: maxVideo}
+	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Edit: true, Caption: maxChars, Text: maxPart + embedBudget, Fits: c.fits, Pin: true, Styles: feature.AllStyles, Video: maxVideo, Pictures: maxFiles}
 }
 
 // Watch says whether the core has an event hook, so reactions are handed

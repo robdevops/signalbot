@@ -301,7 +301,7 @@ var styles = []string{feature.StyleBold, feature.StyleItalic, feature.StyleStrik
 // Caps is what Slack shows: buttons, pictures an edit can replace, and
 // text an edit replaces in place.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, MaxButtons: maxButtons, ButtonRows: maxButtonRows, EditMedia: true, Edit: true, Caption: maxSection, Pin: true, Styles: styles, Video: feature.MaxVideo}
+	return feature.Caps{Buttons: true, MaxButtons: maxButtons, ButtonRows: maxButtonRows, EditMedia: true, Edit: true, Caption: maxSection, Pin: true, Styles: styles, Video: feature.MaxVideo, Pictures: maxPictures}
 }
 
 // Owns reports whether chat is a Slack chat, by its prefix.
