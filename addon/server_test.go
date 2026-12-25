@@ -952,6 +952,20 @@ func TestEditVideo(t *testing.T) {
 	}
 }
 
+// So do a buttons op's images.
+func TestEditImages(t *testing.T) {
+	swap := Op{Op: "buttons", Chat: "c_one", Post: "1", Images: []Image{{Data: "aGk=", MimeType: "image/png"}}, Buttons: [][]Button{{{Label: "Next", Data: "next"}}}}
+	s := New(Config{Name: "game"})
+	c := start(t, s)
+	for _, can := range []bool{false, true} {
+		c.result("initialize", map[string]any{"protocolVersion": Protocol, "capabilities": map[string]any{
+			"experimental": map[string]any{KeyAddon: Capability{Version: Version, Network: "telegram", EditImages: can}}}}, nil)
+		if err := s.Queue(swap); s.EditImages() != can || (err == nil) != can {
+			t.Errorf("offered %v: %v, queued: %v", can, s.EditImages(), err)
+		}
+	}
+}
+
 // Galleries splits a post's images by the chat's number and the bot's
 // bytes, in order, as few and as even as can be, with the text and the
 // buttons once; Queue takes what it made, and refuses more.

@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/robdevops/signalbot/internal/feature"
+	"github.com/robdevops/signalbot/internal/kit/fileids"
 	"github.com/robdevops/signalbot/internal/kit/img"
 	"github.com/robdevops/signalbot/internal/kit/mdstyle"
 	"github.com/robdevops/signalbot/internal/kit/txt"
@@ -161,7 +162,7 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 			log.Warnf("a gallery goes as image blocks: %v", err)
 		}
 	}
-	images := c.uploadPictures(ctx, pics)
+	images, reused := c.pictureBlocks(ctx, pics)
 	if len(sections) == 0 && len(images) == 0 && len(audio) == 0 && video == nil && len(sent) == 0 {
 		log.Warnf("empty reply, nothing sent")
 		return nil
@@ -180,7 +181,7 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		msgs = append(msgs, append([]any{section("·")}, buttons...))
 	}
 	for _, blocks := range msgs {
-		ts, err := c.postBlocks(ctx, channel, thread, blocks)
+		ts, err := c.postBlocks(ctx, channel, thread, blocks, reused)
 		if err != nil {
 			log.Errorf("send failed: %v", err)
 			return sent
@@ -216,8 +217,8 @@ func (c *Client) trim(t mdstyle.Text) mdstyle.Text {
 // postBlocks posts blocks to channel, in thread if not "", by chat.postMessage,
 // and returns the message's ts. A picture Slack is still processing makes
 // it refuse the blocks: it is tried again after a moment, twice, then sent
-// without its pictures.
-func (c *Client) postBlocks(ctx context.Context, channel, thread string, blocks []any) (string, error) {
+// without its pictures. reused is as callSettled takes it.
+func (c *Client) postBlocks(ctx context.Context, channel, thread string, blocks []any, reused map[string]feature.Picture) (string, error) {
 	params := map[string]any{"channel": channel, "text": fallback(blocks), "blocks": blocks, "unfurl_links": c.previews, "unfurl_media": c.previews} // LINK_PREVIEWS
 	if thread != "" {
 		params["thread_ts"] = thread
@@ -225,7 +226,7 @@ func (c *Client) postBlocks(ctx context.Context, channel, thread string, blocks 
 	var r struct {
 		TS string `json:"ts"`
 	}
-	err := c.callSettled(ctx, "chat.postMessage", params, blocks, &r)
+	err := c.callSettled(ctx, "chat.postMessage", params, blocks, reused, &r)
 	if code(err) == "invalid_blocks" && slices.ContainsFunc(blocks, isImage) {
 		log.Errorf("send failed: pictures: Slack refused them") // the text still goes
 		blocks = slices.DeleteFunc(slices.Clone(blocks), isImage)
@@ -263,9 +264,14 @@ func fallback(blocks []any) string {
 }
 
 // callSettled calls method, and again after a moment, twice at most, while
-// Slack refuses blocks with a picture it is still processing.
-func (c *Client) callSettled(ctx context.Context, method string, params map[string]any, blocks []any, out any) error {
+// Slack refuses blocks with a picture it is still processing. First, if some
+// show pictures uploaded earlier, reused by their file IDs, one may be gone:
+// they are uploaded again, and blocks changed to show the new files.
+func (c *Client) callSettled(ctx context.Context, method string, params map[string]any, blocks []any, reused map[string]feature.Picture, out any) error {
 	err := c.call(ctx, method, params, out)
+	if code(err) == "invalid_blocks" && c.uploadAgain(ctx, blocks, reused) {
+		err = c.call(ctx, method, params, out)
+	}
 	for i := 0; i < 2 && code(err) == "invalid_blocks" && slices.ContainsFunc(blocks, isImage); i++ {
 		if !sleep(ctx, c.settle) {
 			break
@@ -536,22 +542,53 @@ const (
 	minGallery  = 3
 )
 
-// uploadPictures uploads pics, at most maxPictures, each with the extension and
-// type its data has, and returns them as image blocks; one that fails is
-// logged and left out.
-func (c *Client) uploadPictures(ctx context.Context, pics []feature.Picture) []any {
-	var out []any
+// pictureBlocks is pics, at most maxPictures, as image blocks: each by its
+// file ID if it was uploaded lately, and in reused by it, else uploaded now;
+// one that fails is logged and left out.
+func (c *Client) pictureBlocks(ctx context.Context, pics []feature.Picture) (blocks []any, reused map[string]feature.Picture) {
+	reused = map[string]feature.Picture{}
 	for _, p := range pics[:min(len(pics), maxPictures)] {
-		name := cmp.Or(p.Name, "image")
-		mime, ext := img.Type(p.Data)
-		id, err := c.upload(ctx, name+"."+ext, name, mime, p.Data, "", "")
-		if err != nil {
-			log.Errorf("send failed: picture: %v", err)
+		id := c.files.Get(fileids.KeyOf(p.Data))
+		if id != "" {
+			reused[id] = p
+		} else if id = c.uploadPicture(ctx, p); id == "" {
 			continue
 		}
-		out = append(out, map[string]any{"type": "image", "slack_file": map[string]string{"id": id}, "alt_text": txt.Clamp(name, 2000)})
+		blocks = append(blocks, map[string]any{"type": "image", "slack_file": map[string]string{"id": id}, "alt_text": txt.Clamp(cmp.Or(p.Name, "image"), 2000)})
 	}
-	return out
+	return blocks, reused
+}
+
+// uploadPicture uploads p for an image block, with the extension and type
+// its data has, and returns its file ID, which is remembered, or "" if that
+// failed, which is logged.
+func (c *Client) uploadPicture(ctx context.Context, p feature.Picture) string {
+	name := cmp.Or(p.Name, "image")
+	mime, ext := img.Type(p.Data)
+	id, err := c.upload(ctx, name+"."+ext, name, mime, p.Data, "", "")
+	if err != nil {
+		log.Errorf("send failed: picture: %v", err)
+		return ""
+	}
+	c.files.Put(fileids.KeyOf(p.Data), id)
+	return id
+}
+
+// uploadAgain uploads the pictures of reused, by file ID, that blocks show,
+// and has blocks show the new files. It reports whether it changed any.
+func (c *Client) uploadAgain(ctx context.Context, blocks []any, reused map[string]feature.Picture) (changed bool) {
+	for _, b := range blocks {
+		m, _ := b.(map[string]any)
+		file, _ := m["slack_file"].(map[string]string)
+		p, ok := reused[file["id"]]
+		if !ok {
+			continue
+		}
+		if id := c.uploadPicture(ctx, p); id != "" {
+			file["id"], changed = id, true
+		}
+	}
+	return changed
 }
 
 // shareAudio shares audio, a sound clip, in channel as a file: Ogg Vorbis as
@@ -612,6 +649,7 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 	ts := tsString(sent)
 	t := c.trim(mdstyle.Parse(text, true))
 	var blocks []any
+	var reused map[string]feature.Picture
 	if len(pics) == 0 && len(t.Runes) == 0 {
 		c.mu.Lock()
 		kept, ok := c.blocks[channel+"/"+ts]
@@ -630,13 +668,13 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 		}
 		blocks = append(blocks, kept...)
 	} else {
-		blocks = c.uploadPictures(ctx, pics)
+		blocks, reused = c.pictureBlocks(ctx, pics)
 		secs := sections(t, known)
 		blocks = append(blocks, secs[:min(len(secs), maxBlocks-len(blocks)-len(mk.Buttons))]...)
 	}
 	blocks = append(blocks, actions(mk.Buttons)...)
 	params := map[string]any{"channel": channel, "ts": ts, "text": fallback(blocks), "blocks": blocks}
-	err = c.callSettled(ctx, "chat.update", params, blocks, nil)
+	err = c.callSettled(ctx, "chat.update", params, blocks, reused, nil)
 	if err != nil {
 		log.Errorf("edit failed: %v", err)
 		return nil

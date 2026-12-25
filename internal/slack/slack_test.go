@@ -709,6 +709,49 @@ func TestEdit(t *testing.T) {
 	}
 }
 
+// A picture uploaded lately goes by its file ID, posted or edited in, and
+// is uploaded again if Slack refuses it.
+func TestPictureIDs(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client(t))
+	ch := feature.Chat{GroupID: "slack:" + channel}
+	gate, pond := []feature.Picture{{Data: []byte("the gate")}}, []feature.Picture{{Data: []byte("the pond")}}
+	shown := func(method string, n, uploads int) string {
+		t.Helper()
+		p, up := f.callsTo(method), f.callsTo("upload")
+		if len(p) != n || len(up) != uploads {
+			t.Fatalf("%d calls to %s and %d uploads, want %d and %d", len(p), method, len(up), n, uploads)
+		}
+		return p[n-1].Params["blocks"].([]any)[0].(map[string]any)["slack_file"].(map[string]any)["id"].(string)
+	}
+	mk := feature.Markup{Buttons: [][]feature.Button{{{Label: "Next", Data: "2"}}}}
+	sent := c.Send(ch, "Gate", gate, nil, 0, nil, mk)
+	gateID := shown("chat.postMessage", 1, 1)
+	c.Edit(ch, sent[0], "Pond", pond, nil, mk)
+	pondID := shown("chat.update", 1, 2)
+	c.Edit(ch, sent[0], "Gate", gate, nil, mk)
+	if id := shown("chat.update", 2, 2); id != gateID || id == pondID {
+		t.Fatalf("the gate again is %s, not %s", id, gateID)
+	}
+	c.Send(feature.Chat{User: "slack:" + alice}, "Pond", pond, nil, 0, nil, mk)
+	if id := shown("chat.postMessage", 2, 2); id != pondID {
+		t.Fatalf("the pond again is %s, not %s", id, pondID)
+	}
+
+	f.fail("chat.update", "invalid_blocks")
+	if got := c.Edit(ch, sent[0], "Gate", gate, nil, mk); len(got) != 1 {
+		t.Fatal("the edit failed")
+	}
+	again := shown("chat.update", 4, 3)
+	if again == gateID {
+		t.Fatal("the refused ID was sent again")
+	}
+	c.Send(ch, "Gate", gate, nil, 0, nil, mk)
+	if id := shown("chat.postMessage", 3, 3); id != again {
+		t.Fatalf("the new ID isn't kept: %s, not %s", id, again)
+	}
+}
+
 // A message carries as many rows of buttons as Caps says, a block each,
 // posted or edited, beside its text; a text that leaves no room for them
 // has them in a message after it.

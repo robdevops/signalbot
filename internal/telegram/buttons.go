@@ -213,16 +213,13 @@ func (c *Client) editMedia(ctx context.Context, chat string, sent int64, kind st
 		})
 	}
 	send := func() error {
-		if kind == "video" {
-			_, err := c.putVideo(data, func(id string, m *sentMsg) error {
-				if id != "" {
-					return put(id, nil, m)
-				}
-				return put("attach://video", map[string][]byte{"video": data}, m)
-			})
-			return err
-		}
-		return put("attach://p0", map[string][]byte{"p0": data}, nil)
+		_, err := c.putFile(data, func(id string, m *sentMsg) error {
+			if id != "" {
+				return put(id, nil, m)
+			}
+			return put("attach://"+kind, map[string][]byte{kind: data}, m)
+		})
+		return err
 	}
 	err := send()
 	if refusedEntities(err) {

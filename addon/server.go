@@ -75,6 +75,7 @@ type Server struct {
 	ogg          bool // the bot takes Ogg audio
 	video        int  // the largest video the bot takes, in bytes; 0 for none
 	editVideo    bool // a buttons op's video replaces the post's
+	editImages   bool // a buttons op's images do
 	maxImages    int  // the most images a post may have; 0 for an older bot
 	imageBytes   int  // the most they may be in all; 0 for an older bot
 	keyboard     bool // a network of the bot's shows a DM's reply keyboard
@@ -317,6 +318,15 @@ func (s *Server) EditVideo() bool {
 	return s.editVideo
 }
 
+// EditImages reports whether the bot said in initialize that a buttons op
+// may have images (Op.Images), which replace those of the post in place, on
+// a network of its. Decide per chat with Context.EditImages.
+func (s *Server) EditImages() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.editImages
+}
+
 // Ogg reports whether the bot said in initialize that a post's Audio may be
 // Ogg Vorbis (Capability.Ogg). Queue refuses one for a bot that didn't.
 func (s *Server) Ogg() bool {
@@ -539,7 +549,7 @@ func (s *Server) Queue(ops ...Op) error {
 // QueueIDs is Queue, returning the ID it gave each op, in order, such as
 // for a later post's ReplyTo or a reaction's Post.
 func (s *Server) QueueIDs(ops ...Op) (ids []string, err error) {
-	video, ogg, editVideo := s.Video(), s.Ogg(), s.EditVideo()
+	video, ogg, editVideo, editImages := s.Video(), s.Ogg(), s.EditVideo(), s.EditImages()
 	most, size := s.imageLimits()
 	for _, o := range ops {
 		text := sentSize(o)
@@ -556,6 +566,8 @@ func (s *Server) QueueIDs(ops ...Op) (ids []string, err error) {
 			return nil, errors.New("the bot takes no Ogg audio")
 		case o.Video != nil && o.Op == "buttons" && !editVideo:
 			return nil, errors.New("the bot can't replace a post's video")
+		case len(o.Images) > 0 && o.Op == "buttons" && !editImages:
+			return nil, errors.New("the bot can't replace a post's images")
 		case o.Video != nil && o.Video.size() > video:
 			return nil, fmt.Errorf("a video is %d bytes; the most the bot takes is %d", o.Video.size(), video)
 		case len(o.Images) > most:
@@ -965,7 +977,7 @@ func (s *Server) methods() map[string]handler {
 			s.reports = addon.Reports
 			s.edits = addon.Edits
 			s.maxImages, s.imageBytes = addon.MaxImages, addon.ImageBytes
-			s.ogg, s.video, s.editVideo = addon.Ogg, addon.Video, addon.EditVideo
+			s.ogg, s.video, s.editVideo, s.editImages = addon.Ogg, addon.Video, addon.EditVideo, addon.EditImages
 			s.keyboard = addon.Keyboard
 			s.dmFromGroups = addon.DMFromGroups
 			s.sampling = p.Capabilities.Sampling != nil

@@ -163,8 +163,8 @@ func (a *addon) keepPress(p pressPost) {
 // remembered direct answer whose result started o.Watch, or its post op
 // o.Post, in the chat o.Chat names, keeping its onPress, by an edit, within the network's edit
 // limits. For a text-only post, o.Text can also replace the text.
-// Pictures and their captions are kept, unless o.Video replaces them, with
-// o.Text its caption, where the network can. It returns why the op was dropped, if it was; one
+// Pictures and their captions are kept, unless o.Video or o.Images replaces
+// them, with o.Text the caption, where the network can. It returns why the op was dropped, if it was; one
 // for an answer it doesn't remember, or can't edit now, is done with
 // nothing changed.
 func (a *addon) rebutton(o ext.Op) (why string) {
@@ -200,6 +200,10 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 	}
 	var text string
 	var video *feature.Video
+	var pics []feature.Picture
+	if o.Video != nil || len(o.Images) > 0 {
+		text = txt.Clamp(a.fill(p.Chat, strings.TrimSpace(o.Text)), maxAnswer)
+	}
 	if o.Video != nil {
 		switch {
 		case !a.cfg.Post:
@@ -210,7 +214,19 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 		if video, why = a.video(p.Chat, o.Video); why != "" {
 			return "buttons ops with a video: " + why
 		}
-		text = txt.Clamp(a.fill(p.Chat, strings.TrimSpace(o.Text)), maxAnswer)
+	} else if len(o.Images) > 0 {
+		switch {
+		case !a.cfg.Post:
+			return "buttons ops with images: they need post"
+		case !caps.EditMedia:
+			return "buttons ops with images, which the chat's network can't replace"
+		}
+		if pics = a.pictures(log, p.Chat, o.Images); len(pics) == 0 {
+			return "buttons ops with images: none can be shown"
+		}
+		for i := range pics { // a sticker can't take a picture's place
+			pics[i].Sticker, pics[i].Pack = nil, nil
+		}
 	} else if !p.Pics { // an edit with no content changes only the picture's buttons
 		text = p.Text
 		if t := strings.TrimSpace(o.Text); t != "" {
@@ -221,7 +237,7 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 			return ""
 		}
 	}
-	a.host.Post(a.passOn(feature.Post{Chat: p.Chat, Text: text, Clips: feature.Clips{Video: video}, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
+	a.host.Post(a.passOn(feature.Post{Chat: p.Chat, Text: text, Pictures: pics, Clips: feature.Clips{Video: video}, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
 		if dropped || len(sent) == 0 {
 			return
 		}
@@ -229,7 +245,7 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 		defer a.mu.Unlock()
 		if j := slices.IndexFunc(a.presses, func(x pressPost) bool { return x.Chat == p.Chat && x.Sent == p.Sent }); j >= 0 {
 			x := &a.presses[j]
-			if video != nil {
+			if video != nil || pics != nil {
 				x.Pics = true
 			} else if !p.Pics {
 				x.Text = text

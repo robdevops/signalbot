@@ -1077,3 +1077,55 @@ func TestReplyToButtonsPost(t *testing.T) {
 		t.Errorf("after its buttons expired: replied to %d", got)
 	}
 }
+
+// A buttons op's images replace its post's, as a video does, in a chat
+// whose network can; elsewhere the whole op is dropped.
+func TestSwapImages(t *testing.T) {
+	pic := func(w int) []ext.Image {
+		var buf bytes.Buffer
+		png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, w, 1)))
+		return []ext.Image{{Data: base64.StdEncoding.EncodeToString(buf.Bytes()), MimeType: "image/png", Sticker: true}}
+	}
+	next := [][]ext.Button{{{Label: "Map", Data: "1"}, {Label: "Pond", Data: "3", Highlight: true}}}
+	a, h := buttonAddon(&pressConn{result: `{"content":[]}`}, true)
+	h.Bot.Caps = feature.Caps{Buttons: true, EditMedia: true, Pictures: 10}
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	a.lease(inA)
+	chat := a.chatID(inA)
+	offers := func() bool { return a.context(said(inA, "alice-id", 1, "hi"), time.Unix(1, 0)).EditImages }
+	if !offers() {
+		t.Error("the context doesn't offer it")
+	}
+	a.apply(ext.Op{ID: "1", Op: "post", Chat: chat, Text: "The map", Buttons: next, OnPress: "press"})
+	h.Posts()[0].OnSent([]int64{501}, false)
+
+	if why := a.apply(ext.Op{ID: "2", Op: "buttons", Chat: chat, Post: "1", Text: " The pond ", Images: pic(2), Buttons: next}); why != "" {
+		t.Fatal(why)
+	}
+	p := h.Posts()[1]
+	if p.Edit != 501 || p.Text != "The pond" || len(p.Pictures) != 1 || p.Pictures[0].Sticker != nil || !p.Markup.Buttons[0][1].Highlight {
+		t.Fatalf("the swap %+v", p)
+	}
+	p.OnSent([]int64{501}, false)
+	a.apply(ext.Op{ID: "3", Op: "buttons", Chat: chat, Post: "1", Text: "left as it is", Buttons: next}) // it has a picture now
+	if p = h.Posts()[2]; p.Edit != 501 || p.Text != "" || len(p.Pictures) != 0 {
+		t.Fatalf("its buttons alone %+v", p)
+	}
+
+	refused := func(id string, im []ext.Image) {
+		t.Helper()
+		if why := a.apply(ext.Op{ID: id, Op: "buttons", Chat: chat, Post: "1", Images: im, Buttons: next}); !strings.HasPrefix(why, "buttons ops ") || len(h.Posts()) != 3 {
+			t.Errorf("%s: %q, %d posts", id, why, len(h.Posts()))
+		}
+	}
+	refused("not an image", []ext.Image{{Data: "aGk=", MimeType: "image/png"}})
+	a.cfg.Post = false
+	refused("no post", pic(3))
+	a.cfg.Post = true
+	h.Bot.Caps.EditMedia = false
+	refused("a network without it", pic(3))
+	if offers() {
+		t.Error("the context offers it")
+	}
+}

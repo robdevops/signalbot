@@ -25,6 +25,7 @@ import (
 	"github.com/robdevops/signalbot/internal/config"
 	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/allow"
+	"github.com/robdevops/signalbot/internal/kit/fileids"
 	"github.com/robdevops/signalbot/internal/kit/httpx"
 	"github.com/robdevops/signalbot/internal/kit/logx"
 	"github.com/robdevops/signalbot/internal/kit/state"
@@ -68,8 +69,6 @@ type Client struct {
 	left    map[string]bool              // groups the bot was removed from, so it no longer posts there
 	sent    map[string]string            // "chat/message" to its topic chat ("group/topic", or "" outside one), for messages the bot sent lately
 	sentQ   []string                     // sent's keys, oldest first
-	videos  map[[32]byte]string          // the SHA-256 of a video uploaded lately to its file ID, which sends it again
-	videoQ  [][32]byte                   // videos' keys, oldest first
 	admins  map[string]adminList         // group ID to its owner and administrators, kept 10 minutes
 	dmOK    map[string]verdict           // user ID to whether they may DM the bot, kept 10 minutes
 	forgot  uint64                       // counts forgetting admins or verdicts, so a lookup begun before isn't kept
@@ -79,6 +78,8 @@ type Client struct {
 	statusSlots chan struct{}                   // the status checks under way, one each
 	statusWG    sync.WaitGroup                  // the status checks under way
 	runCtx      atomic.Pointer[context.Context] // Run's, which ends a status check at shutdown
+
+	files fileids.IDs // the file IDs of the photos and videos uploaded lately, which send them again
 
 	rosterDoc    *state.Doc     // telegram-groups.json, the roster
 	rosterMu     sync.Mutex     // held while the roster is saved
@@ -114,7 +115,7 @@ func newClient(base, token, stateDir string, dm allow.Policy, test *config.Test)
 	c := &Client{base: strings.TrimRight(base, "/"), token: token, refused: allow.Refused{Setting: "TELEGRAM_DM_USERS", L: log}, http: httpx.Client(8),
 		backoff: time.Second, typing: 4 * time.Second, known: make(chan struct{}),
 		people: map[string]string{}, handles: map[string]string{}, chats: map[string]map[string]string{}, groups: map[string]string{},
-		timers: map[string]time.Duration{}, moved: map[string]string{}, topics: map[string]map[string]bool{}, left: map[string]bool{}, sent: map[string]string{}, videos: map[[32]byte]string{},
+		timers: map[string]time.Duration{}, moved: map[string]string{}, topics: map[string]map[string]bool{}, left: map[string]bool{}, sent: map[string]string{},
 		admins: map[string]adminList{}, dmOK: map[string]verdict{}, roster: map[string]knownGroup{}, status: map[string]time.Time{}, statusSlots: make(chan struct{}, maxStatusChecks), rosterDoc: rosterDoc(stateDir), test: test}
 	c.dm = func() allow.Policy { return dm }
 	c.loadRoster()

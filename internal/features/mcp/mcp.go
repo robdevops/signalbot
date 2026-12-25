@@ -472,6 +472,8 @@ type botInfo struct {
 	video    int      // the largest video an addon's post may have; 0 for none
 	// editVideo is a network of the bot's replacing a post's video in place
 	editVideo bool
+	// editImages is one replacing a post's pictures in place
+	editImages bool
 	// pictures is the most an addon's post may have; 0 for none told
 	pictures int
 	sample   bool // the addon may ask the bot's model: offer sampling
@@ -494,7 +496,7 @@ func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	}
 	caps := map[string]any{"experimental": map[string]any{
 		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons, Keyboard: self.addon && self.keyboard, NoReasoning: self.sample && self.openRouter, Reports: self.addon,
-			DMFromGroups: self.addon && self.dmFromGroups, Edits: self.addon && self.edit, Ogg: self.addon, Video: self.video, EditVideo: self.editVideo, MaxImages: self.pictures, ImageBytes: imageBytes},
+			DMFromGroups: self.addon && self.dmFromGroups, Edits: self.addon && self.edit, Ogg: self.addon, Video: self.video, EditVideo: self.editVideo, EditImages: self.editImages, MaxImages: self.pictures, ImageBytes: imageBytes},
 	}}
 	if self.sample {
 		caps["sampling"] = map[string]any{}
@@ -606,7 +608,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			self.addon, self.sample = true, cfg.Addon.Model != nil && info.Model != "" && k != nil
 			self.dmFromGroups = cfg.Addon.DMFromGroups && k != nil
 			self.video, self.editVideo = min(feature.MaxVideo, info.Caps.Video), info.Caps.EditVideo
-			self.pictures = info.Caps.Pictures
+			self.pictures, self.editImages = info.Caps.Pictures, info.Caps.EditMedia
 		}
 		var c conn = &httpConn{url: cfg.URL, headers: cfg.Headers, client: httpx.Client(2), bot: self}
 		var gt *gate

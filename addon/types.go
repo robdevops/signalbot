@@ -112,6 +112,11 @@ type Capability struct {
 	// (Context.EditVideo). A bot without it (older) changes the buttons
 	// alone, so send one only to a bot that offers it (Server.EditVideo).
 	EditVideo bool `json:"editVideo,omitempty"`
+	// EditImages is the bot's: a buttons op may have Images, which replace
+	// those of the post in place, where the chat's network can do it
+	// (Context.EditImages). A bot without it (older) changes the buttons
+	// alone, so send them only to a bot that offers it (Server.EditImages).
+	EditImages bool `json:"editImages,omitempty"`
 	// MaxImages is the bot's: the most images one post, or a direct
 	// command's answer, may have on any of
 	// its networks (Context.MaxImages is a chat's own), and ImageBytes the
@@ -181,6 +186,10 @@ type Context struct {
 	// the addon's post with buttons in this chat in place (Telegram).
 	// Where it isn't true, post the next video as a new message.
 	EditVideo bool `json:"editVideo,omitempty"`
+	// EditImages is whether a buttons op's Images can replace those of the
+	// addon's post with buttons in this chat in place (Telegram, Discord
+	// and Slack). Where it isn't true, post the next as a new message.
+	EditImages bool `json:"editImages,omitempty"`
 	// MaxImages is the most images one post in this chat, or a direct
 	// command's answer, may have, shown
 	// together: 10 on Telegram, Discord and Slack, 32 on Signal. 0 from an
@@ -371,7 +380,7 @@ type Op struct {
 	Op      string  `json:"op"`
 	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's, edit op's, typing op's or reaction-to-a-post's chat pseudonym
 	Text    string  `json:"text,omitempty"`    // a post's, with {u_…} placeholders the bot fills in with names; or a buttons op's: its answer's new text; or an edit op's: the post's new text
-	Images  []Image `json:"images,omitempty"`  // a post's, shown together: at most Context.MaxImages, of Capability.ImageBytes in all (an older bot: 2, of 2 MiB); see Server.Galleries
+	Images  []Image `json:"images,omitempty"`  // a post's, shown together: at most Context.MaxImages, of Capability.ImageBytes in all (an older bot: 2, of 2 MiB); see Server.Galleries. Or a buttons op's, in a chat whose Context has EditImages: images that replace what the answer or post shows, as Video does (on Telegram the first alone)
 	Ref     string  `json:"ref,omitempty"`     // a reaction's message: a context's ref; or else Post
 	Emoji   string  `json:"emoji,omitempty"`   // a reaction's
 	Watch   string  `json:"watch,omitempty"`   // the ID of the watch an unwatch ends, or whose answer a buttons op is for (or Post)
@@ -389,7 +398,8 @@ type Op struct {
 	// (1024 characters). It needs the post permission, and isn't
 	// counted against the rate. Send the bytes each time: the bot uploads
 	// to the network only what it hasn't lately. An op whose video can't go
-	// is dropped, its buttons too.
+	// is dropped, its buttons too. Images replace a post's by the same rules;
+	// an op with both shows the video.
 	Video *Video `json:"video,omitempty"`
 	// Post is a reaction's, in place of Ref: the ID of an earlier post of
 	// the addon's in Chat, as ReplyTo names it, so the bot reacts to its

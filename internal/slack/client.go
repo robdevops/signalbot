@@ -25,6 +25,7 @@ import (
 	"github.com/robdevops/signalbot/internal/config"
 	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/allow"
+	"github.com/robdevops/signalbot/internal/kit/fileids"
 	"github.com/robdevops/signalbot/internal/kit/httpx"
 	"github.com/robdevops/signalbot/internal/kit/logx"
 	"github.com/robdevops/signalbot/internal/kit/txt"
@@ -65,6 +66,8 @@ type Client struct {
 	watch    atomic.Bool                             // the core has an event hook
 	commands atomic.Pointer[[]bot.Command]           // the commands features registered, for the app manifest
 	pass     atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
+
+	files fileids.IDs // the file IDs of the pictures uploaded lately for image blocks
 
 	mu      sync.Mutex
 	people  map[string]string          // user ID to display name, as last seen

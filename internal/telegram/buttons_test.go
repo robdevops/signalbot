@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"unicode/utf16"
 
@@ -159,7 +157,7 @@ func TestEdit(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n")
 	c.Edit(dm, 502, "Rain", []feature.Picture{{Data: png}}, nil, buttons)
 	m := f.callsTo("editMessageMedia")
-	if len(m) != 1 || string(m[0].Files["p0"]) != string(png) || m[0].Params["message_id"] != "502" ||
+	if len(m) != 1 || string(m[0].Files["photo"]) != string(png) || m[0].Params["message_id"] != "502" ||
 		!strings.Contains(m[0].Params["media"].(string), `"caption":"Rain"`) || !strings.Contains(m[0].Params["reply_markup"].(string), "rain 7d") {
 		t.Fatalf("editMessageMedia %+v", m)
 	}
@@ -325,26 +323,74 @@ func TestEditVideo(t *testing.T) {
 	}
 }
 
-// The file IDs kept are the last maxVideoIDs, whoever adds them.
-func TestVideoIDsBounded(t *testing.T) {
-	c := &Client{videos: map[[32]byte]string{}}
-	upload := func(i int) (uploaded bool) {
-		c.putVideo([]byte(strconv.Itoa(i)), func(id string, m *sentMsg) error {
-			uploaded = id == ""
-			m.Video = &fileRef{FileID: "id"}
-			return nil
-		})
-		return uploaded
+// A photo already uploaded, sent alone, in an album or put on a message,
+// goes by the file ID of its largest size after; one whose ID Telegram
+// refuses is uploaded again, whatever else is in its album.
+func TestPhotoIDs(t *testing.T) {
+	captureLogs(t)
+	f := newFake(t)
+	c := connected(f.client())
+	dm := feature.Chat{User: "1111111"}
+	gate, pond := feature.Picture{Data: []byte("the gate")}, feature.Picture{Data: []byte("the pond")}
+	mk := feature.Markup{Buttons: [][]feature.Button{{{Label: "Next", Data: "2"}}}}
+	send := func(pics ...feature.Picture) { c.Send(dm, "**Look**", pics, nil, 0, nil, feature.Markup{}) }
+	last := func(method string, n int) (refs, bytes string) {
+		t.Helper()
+		calls := f.callsTo(method)
+		if len(calls) != n {
+			t.Fatalf("%d calls to %s, want %d", len(calls), method, n)
+		}
+		p := calls[n-1]
+		if s, ok := p.Params["photo"].(string); ok {
+			refs = s
+		} else if js, ok := p.Params["media"].(string); ok {
+			var one struct{ Media, Type string }
+			var all []struct{ Media, Type string }
+			if json.Unmarshal([]byte(js), &one) == nil {
+				all = append(all, one)
+			} else {
+				json.Unmarshal([]byte(js), &all)
+			}
+			for _, m := range all {
+				refs += m.Type + " " + m.Media + ";"
+			}
+		}
+		for _, k := range []string{"p0", "p1", "photo"} {
+			bytes += string(p.Files[k])
+		}
+		return refs, bytes
 	}
-	var wg sync.WaitGroup
-	for i := range 2 * maxVideoIDs {
-		wg.Go(func() { upload(i % (maxVideoIDs + 10)) })
+	want := func(method string, n int, refs, bytes string) {
+		t.Helper()
+		if r, b := last(method, n); r != refs || b != bytes {
+			t.Fatalf("%s: %q with %q, want %q with %q", method, r, b, refs, bytes)
+		}
 	}
-	wg.Wait()
-	if len(c.videos) != maxVideoIDs || len(c.videoQ) != maxVideoIDs {
-		t.Fatalf("%d IDs, %d in line", len(c.videos), len(c.videoQ))
+
+	f.results["sendPhoto"] = `{"message_id":500,"photo":[{"file_id":"small"},{"file_id":"gate-id"}]}`
+	send(gate)
+	want("sendPhoto", 1, "attach://p0", "the gate")
+	send(gate)
+	want("sendPhoto", 2, "gate-id", "")
+	f.results["sendMediaGroup"] = `[{"message_id":501,"photo":[{"file_id":"gate-id"}]},{"message_id":502,"photo":[{"file_id":"pond-id"}]}]`
+	send(gate, pond)
+	want("sendMediaGroup", 1, "photo gate-id;photo attach://p1;", "the pond")
+	send(gate, pond)
+	want("sendMediaGroup", 2, "photo gate-id;photo pond-id;", "")
+	c.Edit(dm, 500, "Pond", []feature.Picture{pond}, nil, mk)
+	want("editMessageMedia", 1, "photo pond-id;", "")
+
+	const bad = `{"ok":false,"error_code":400,"description":"Bad Request: wrong file identifier/HTTP URL specified"}`
+	f.errs["editMessageMedia"] = bad
+	f.results["editMessageMedia"] = `{"message_id":500,"photo":[{"file_id":"pond-id-2"}]}`
+	if got := c.Edit(dm, 500, "Pond", []feature.Picture{pond}, nil, mk); !reflect.DeepEqual(got, []int64{500}) {
+		t.Fatalf("edit %v", got)
 	}
-	if !upload(-1) || upload(-1) {
-		t.Fatal("a new video isn't uploaded once")
-	}
+	want("editMessageMedia", 3, "photo attach://photo;", "the pond")
+	f.errs["sendPhoto"] = bad
+	send(pond)
+	want("sendPhoto", 4, "attach://p0", "the pond")
+	f.errs["sendMediaGroup"] = bad
+	send(gate, pond)
+	want("sendMediaGroup", 4, "photo attach://p0;photo attach://p1;", "the gatethe pond")
 }

@@ -3,7 +3,6 @@ package telegram
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/robdevops/signalbot/internal/feature"
+	"github.com/robdevops/signalbot/internal/kit/fileids"
 	"github.com/robdevops/signalbot/internal/kit/img"
 	"github.com/robdevops/signalbot/internal/kit/mdstyle"
 )
@@ -47,11 +47,20 @@ type outEntity struct {
 	User   map[string]int64 `json:"user,omitempty"`
 }
 
-// sentMsg is what a send returns: the message's ID.
+// sentMsg is what a send returns: the message's ID, and the file it shows.
 type sentMsg struct {
-	MessageID int64    `json:"message_id"`
-	Video     *fileRef `json:"video"`
-	Animation *fileRef `json:"animation"` // a video Telegram takes for a GIF, such as one without sound
+	MessageID int64     `json:"message_id"`
+	Photo     []fileRef `json:"photo"` // its sizes, the largest last
+	Video     *fileRef  `json:"video"`
+	Animation *fileRef  `json:"animation"` // a video Telegram takes for a GIF, such as one without sound
+}
+
+// fileID is the ID of the photo, at its largest, or video m shows, or "".
+func (m *sentMsg) fileID() string {
+	if n := len(m.Photo); n > 0 {
+		return m.Photo[n-1].FileID
+	}
+	return cmp.Or(m.Video, m.Animation, &fileRef{}).FileID
 }
 
 // fileRef is a file Telegram has: its file ID sends it again.
@@ -385,10 +394,6 @@ func utf16Slice(rs []rune, u []int, start, n int) []rune {
 // returns the IDs of the messages sent.
 func (c *Client) sendPhotos(ctx context.Context, ch feature.Chat, pics []feature.Picture, caption *mdstyle.Text, known map[string]string, replyTo int64, silent bool, rm any) ([]int64, error) {
 	pics = pics[:min(len(pics), maxAlbum)]
-	files := map[string][]byte{}
-	for i, p := range pics {
-		files["p"+strconv.Itoa(i)] = p.Data
-	}
 	ents := []outEntity{}
 	if caption != nil {
 		ents = append(ents, entities(*caption, known)...)
@@ -401,14 +406,38 @@ func (c *Client) sendPhotos(ctx context.Context, ch feature.Chat, pics []feature
 		j, _ := json.Marshal(rm)
 		extra["reply_markup"] = string(j)
 	}
-	ids, err := c.sendPhotosOnce(ctx, ch, pics, files, caption, ents, replyTo, extra)
+	send := func() ([]int64, error) {
+		ids, byID, err := c.sendPhotosOnce(ctx, ch, pics, true, caption, ents, replyTo, extra)
+		if byID && refusedID(err) {
+			log.Debugf("photos are uploaded again: a file ID was refused: %v", err)
+			ids, _, err = c.sendPhotosOnce(ctx, ch, pics, false, caption, ents, replyTo, extra)
+		}
+		return ids, err
+	}
+	ids, err := send()
 	if caption != nil && len(ents) > 0 && refusedEntities(err) {
-		ids, err = c.sendPhotosOnce(ctx, ch, pics, files, caption, []outEntity{}, replyTo, extra)
+		ents = []outEntity{}
+		ids, err = send()
 	}
 	return ids, err
 }
 
-func (c *Client) sendPhotosOnce(ctx context.Context, ch feature.Chat, pics []feature.Picture, files map[string][]byte, caption *mdstyle.Text, ents []outEntity, replyTo int64, extra map[string]string) ([]int64, error) {
+// sendPhotosOnce is one try of sendPhotos. With known, the photos whose
+// file IDs are remembered go by them, and byID says whether any did; the
+// others are uploaded, and their IDs remembered.
+func (c *Client) sendPhotosOnce(ctx context.Context, ch feature.Chat, pics []feature.Picture, known bool, caption *mdstyle.Text, ents []outEntity, replyTo int64, extra map[string]string) (ids []int64, byID bool, err error) {
+	keys, refs, files := make([]fileids.Key, len(pics)), make([]string, len(pics)), map[string][]byte{}
+	for i, p := range pics {
+		if keys[i] = fileids.KeyOf(p.Data); known {
+			refs[i] = c.files.Get(keys[i])
+		}
+		if refs[i] != "" {
+			byID = true
+			continue
+		}
+		name := "p" + strconv.Itoa(i)
+		refs[i], files[name] = "attach://"+name, p.Data
+	}
 	text := ""
 	if caption != nil {
 		text = string(caption.Runes)
@@ -417,15 +446,14 @@ func (c *Client) sendPhotosOnce(ctx context.Context, ch feature.Chat, pics []fea
 	d := c.dest(ch)
 	var fields map[string]string
 	var out any
-	var one sentMsg
-	var album []sentMsg
+	album := make([]sentMsg, 1)
 	method := "sendPhoto"
 	if len(pics) == 1 {
-		fields, out = d.fields(map[string]string{"photo": "attach://p0", "caption": text, "caption_entities": string(ej)}), &one
+		fields, out = d.fields(map[string]string{"photo": refs[0], "caption": text, "caption_entities": string(ej)}), &album[0]
 	} else {
 		media := make([]map[string]any, len(pics))
 		for i := range pics {
-			media[i] = map[string]any{"type": "photo", "media": "attach://p" + strconv.Itoa(i)}
+			media[i] = map[string]any{"type": "photo", "media": refs[i]}
 		}
 		if caption != nil {
 			media[0]["caption"], media[0]["caption_entities"] = text, json.RawMessage(ej)
@@ -438,18 +466,17 @@ func (c *Client) sendPhotosOnce(ctx context.Context, ch feature.Chat, pics []fea
 		fields["reply_parameters"] = string(rj)
 	}
 	maps.Copy(fields, extra)
-	err := c.retrying(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error { return c.upload(ctx, method, fields, files, out) })
+	err = c.retrying(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error { return c.upload(ctx, method, fields, files, out) })
 	if err != nil {
-		return nil, err
+		return nil, byID, err
 	}
-	if len(pics) == 1 {
-		return []int64{one.MessageID}, nil
-	}
-	var ids []int64
-	for _, m := range album {
+	for i, m := range album {
 		ids = append(ids, m.MessageID)
+		if len(album) == len(pics) {
+			c.files.Put(keys[i], m.fileID())
+		}
 	}
-	return ids, nil
+	return ids, byID, nil
 }
 
 // sendSticker sends pic as a sticker, as sendFile does, and returns its
@@ -494,45 +521,32 @@ func (c *Client) sendVideo(ch feature.Chat, data []byte, caption *mdstyle.Text, 
 	return id, err
 }
 
-// maxVideoIDs is how many videos' file IDs are remembered.
-const maxVideoIDs = 256
-
-// putVideo has put send the video data: by the file ID Telegram gave it when
-// it was last uploaded, if that is remembered, so its bytes don't go again;
-// else, or if Telegram refuses that ID, by uploading it (id ""), and the
-// new ID is remembered. put decodes Telegram's answer into m; putVideo
+// putFile has put send the photo or video data: by the file ID Telegram gave
+// it when it was last uploaded, if that is remembered, so its bytes don't go
+// again; else, or if Telegram refuses that ID, by uploading it (id ""), and
+// the new ID is remembered. put decodes Telegram's answer into m; putFile
 // returns its message ID.
-func (c *Client) putVideo(data []byte, put func(id string, m *sentMsg) error) (int64, error) {
-	key := sha256.Sum256(data)
-	c.mu.Lock()
-	id := c.videos[key]
-	c.mu.Unlock()
+func (c *Client) putFile(data []byte, put func(id string, m *sentMsg) error) (int64, error) {
+	key := fileids.KeyOf(data)
 	var m sentMsg
-	if id != "" {
+	if id := c.files.Get(key); id != "" {
 		err := put(id, &m)
-		if !refused(err) || notModified(err) || refusedEntities(err) {
+		if !refusedID(err) {
 			return m.MessageID, err
 		}
-		log.Debugf("a video is uploaded again: its file ID was refused: %v", err)
+		log.Debugf("a file is uploaded again: its file ID was refused: %v", err)
 	}
 	if err := put("", &m); err != nil {
 		return 0, err
 	}
-	f := cmp.Or(m.Video, m.Animation)
-	if f == nil || f.FileID == "" {
-		return m.MessageID, nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.videos[key]; !ok {
-		c.videoQ = append(c.videoQ, key)
-	}
-	c.videos[key] = f.FileID
-	if len(c.videoQ) > maxVideoIDs {
-		delete(c.videos, c.videoQ[0])
-		c.videoQ = c.videoQ[1:]
-	}
+	c.files.Put(key, m.fileID())
 	return m.MessageID, nil
+}
+
+// refusedID reports whether err, of a send or an edit by file ID, may be
+// Telegram refusing the ID.
+func refusedID(err error) bool {
+	return refused(err) && !notModified(err) && !refusedEntities(err)
 }
 
 // sendFile sends data as kind: "voice", an MP3 clip as a voice message,
@@ -562,7 +576,7 @@ func (c *Client) sendFile(ctx context.Context, ch feature.Chat, kind string, dat
 		})
 	}
 	if kind == "video" {
-		return c.putVideo(data, func(id string, m *sentMsg) error {
+		return c.putFile(data, func(id string, m *sentMsg) error {
 			if id != "" {
 				fields[kind] = id
 				return put(nil, m)
