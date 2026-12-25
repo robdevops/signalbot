@@ -464,6 +464,59 @@ func TestButtonsOp(t *testing.T) {
 	}
 }
 
+// A buttons op's video replaces its post's, with its text as the caption,
+// where the chat's network can, for an addon that may post; elsewhere the
+// whole op is dropped. Later ops still find the post, also sent anew.
+func TestSwapVideo(t *testing.T) {
+	clip := func(s string) *ext.Video {
+		return &ext.Video{Data: base64.StdEncoding.EncodeToString([]byte(s)), MimeType: "video/mp4"}
+	}
+	next := [][]ext.Button{{{Label: "Last", Data: "1"}, {Label: "Next", Data: "3"}}}
+	a, h := buttonAddon(&pressConn{result: `{"content":[]}`}, true)
+	h.Bot.Caps = feature.Caps{Buttons: true, EditMedia: true, EditVideo: true, Video: 16}
+	a.cfg.Post = true
+	a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+	a.lease(inA)
+	chat := a.chatID(inA)
+	if c := a.context(said(inA, "alice-id", 1, "hi"), time.Unix(1, 0)); !c.EditVideo {
+		t.Error("the context doesn't offer it")
+	}
+	a.apply(ext.Op{ID: "1", Op: "post", Chat: chat, Text: "The gate", Video: clip("gate"), Buttons: next, OnPress: "press"})
+	h.Posts()[0].OnSent([]int64{501}, false)
+
+	if _, ok := a.press(context.Background(), feature.Press{Chat: inA, By: feature.Person{ID: "alice-id"}, Sent: 501, Data: "3"}); !ok {
+		t.Fatal("the press wasn't the addon's")
+	}
+	if why := a.apply(ext.Op{ID: "2", Op: "buttons", Chat: chat, Post: "1", Text: " The pond ", Video: clip("pond"), Buttons: next}); why != "" {
+		t.Fatal(why)
+	}
+	p := h.Posts()[1]
+	if p.Edit != 501 || p.Text != "The pond" || p.Video == nil || string(p.Video.Data) != "pond" || len(p.Markup.Buttons) != 1 {
+		t.Fatalf("the swap %+v", p)
+	}
+	p.OnSent([]int64{502}, false) // sent anew
+	a.apply(ext.Op{ID: "3", Op: "buttons", Chat: chat, Post: "1", Video: clip("gate"), Buttons: next})
+	if p = h.Posts()[2]; p.Edit != 502 || p.Text != "" || string(p.Video.Data) != "gate" {
+		t.Fatalf("the swap back %+v", p)
+	}
+
+	refused := func(id string, v *ext.Video) {
+		t.Helper()
+		if why := a.apply(ext.Op{ID: id, Op: "buttons", Chat: chat, Post: "1", Video: v, Buttons: next}); !strings.HasPrefix(why, "buttons ops with a video") || len(h.Posts()) != 3 {
+			t.Errorf("%s: %q, %d posts", id, why, len(h.Posts()))
+		}
+	}
+	refused("too large", clip(strings.Repeat("v", 17)))
+	a.cfg.Post = false
+	refused("no post", clip("pond"))
+	a.cfg.Post = true
+	h.Bot.Caps.EditVideo = false
+	refused("a network without it", clip("pond"))
+	if c := a.context(said(inA, "alice-id", 1, "hi"), time.Unix(1, 0)); c.EditVideo {
+		t.Error("the context offers it")
+	}
+}
+
 // A picture marked as a sticker goes as one where the chat's network has
 // them, on its own, and its buttons are those of the text after it, which a
 // buttons op can change; elsewhere it is laid on dark grey, a picture like

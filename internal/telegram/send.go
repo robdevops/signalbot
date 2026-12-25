@@ -1,7 +1,9 @@
 package telegram
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,7 +48,14 @@ type outEntity struct {
 
 // sentMsg is what a send returns: the message's ID.
 type sentMsg struct {
-	MessageID int64 `json:"message_id"`
+	MessageID int64    `json:"message_id"`
+	Video     *fileRef `json:"video"`
+	Animation *fileRef `json:"animation"` // a video Telegram takes for a GIF, such as one without sound
+}
+
+// fileRef is a file Telegram has: its file ID sends it again.
+type fileRef struct {
+	FileID string `json:"file_id"`
 }
 
 // Send posts a reply to chat: its Markdown as Telegram's entities, a link
@@ -479,6 +488,47 @@ func (c *Client) sendVideo(ch feature.Chat, data []byte, caption *mdstyle.Text, 
 	return id, err
 }
 
+// maxVideoIDs is how many videos' file IDs are remembered.
+const maxVideoIDs = 256
+
+// putVideo has put send the video data: by the file ID Telegram gave it when
+// it was last uploaded, if that is remembered, so its bytes don't go again;
+// else, or if Telegram refuses that ID, by uploading it (id ""), and the
+// new ID is remembered. put decodes Telegram's answer into m; putVideo
+// returns its message ID.
+func (c *Client) putVideo(data []byte, put func(id string, m *sentMsg) error) (int64, error) {
+	key := sha256.Sum256(data)
+	c.mu.Lock()
+	id := c.videos[key]
+	c.mu.Unlock()
+	var m sentMsg
+	if id != "" {
+		err := put(id, &m)
+		if !refused(err) || notModified(err) || refusedEntities(err) {
+			return m.MessageID, err
+		}
+		log.Debugf("a video is uploaded again: its file ID was refused: %v", err)
+	}
+	if err := put("", &m); err != nil {
+		return 0, err
+	}
+	f := cmp.Or(m.Video, m.Animation)
+	if f == nil || f.FileID == "" {
+		return m.MessageID, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.videos[key]; !ok {
+		c.videoQ = append(c.videoQ, key)
+	}
+	c.videos[key] = f.FileID
+	if len(c.videoQ) > maxVideoIDs {
+		delete(c.videos, c.videoQ[0])
+		c.videoQ = c.videoQ[1:]
+	}
+	return m.MessageID, nil
+}
+
 // sendFile sends data as kind: "voice", an MP3 clip as a voice message,
 // which plays in the chat and shows no title or performer, "video", an
 // MP4, or "sticker", a WebP, with more as further fields; without a
@@ -500,10 +550,23 @@ func (c *Client) sendFile(ctx context.Context, ch feature.Chat, kind string, dat
 		fields["reply_markup"] = string(j)
 	}
 	method := map[string]string{"voice": "sendVoice", "video": "sendVideo", "sticker": "sendSticker"}[kind]
+	put := func(files map[string][]byte, m *sentMsg) error {
+		return c.retrying(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error {
+			return c.upload(ctx, method, fields, files, m)
+		})
+	}
+	if kind == "video" {
+		return c.putVideo(data, func(id string, m *sentMsg) error {
+			if id != "" {
+				fields[kind] = id
+				return put(nil, m)
+			}
+			delete(fields, kind) // one refused
+			return put(map[string][]byte{kind: data}, m)
+		})
+	}
 	var m sentMsg
-	err := c.retrying(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error {
-		return c.upload(ctx, method, fields, map[string][]byte{kind: data}, &m)
-	})
+	err := put(map[string][]byte{kind: data}, &m)
 	return m.MessageID, err
 }
 

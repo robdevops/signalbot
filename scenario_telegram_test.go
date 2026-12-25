@@ -202,6 +202,10 @@ func (h *tgHarness) serveAPI(w http.ResponseWriter, r *http.Request) {
 		h.mu.Unlock()
 	case "getFile":
 		result = `{"file_id":"f","file_path":"photos/1.png","file_size":100}`
+	case "editMessageMedia":
+		var media struct{ Caption string }
+		json.Unmarshal([]byte(fmt.Sprint(call.Params["media"])), &media)
+		result = fmt.Sprintf(`{"message_id":1,"video":{"file_id":%q}}`, "id of "+media.Caption)
 	case "sendMessage", "sendPhoto", "sendVideo":
 		h.mu.Lock()
 		if to := fmt.Sprint(call.Params["chat_id"]); h.noDM[to] {

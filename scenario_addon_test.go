@@ -27,7 +27,8 @@ import (
 // calls pressed, which only says so. report, for a post not sent, posts
 // the DM link with ?start=story in the group the story was asked for in,
 // and says it offered it. video posts a video, if the bot takes one as
-// large. It exits when its stdin closes.
+// large. clips posts a clip with a Next button, which swaps it for the
+// other in place, if the chat's network can. It exits when its stdin closes.
 func TestDMAddonProcess(t *testing.T) {
 	if flag.Arg(0) != "dmaddon" {
 		return
@@ -42,7 +43,25 @@ func TestDMAddonProcess(t *testing.T) {
 	}
 	var ops []ext.Op
 	group, link := "", ""
-	picturePost, video := "", 0
+	picturePost, video, clipPost := "", 0, ""
+	// clip is a post's or buttons op's text, video and button to the other clip.
+	clip := func(o ext.Op, name, other string) ext.Op {
+		o.Text, o.Video = "The "+name+".", &ext.Video{MimeType: "video/mp4", Data: base64.StdEncoding.EncodeToString([]byte(name))}
+		var nums []ext.Button // 1 to 9, the one shown highlighted
+		for i := range 9 {
+			b := ext.Button{Label: strconv.Itoa(i + 1), Data: "clip" + strconv.Itoa(i+1)}
+			if i < 2 {
+				b.Data = []string{"gate", "pond"}[i]
+				b.Highlight = b.Data == name
+			}
+			nums = append(nums, b)
+		}
+		o.Buttons = [][]ext.Button{nums[:5], nums[5:], {{Label: "Next", Data: "to " + other}, {Label: "Go on", Data: "on"}}}
+		if name == "pond" { // Back too, but not on the first
+			o.Buttons[2] = append([]ext.Button{{Label: "Back", Data: "back"}}, o.Buttons[2]...)
+		}
+		return o
+	}
 	queue := func(o ext.Op) {
 		o.ID = "op" + strconv.Itoa(len(ops))
 		ops = append(ops, o)
@@ -80,7 +99,7 @@ func TestDMAddonProcess(t *testing.T) {
 					"experimental": map[string]any{ext.KeyAddon: map[string]int{"version": 1}}}}
 		case "tools/list":
 			var tools []any
-			for _, name := range []string{"story", "lobby", "picture", "video", "pressed", "report"} {
+			for _, name := range []string{"story", "lobby", "picture", "video", "clips", "pressed", "report"} {
 				tools = append(tools, map[string]any{"name": name, "inputSchema": map[string]string{"type": "object"}, "_meta": bot})
 			}
 			result = map[string]any{"tools": tools}
@@ -105,10 +124,17 @@ func TestDMAddonProcess(t *testing.T) {
 				if data := bytes.Repeat([]byte("v"), scenarioVideo); len(data) <= video {
 					queue(ext.Op{Op: "post", Chat: c.Chat, Text: "Watch the garden.", Video: &ext.Video{MimeType: "video/mp4", Data: base64.StdEncoding.EncodeToString(data), Name: "garden"}})
 				}
+			case "clips":
+				if c.EditVideo {
+					clipPost = "op" + strconv.Itoa(len(ops))
+					queue(clip(ext.Op{Op: "post", Chat: c.Chat, OnPress: "pressed"}, "gate", "pond"))
+				}
 			case "pressed":
 				var press ext.Press
 				json.Unmarshal(p.Arguments, &press)
-				if press.Press == "keep" {
+				if other := map[string]string{"gate": "pond", "pond": "gate"}[press.Press]; other != "" {
+					queue(clip(ext.Op{Op: "buttons", Chat: c.Chat, Post: clipPost}, press.Press, other))
+				} else if press.Press == "keep" {
 					queue(ext.Op{Op: "buttons", Chat: c.Chat, Post: picturePost, Text: "A garden.", Buttons: [][]ext.Button{{{Label: "✓ Keep", Data: "keep", Highlight: true}}}})
 				} else {
 					result = ext.Text("Joined")

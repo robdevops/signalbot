@@ -484,7 +484,7 @@ func (a *addon) context(m feature.Message, at time.Time) ext.Context {
 			c.KeyboardMax = maxAddonReplyKey
 		}
 		caps := a.host.Net(m.Chat).Caps
-		c.Styles = caps.Styles
+		c.Styles, c.EditVideo = caps.Styles, caps.EditVideo
 		if c.Edit = caps.Edit; c.Edit {
 			c.EditLimit, c.EditWindow = caps.EditLimit, int64(editWindow(caps).Seconds())
 		}

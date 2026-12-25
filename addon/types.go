@@ -107,6 +107,11 @@ type Capability struct {
 	// so send one only to a bot that offers it, and only if it fits
 	// (Server.Video).
 	Video int `json:"video,omitempty"`
+	// EditVideo is the bot's: a buttons op may have a Video, which replaces
+	// that of the post in place, where the chat's network can do it
+	// (Context.EditVideo). A bot without it (older) changes the buttons
+	// alone, so send one only to a bot that offers it (Server.EditVideo).
+	EditVideo bool `json:"editVideo,omitempty"`
 	// Reload is the addon's: it takes MethodReload (Config.Reload).
 	Reload bool `json:"reload,omitempty"`
 }
@@ -165,6 +170,10 @@ type Context struct {
 	Edit       bool  `json:"edit,omitempty"`
 	EditLimit  int   `json:"editLimit,omitempty"`
 	EditWindow int64 `json:"editWindow,omitempty"`
+	// EditVideo is whether a buttons op's Video can replace the video of
+	// the addon's post with buttons in this chat in place (Telegram).
+	// Where it isn't true, post the next video as a new message.
+	EditVideo bool `json:"editVideo,omitempty"`
 	// Styles are the text styles this chat's network shows from a post's
 	// Markdown, of StyleBold, StyleItalic, StyleStrike, StyleMono and
 	// StyleSpoiler, in that order; one it can't show goes as plain text
@@ -360,6 +369,15 @@ type Op struct {
 	// that fits. Send it only to a bot whose Capability has Video, and
 	// only if it is no larger than that. If the chat's network won't take
 	// it, the post goes without it, so Text shouldn't count on it.
+	//
+	// Or a buttons op's, in a chat whose Context has EditVideo: the video
+	// that replaces what the answer or post shows, by an edit of its message
+	// in place, such as the next of a row of clips when its Next is pressed.
+	// Text is then its whole caption (none if empty), cut to what one takes
+	// (1024 characters). It needs the post permission, and isn't
+	// counted against the rate. Send the bytes each time: the bot uploads
+	// to the network only what it hasn't lately. An op whose video can't go
+	// is dropped, its buttons too.
 	Video *Video `json:"video,omitempty"`
 	// Post is a reaction's, in place of Ref: the ID of an earlier post of
 	// the addon's in Chat, as ReplyTo names it, so the bot reacts to its

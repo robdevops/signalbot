@@ -937,6 +937,20 @@ func TestVideo(t *testing.T) {
 	}
 }
 
+// A buttons op's video goes only to a bot that said it can replace one.
+func TestEditVideo(t *testing.T) {
+	swap := Op{Op: "buttons", Chat: "c_one", Post: "1", Video: &Video{Data: "bXA0", MimeType: "video/mp4"}, Buttons: [][]Button{{{Label: "Next", Data: "next"}}}}
+	s := New(Config{Name: "game"})
+	c := start(t, s)
+	for _, can := range []bool{false, true} {
+		c.result("initialize", map[string]any{"protocolVersion": Protocol, "capabilities": map[string]any{
+			"experimental": map[string]any{KeyAddon: Capability{Version: Version, Network: "telegram", Video: 1 << 20, EditVideo: can}}}}, nil)
+		if err := s.Queue(swap); s.EditVideo() != can || (err == nil) != can {
+			t.Errorf("offered %v: %v, queued: %v", can, s.EditVideo(), err)
+		}
+	}
+}
+
 // Ogg audio goes only to a bot that said it takes it: Queue refuses it for
 // another, and a post restored for one goes without it.
 func TestOgg(t *testing.T) {

@@ -163,7 +163,8 @@ func (a *addon) keepPress(p pressPost) {
 // remembered direct answer whose result started o.Watch, or its post op
 // o.Post, in the chat o.Chat names, keeping its onPress, by an edit, within the network's edit
 // limits. For a text-only post, o.Text can also replace the text.
-// Pictures and their captions are kept. It returns why the op was dropped, if it was; one
+// Pictures and their captions are kept, unless o.Video replaces them, with
+// o.Text its caption, where the network can. It returns why the op was dropped, if it was; one
 // for an answer it doesn't remember, or can't edit now, is done with
 // nothing changed.
 func (a *addon) rebutton(o ext.Op) (why string) {
@@ -198,7 +199,19 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 		return ""
 	}
 	var text string
-	if !p.Pics { // an edit with no content changes only the picture's buttons
+	var video *feature.Video
+	if o.Video != nil {
+		switch {
+		case !a.cfg.Post:
+			return "buttons ops with a video: they need post"
+		case !caps.EditVideo:
+			return "buttons ops with a video, which the chat's network can't replace"
+		}
+		if video, why = a.video(p.Chat, o.Video); why != "" {
+			return "buttons ops with a video: " + why
+		}
+		text = txt.Clamp(a.fill(p.Chat, strings.TrimSpace(o.Text)), maxAnswer)
+	} else if !p.Pics { // an edit with no content changes only the picture's buttons
 		text = p.Text
 		if t := strings.TrimSpace(o.Text); t != "" {
 			text = txt.Clamp(a.fill(p.Chat, t), maxAnswer)
@@ -208,7 +221,7 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 			return ""
 		}
 	}
-	a.host.Post(a.passOn(feature.Post{Chat: p.Chat, Text: text, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
+	a.host.Post(a.passOn(feature.Post{Chat: p.Chat, Text: text, Clips: feature.Clips{Video: video}, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
 		if dropped || len(sent) == 0 {
 			return
 		}
@@ -216,7 +229,9 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 		defer a.mu.Unlock()
 		if j := slices.IndexFunc(a.presses, func(x pressPost) bool { return x.Chat == p.Chat && x.Sent == p.Sent }); j >= 0 {
 			x := &a.presses[j]
-			if !p.Pics {
+			if video != nil {
+				x.Pics = true
+			} else if !p.Pics {
 				x.Text = text
 			}
 			if last := sent[len(sent)-1]; last != x.Sent || len(sent) > 1 { // sent anew

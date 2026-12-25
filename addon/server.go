@@ -72,6 +72,7 @@ type Server struct {
 	edits        bool // the bot takes edit ops
 	ogg          bool // the bot takes Ogg audio
 	video        int  // the largest video the bot takes, in bytes; 0 for none
+	editVideo    bool // a buttons op's video replaces the post's
 	keyboard     bool // a network of the bot's shows a DM's reply keyboard
 	dmFromGroups bool // a group context may carry the sender's DM
 	subscribed   bool
@@ -299,6 +300,15 @@ func (s *Server) Edits() bool {
 	return s.edits
 }
 
+// EditVideo reports whether the bot said in initialize that a buttons op
+// may have a video (Op.Video), which replaces that of the post in place, on
+// a network of its. Decide per chat with Context.EditVideo.
+func (s *Server) EditVideo() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.editVideo
+}
+
 // Ogg reports whether the bot said in initialize that a post's Audio may be
 // Ogg Vorbis (Capability.Ogg). Queue refuses one for a bot that didn't.
 func (s *Server) Ogg() bool {
@@ -437,7 +447,7 @@ func (s *Server) Queue(ops ...Op) error {
 // QueueIDs is Queue, returning the ID it gave each op, in order, such as
 // for a later post's ReplyTo or a reaction's Post.
 func (s *Server) QueueIDs(ops ...Op) (ids []string, err error) {
-	video, ogg := s.Video(), s.Ogg()
+	video, ogg, editVideo := s.Video(), s.Ogg(), s.EditVideo()
 	for _, o := range ops {
 		text := sentSize(o)
 		if o.Video != nil {
@@ -446,6 +456,8 @@ func (s *Server) QueueIDs(ops ...Op) (ids []string, err error) {
 		switch {
 		case o.Audio.ogg() && !ogg:
 			return nil, errors.New("the bot takes no Ogg audio")
+		case o.Video != nil && o.Op == "buttons" && !editVideo:
+			return nil, errors.New("the bot can't replace a post's video")
 		case o.Video != nil && o.Video.size() > video:
 			return nil, fmt.Errorf("a video is %d bytes; the most the bot takes is %d", o.Video.size(), video)
 		case len(o.Images) > MaxImages:
@@ -852,7 +864,7 @@ func (s *Server) methods() map[string]handler {
 			s.noReasoning = addon.NoReasoning
 			s.reports = addon.Reports
 			s.edits = addon.Edits
-			s.ogg, s.video = addon.Ogg, addon.Video
+			s.ogg, s.video, s.editVideo = addon.Ogg, addon.Video, addon.EditVideo
 			s.keyboard = addon.Keyboard
 			s.dmFromGroups = addon.DMFromGroups
 			s.sampling = p.Capabilities.Sampling != nil

@@ -284,7 +284,7 @@ func (b *Bot) Stopping() bool { return b.closing.Load() }
 func (b *Bot) Post(p feature.Post) {
 	p.OnSent = once(p.OnSent)
 	if p.Edit != 0 {
-		p.Label, p.Clips, p.ReplyTo = "", feature.Clips{}, 0
+		p.Label, p.Audio, p.ReplyTo = "", nil, 0
 	}
 	switch {
 	case b.closing.Load(), p.Text == "" && len(p.Pictures) == 0 && len(p.Audio) == 0 && p.Video == nil &&
@@ -308,6 +308,12 @@ func once(onSent func(sent []int64, dropped bool)) func(sent []int64, dropped bo
 	}
 }
 
+// videoEditor is a network whose Caps have EditVideo: EditVideo is Net's
+// Edit, with a video in place of the pictures.
+type videoEditor interface {
+	EditVideo(chat feature.Chat, sent int64, text string, video *feature.Video, known map[string]string, mk feature.Markup) []int64
+}
+
 // say sends a post in its chat's slot, if the bot may still post there
 // (or, for one marked Pass, while its DM holds a DM pass, or one being
 // given: PassHooks.Sends), with @Name linked to the chat's known names.
@@ -324,6 +330,10 @@ func (b *Bot) say(ctx context.Context, p feature.Post) {
 	text, kept := captioned(p.Text, p.Pictures)
 	p.Markup = b.stale(p.Chat, p.Markup)
 	if p.Edit != 0 {
+		if n, ok := b.on(p.Chat).(videoEditor); ok && p.Video != nil {
+			p.OnSent(n.EditVideo(p.Chat, p.Edit, text, p.Video, b.chats.Names(key), p.Markup), false)
+			return
+		}
 		p.OnSent(b.net.Edit(p.Chat, p.Edit, text, p.Pictures, b.chats.Names(key), p.Markup), false)
 		return
 	}

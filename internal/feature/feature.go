@@ -263,6 +263,7 @@ type Caps struct {
 	Keyboard     bool          // a DM's reply keyboard of commands (Markup.Keyboard)
 	Silent       bool          // a post that doesn't notify (Markup.Silent)
 	EditMedia    bool          // an edit can replace a post's picture in place; otherwise it is sent anew
+	EditVideo    bool          // an edit can replace a post's video in place
 	Edit         bool          // an edit replaces a text post's text in place, keeping the message
 	EditLimit    int           // how many times a message may be edited; 0 for no limit
 	EditWindow   time.Duration // how long after it is sent a message may be edited; 0 for no limit
@@ -363,7 +364,8 @@ type Post struct {
 	// buttons replaced, in place where the network can, else sent anew.
 	// OnSent gets the timestamps that now stand for it; an edit the network
 	// refused is sent, with none. History keeps nothing of it, and Label,
-	// Clips and ReplyTo are unused.
+	// Audio and ReplyTo are unused, and so is Video where the network has no
+	// Caps.EditVideo.
 	Edit int64
 	// Pass lets the post go to a DM whose person the DM gate
 	// (<NETWORK>_DM_USERS) refuses, while the DM holds a DM pass, or one

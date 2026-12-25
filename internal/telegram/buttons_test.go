@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf16"
 
@@ -251,5 +253,98 @@ func TestEditStrikethrough(t *testing.T) {
 	ents, _ := json.Marshal(e[0].Params["entities"])
 	if !strings.Contains(string(ents), `{"length":3,"offset":14,"type":"strikethrough"}`) || !strings.Contains(string(ents), `"type":"bold"`) {
 		t.Errorf("entities %s", ents)
+	}
+}
+
+// A video already uploaded is put on a message, or sent, by its file ID,
+// without its bytes; one whose ID Telegram refuses is uploaded again, and
+// one it won't put on the message goes in a new one.
+func TestEditVideo(t *testing.T) {
+	captureLogs(t)
+	f := newFake(t)
+	c := connected(f.client())
+	dm := feature.Chat{User: "1111111"}
+	gate, pond := &feature.Video{Data: []byte("the gate")}, &feature.Video{Data: []byte("the pond")}
+	mk := feature.Markup{Buttons: [][]feature.Button{{{Label: "Next", Data: "2"}}}}
+	f.results["sendVideo"] = `{"message_id":500,"video":{"file_id":"gate-id"}}`
+	f.results["editMessageMedia"] = `{"message_id":500,"animation":{"file_id":"pond-id"}}` // one without sound
+	c.Send(dm, "Gate", nil, nil, 0, &feature.Clips{Video: gate}, mk)
+
+	// edit puts v on message 500 and returns the last edit's media and file.
+	edit := func(v *feature.Video, want int64) (map[string]any, string) {
+		t.Helper()
+		if got := c.EditVideo(dm, 500, "**Look**", v, nil, mk); !reflect.DeepEqual(got, []int64{want}) {
+			t.Fatalf("edit %v, want %d", got, want)
+		}
+		m := f.callsTo("editMessageMedia")
+		last := m[len(m)-1]
+		var media map[string]any
+		json.Unmarshal([]byte(last.Params["media"].(string)), &media)
+		if media["type"] != "video" || media["caption"] != "Look" || media["caption_entities"] == nil || media["supports_streaming"] != true ||
+			last.Params["message_id"] != "500" || !strings.Contains(last.Params["reply_markup"].(string), `"callback_data":"2"`) {
+			t.Fatalf("editMessageMedia %+v", last.Params)
+		}
+		return media, string(last.Files["video"])
+	}
+	if m, file := edit(pond, 500); m["media"] != "attach://video" || file != "the pond" {
+		t.Fatalf("a new video: %v, %q", m, file)
+	}
+	for v, id := range map[*feature.Video]string{gate: "gate-id", pond: "pond-id"} {
+		if m, file := edit(v, 500); m["media"] != id || file != "" {
+			t.Fatalf("a known video: %v, %q", m, file)
+		}
+	}
+	c.Send(dm, "Gate", nil, nil, 0, &feature.Clips{Video: gate}, mk)
+	if s := f.callsTo("sendVideo"); len(s) != 2 || s[1].Params["video"] != "gate-id" || len(s[1].Files) != 0 {
+		t.Fatalf("sent again: %+v", s)
+	}
+
+	// An ID refused: the bytes go, on the same message, and the new ID is kept.
+	const bad = `{"ok":false,"error_code":400,"description":"Bad Request: wrong file identifier/HTTP URL specified"}`
+	f.errs["editMessageMedia"] = bad // once
+	f.results["editMessageMedia"] = `{"message_id":500,"video":{"file_id":"pond-id-2"}}`
+	before := len(f.callsTo("editMessageMedia"))
+	if m, file := edit(pond, 500); m["media"] != "attach://video" || file != "the pond" || len(f.callsTo("editMessageMedia")) != before+2 {
+		t.Fatalf("a refused ID: %v, %q", m, file)
+	}
+	if m, _ := edit(pond, 500); m["media"] != "pond-id-2" {
+		t.Fatalf("after it: %v", m)
+	}
+	f.errs["sendVideo"] = bad
+	c.Send(dm, "Gate", nil, nil, 0, &feature.Clips{Video: gate}, mk)
+	if s := f.callsTo("sendVideo"); len(s) != 4 || s[2].Params["video"] != "gate-id" || string(s[3].Files["video"]) != "the gate" || s[3].Params["video"] != nil {
+		t.Fatalf("a send's refused ID: %+v", s)
+	}
+
+	// The message can't be edited: a new one, with the caption and buttons.
+	f.errs["editMessageMedia"] = `{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}`
+	f.results["sendVideo"] = `{"message_id":601}`
+	edit(&feature.Video{Data: []byte("the shed")}, 601)
+	if s := f.callsTo("sendVideo"); len(s) != 5 || s[4].Params["caption"] != "Look" || s[4].Params["reply_markup"] == nil {
+		t.Fatalf("sent anew: %+v", s)
+	}
+}
+
+// The file IDs kept are the last maxVideoIDs, whoever adds them.
+func TestVideoIDsBounded(t *testing.T) {
+	c := &Client{videos: map[[32]byte]string{}}
+	upload := func(i int) (uploaded bool) {
+		c.putVideo([]byte(strconv.Itoa(i)), func(id string, m *sentMsg) error {
+			uploaded = id == ""
+			m.Video = &fileRef{FileID: "id"}
+			return nil
+		})
+		return uploaded
+	}
+	var wg sync.WaitGroup
+	for i := range 2 * maxVideoIDs {
+		wg.Go(func() { upload(i % (maxVideoIDs + 10)) })
+	}
+	wg.Wait()
+	if len(c.videos) != maxVideoIDs || len(c.videoQ) != maxVideoIDs {
+		t.Fatalf("%d IDs, %d in line", len(c.videos), len(c.videoQ))
+	}
+	if !upload(-1) || upload(-1) {
+		t.Fatal("a new video isn't uploaded once")
 	}
 }

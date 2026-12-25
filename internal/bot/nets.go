@@ -160,7 +160,7 @@ func (j *joined) Caps() feature.Caps {
 		nc := n.Caps()
 		c.Buttons, c.Keyboard, c.Silent, c.EditMedia = c.Buttons || nc.Buttons, c.Keyboard || nc.Keyboard, c.Silent || nc.Silent, c.EditMedia || nc.EditMedia
 		c.EditLimit, c.EditWindow, c.Caption, c.Video = max(c.EditLimit, nc.EditLimit), max(c.EditWindow, nc.EditWindow), max(c.Caption, nc.Caption), max(c.Video, nc.Video)
-		c.Edit, c.Stickers, c.StickerPacks = c.Edit || nc.Edit, c.Stickers || nc.Stickers, c.StickerPacks || nc.StickerPacks
+		c.Edit, c.EditVideo, c.Stickers, c.StickerPacks = c.Edit || nc.Edit, c.EditVideo || nc.EditVideo, c.Stickers || nc.Stickers, c.StickerPacks || nc.StickerPacks
 		styles = append(styles, nc.Styles...)
 	}
 	for _, st := range feature.AllStyles { // any network's, in their order

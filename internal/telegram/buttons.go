@@ -31,7 +31,7 @@ const maxVideo = 50_000_000
 
 // Buttons reports that Telegram shows a post's Markup.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, MaxButtons: maxButtons, ButtonRows: maxButtons, Keyboard: true, Silent: true, EditMedia: true, Edit: true, Caption: maxCaption, Stickers: true, Text: maxChars, Pin: true, Styles: feature.AllStyles, Video: maxVideo}
+	return feature.Caps{Buttons: true, MaxButtons: maxButtons, ButtonRows: maxButtons, Keyboard: true, Silent: true, EditMedia: true, Edit: true, Caption: maxCaption, Stickers: true, Text: maxChars, Pin: true, Styles: feature.AllStyles, Video: maxVideo, EditVideo: true}
 }
 
 // pressed is a press as the core gets it: in a DM, only from someone
@@ -103,8 +103,23 @@ func (c *Client) answerPress(queryID, text string) {
 // Signal. It returns sent, the new message's IDs, or none if the edit
 // failed, which is logged.
 func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
+	return c.edit(ch, sent, text, pics, nil, known, mk)
+}
+
+// EditVideo is Edit with a video in place of the pictures: it replaces what
+// the message shows, a text alone too, and text is its whole caption.
+func (c *Client) EditVideo(ch feature.Chat, sent int64, text string, video *feature.Video, known map[string]string, mk feature.Markup) []int64 {
+	return c.edit(ch, sent, text, nil, video, known, mk)
+}
+
+// edit is Edit, or with a video EditVideo.
+func (c *Client) edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, video *feature.Video, known map[string]string, mk feature.Markup) []int64 {
 	t := mdstyle.Parse(text, true).Trim()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	timeout := time.Minute
+	if video != nil {
+		timeout = feature.VideoTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	d := c.dest(ch)
 	var rm any
@@ -119,8 +134,15 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 	}
 	var err error
 	switch {
+	case video != nil:
+		err = c.editMedia(ctx, d.chat, sent, "video", video.Data, cut(maxCaption), known, rm)
+		if refused(err) && !notModified(err) {
+			cancel()
+			log.Warnf("a video goes in a new message: %v", err)
+			return c.Send(ch, text, nil, known, 0, &feature.Clips{Video: video}, feature.Markup{Buttons: mk.Buttons})
+		}
 	case len(pics) > 0:
-		err = c.editMedia(ctx, d.chat, sent, pics[0].Data, cut(maxCaption), known, rm)
+		err = c.editMedia(ctx, d.chat, sent, "photo", pics[0].Data, cut(maxCaption), known, rm)
 		if refused(err) && !notModified(err) {
 			cancel()
 			return c.Send(ch, text, pics[:1], known, 0, nil, feature.Markup{Buttons: mk.Buttons})
@@ -165,11 +187,15 @@ func (c *Client) editCall(ctx context.Context, chat, method string, params map[s
 	return err
 }
 
-// editMedia replaces message sent's photo with photo, captioned, and its
+// editMedia replaces what message sent shows with data, a "photo" or
+// "video" as kind says, captioned, and its
 // buttons with rm, again without the caption's entities if Telegram
 // refuses them.
-func (c *Client) editMedia(ctx context.Context, chat string, sent int64, photo []byte, caption mdstyle.Text, known map[string]string, rm any) error {
-	media := map[string]any{"type": "photo", "media": "attach://p0", "caption": string(caption.Runes)}
+func (c *Client) editMedia(ctx context.Context, chat string, sent int64, kind string, data []byte, caption mdstyle.Text, known map[string]string, rm any) error {
+	media := map[string]any{"type": kind, "caption": string(caption.Runes)}
+	if kind == "video" {
+		media["supports_streaming"] = true
+	}
 	if ents := entities(caption, known); len(ents) > 0 {
 		media["caption_entities"] = ents
 	}
@@ -178,16 +204,30 @@ func (c *Client) editMedia(ctx context.Context, chat string, sent int64, photo [
 		j, _ := json.Marshal(rm)
 		fields["reply_markup"] = string(j)
 	}
-	send := func() error {
+	put := func(ref string, files map[string][]byte, out any) error {
+		media["media"] = ref
 		mj, _ := json.Marshal(media)
 		fields["media"] = string(mj)
-		return c.upload(ctx, "editMessageMedia", fields, map[string][]byte{"p0": photo}, nil)
+		return c.retrying(ctx, chat, func(to string) { fields["chat_id"] = to }, func() error {
+			return c.upload(ctx, "editMessageMedia", fields, files, out)
+		})
 	}
-	move := func(to string) { fields["chat_id"] = to }
-	err := c.retrying(ctx, chat, move, send)
+	send := func() error {
+		if kind == "video" {
+			_, err := c.putVideo(data, func(id string, m *sentMsg) error {
+				if id != "" {
+					return put(id, nil, m)
+				}
+				return put("attach://video", map[string][]byte{"video": data}, m)
+			})
+			return err
+		}
+		return put("attach://p0", map[string][]byte{"p0": data}, nil)
+	}
+	err := send()
 	if refusedEntities(err) {
 		delete(media, "caption_entities")
-		err = c.retrying(ctx, chat, move, send)
+		err = send()
 	}
 	return err
 }

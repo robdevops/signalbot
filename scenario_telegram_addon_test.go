@@ -160,3 +160,75 @@ func TestTelegramAddonHighlightsPictureChoice(t *testing.T) {
 		t.Fatalf("button edit %+v", edit)
 	}
 }
+
+// A press under an add-on's clip swaps the clip, its caption and its whole
+// keyboard, numbered buttons with the one shown highlighted among them,
+// in the same message, and a clip uploaded once goes by its file ID after.
+func TestTelegramAddonSwapsVideo(t *testing.T) {
+	self, _ := json.Marshal(os.Args[0])
+	cfg := `{"mcpServers":{"game":{"command":` + string(self) + `,"args":["-test.run=^TestDMAddonProcess$","dmaddon"],` +
+		`"chat_commands":{"clips":{"tool":"clips","direct":true}},"addon":{"dms":true,"post":true}}}}`
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := startTelegram(t, map[string]string{"MCP_CONFIG": path})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(h.logText())
+		}
+	})
+
+	// keyboard is each row's labels, the highlighted in brackets.
+	keyboard := func(p any) string {
+		js, ok := p.(string)
+		if !ok {
+			b, _ := json.Marshal(p)
+			js = string(b)
+		}
+		var mk struct {
+			Rows [][]struct{ Text, Style string } `json:"inline_keyboard"`
+		}
+		json.Unmarshal([]byte(js), &mk)
+		var rows []string
+		for _, row := range mk.Rows {
+			var labels []string
+			for _, b := range row {
+				if b.Style == "primary" {
+					b.Text = "[" + b.Text + "]"
+				}
+				labels = append(labels, b.Text)
+			}
+			rows = append(rows, strings.Join(labels, " "))
+		}
+		return strings.Join(rows, "/")
+	}
+	const gate, pond = "[1] 2 3 4 5/6 7 8 9/Next Go on", "1 [2] 3 4 5/6 7 8 9/Back Next Go on"
+
+	h.send("message", tgFromAlice+","+tgInDM+`,"text":"/clips"`)
+	post := h.waitCalls("sendVideo", 1)[0]
+	if post.Params["caption"] != "The gate." || keyboard(post.Params["reply_markup"]) != gate {
+		t.Fatalf("sent %+v", post)
+	}
+	for i, want := range []struct{ press, media, keys string }{
+		{"pond", "attach://video", pond}, {"gate", "attach://video", gate}, // the fake's sendVideo gives no file ID
+		{"pond", "id of The pond.", pond}, {"gate", "id of The gate.", gate},
+	} {
+		h.mu.Lock()
+		h.nextID++
+		update := h.nextID
+		h.mu.Unlock()
+		h.updates <- fmt.Sprintf(`{"update_id":%d,"callback_query":{"id":"clip","data":%q,%s,"message":{"message_id":%d,"date":%d,%s}}}`,
+			update, want.press, tgFromAlice, post.ID, time.Now().Unix(), tgInDM)
+		e := h.waitCalls("editMessageMedia", i+1)[i].Params
+		var media map[string]any
+		json.Unmarshal([]byte(fmt.Sprint(e["media"])), &media)
+		if fmt.Sprint(e["message_id"]) != fmt.Sprint(post.ID) || media["type"] != "video" || media["media"] != want.media || media["caption"] != "The "+want.press+"." ||
+			keyboard(e["reply_markup"]) != want.keys {
+			t.Fatalf("press %d: %+v", i, e)
+		}
+	}
+	if n := len(h.callsTo("sendVideo")); n != 1 {
+		t.Fatalf("%d posts, want the one", n)
+	}
+}
