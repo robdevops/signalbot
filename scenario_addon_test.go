@@ -26,7 +26,8 @@ import (
 // answers "Chapter one.". lobby answers with a Join button, whose press
 // calls pressed, which only says so. report, for a post not sent, posts
 // the DM link with ?start=story in the group the story was asked for in,
-// and says it offered it. It exits when its stdin closes.
+// and says it offered it. video posts a video, if the bot takes one as
+// large. It exits when its stdin closes.
 func TestDMAddonProcess(t *testing.T) {
 	if flag.Arg(0) != "dmaddon" {
 		return
@@ -41,7 +42,7 @@ func TestDMAddonProcess(t *testing.T) {
 	}
 	var ops []ext.Op
 	group, link := "", ""
-	picturePost := ""
+	picturePost, video := "", 0
 	queue := func(o ext.Op) {
 		o.ID = "op" + strconv.Itoa(len(ops))
 		ops = append(ops, o)
@@ -59,7 +60,10 @@ func TestDMAddonProcess(t *testing.T) {
 				Meta      struct {
 					Context ext.Context `json:"io.github.robdevops.signalbot/context"`
 				} `json:"_meta"`
-				URI string `json:"uri"`
+				URI  string `json:"uri"`
+				Caps struct {
+					Experimental map[string]ext.Capability `json:"experimental"`
+				} `json:"capabilities"`
 			} `json:"params"`
 		}
 		json.Unmarshal(sc.Bytes(), &req)
@@ -70,12 +74,13 @@ func TestDMAddonProcess(t *testing.T) {
 		p := req.Params
 		switch req.Method {
 		case "initialize":
+			video = p.Caps.Experimental[ext.KeyAddon].Video
 			result = map[string]any{"protocolVersion": "2025-06-18", "serverInfo": map[string]string{"name": "game", "title": "Game", "version": "1"},
 				"capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]bool{"subscribe": true},
 					"experimental": map[string]any{ext.KeyAddon: map[string]int{"version": 1}}}}
 		case "tools/list":
 			var tools []any
-			for _, name := range []string{"story", "lobby", "picture", "pressed", "report"} {
+			for _, name := range []string{"story", "lobby", "picture", "video", "pressed", "report"} {
 				tools = append(tools, map[string]any{"name": name, "inputSchema": map[string]string{"type": "object"}, "_meta": bot})
 			}
 			result = map[string]any{"tools": tools}
@@ -96,6 +101,10 @@ func TestDMAddonProcess(t *testing.T) {
 				picturePost = "op" + strconv.Itoa(len(ops))
 				queue(ext.Op{Op: "post", Chat: c.Chat, Text: "A garden.", Images: []ext.Image{{MimeType: "image/png", Data: base64.StdEncoding.EncodeToString(scenarioPNG())}},
 					OnPress: "pressed", Buttons: [][]ext.Button{{{Label: "Keep", Data: "keep"}}}})
+			case "video": // over 4 MiB, and within what the bot says it takes
+				if data := bytes.Repeat([]byte("v"), scenarioVideo); len(data) <= video {
+					queue(ext.Op{Op: "post", Chat: c.Chat, Text: "Watch the garden.", Video: &ext.Video{MimeType: "video/mp4", Data: base64.StdEncoding.EncodeToString(data), Name: "garden"}})
+				}
 			case "pressed":
 				var press ext.Press
 				json.Unmarshal(p.Arguments, &press)
@@ -123,6 +132,9 @@ func TestDMAddonProcess(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
+// scenarioVideo is how many bytes the dmaddon's video has.
+const scenarioVideo = 5 << 20
 
 // scenarioPNG is a 1×1 PNG. It is here, in a file every build tag
 // compiles, as the add-on scenarios use it whichever networks are in.

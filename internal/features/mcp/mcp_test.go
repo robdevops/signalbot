@@ -2526,3 +2526,61 @@ func TestAddonIndex(t *testing.T) {
 		t.Fatalf("all disabled: %d servers, %v", len(s), err)
 	}
 }
+
+// readLines gives each line, however long up to the limit, and says when
+// one is longer.
+func TestReadLines(t *testing.T) {
+	long := strings.Repeat("x", 200<<10)
+	for in, want := range map[string][]string{
+		"":                            nil,
+		"a\n\nb":                      {"a", "", "b"},
+		"a\n" + long + "\nb\n" + long: {"a", long, "b", long},
+	} {
+		var got []string
+		if err := readLines(strings.NewReader(in), len(long)+1, func(l []byte) { got = append(got, string(l)) }); err != io.EOF || !slices.Equal(got, want) {
+			t.Errorf("%d bytes: %d lines, %v", len(in), len(got), err)
+		}
+	}
+	n := 0
+	if err := readLines(strings.NewReader("a\n"+long+"\nb\n"), len(long), func([]byte) { n++ }); err != bufio.ErrTooLong || n != 1 {
+		t.Errorf("a line too long: %v after %d", err, n)
+	}
+}
+
+// Only an addon is told the bot takes videos, and only its lines may be
+// long enough for one.
+func TestVideoOffered(t *testing.T) {
+	for _, self := range []botInfo{{}, {addon: true, video: 20 << 20}} {
+		var got struct {
+			Capabilities struct {
+				Experimental map[string]ext.Capability `json:"experimental"`
+			} `json:"capabilities"`
+		}
+		c := connFunc(func(method string, params any) {
+			if method == "initialize" {
+				b, _ := json.Marshal(params)
+				json.Unmarshal(b, &got)
+			}
+		})
+		initialize(context.Background(), c, self)
+		if v := got.Capabilities.Experimental[ext.KeyAddon].Video; v != self.video {
+			t.Errorf("offered %d, want %d", v, self.video)
+		}
+	}
+	if n := (&stdioConn{}).lineLimit(); n != 4<<20 {
+		t.Errorf("a plain server's lines: %d", n)
+	}
+	if n := (&stdioConn{bot: botInfo{video: 20 << 20}}).lineLimit(); n < 20<<20*4/3+4<<20 {
+		t.Errorf("an addon's lines: %d", n)
+	}
+}
+
+// connFunc is a connection that only shows its calls.
+type connFunc func(method string, params any)
+
+func (f connFunc) call(_ context.Context, method string, params any) (json.RawMessage, error) {
+	f(method, params)
+	return json.RawMessage(`{}`), nil
+}
+
+func (f connFunc) notify(context.Context, string, any) error { return nil }

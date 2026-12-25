@@ -198,8 +198,9 @@ type part struct {
 // after the pictures; a channel that refuses it as forbidden (403) is sent
 // files for an hour (voiceRetry). A voice message that fails otherwise (a
 // 5xx, a 429 still waiting, a dropped connection) may have gone, so the
-// text and pictures go on without the clip. The pictures go next, with
-// the reply when it fits in one message. The first message replies to the
+// text and pictures go on without the clip. The pictures go next, and
+// the video, with the reply when it fits in one message; one that fails
+// goes again without the video. The first message replies to the
 // bot's own message replyTo if it isn't 0 (sent anyway if that message is
 // gone). mk's buttons go on the
 // last message, and with Silent every message is sent without a
@@ -207,8 +208,8 @@ type part struct {
 // the first message after the voice message replaces that command's
 // "thinking…"; any other send in the chat is posted as usual. It returns
 // the IDs of the messages sent. A failure is logged.
-func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
-	sent = c.post(ch, text, pics, known, replyTo, audio, mk, c.take(ch))
+func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup) (sent []int64) {
+	sent = c.post(ch, text, pics, known, replyTo, clips, mk, c.take(ch))
 	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0], http.MethodPut) {
 		var unpinned []int64
 		for _, m := range mk.Unpin {
@@ -252,7 +253,8 @@ func (c *Client) pin(ch feature.Chat, msg int64, method string) bool {
 
 // post is Send with the first message replacing ix's "thinking…" if ix
 // isn't nil; if nothing is sent, the "thinking…" is taken away.
-func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup, ix *interaction) (sent []int64) {
+func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup, ix *interaction) (sent []int64) {
+	audio, video := clips.Both()
 	defer func() {
 		if ix != nil { // not used: set to nil once it is
 			go c.unthink(ix)
@@ -263,6 +265,13 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 	}
 	msgsOf := c.reply(text, known, true)
 	files := pictures(pics)
+	timeout := time.Minute
+	if video != nil && len(files) < maxFiles {
+		files = append(files, upload{name: fileName(cmp.Or(video.Name, "video")) + ".mp4", mime: videoMime, data: video.Data})
+		timeout = feature.VideoTimeout
+	} else if video != nil {
+		log.Warnf("a post goes without its video: it has %d other files", len(files))
+	}
 	clip := upload{name: "clip.mp3", mime: "audio/mpeg", data: audio}
 	var voice *mp3.Info // the clip goes as a voice message: not where it would leave the buttons no message
 	if len(audio) > 0 && (len(msgsOf) > 0 || len(files) > 0 || len(mk.Buttons) == 0) {
@@ -279,7 +288,7 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 		log.Warnf("empty reply, nothing sent")
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	chID, err := c.channel(ctx, ch)
 	if err != nil {
@@ -367,7 +376,17 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 			if mk.Silent {
 				payload["flags"] = suppressNotifications
 			}
-			if err = c.send(ctx, http.MethodPost, "/channels/"+chID+"/messages", payload, m.files, &out); err != nil {
+			err = c.send(ctx, http.MethodPost, "/channels/"+chID+"/messages", payload, m.files, &out)
+			if rest := slices.DeleteFunc(slices.Clone(m.files), isVideo); err != nil && len(rest) < len(m.files) &&
+				(m.text != "" || len(rest) > 0 || payload["components"] != nil) {
+				log.Warnf("a post goes without its video: %v", err)
+				payload["attachments"] = attachments(rest)
+				again, cancel := context.WithTimeout(context.Background(), time.Minute) // the video may have used up the first
+				defer cancel()
+				ctx = again
+				err = c.send(ctx, http.MethodPost, "/channels/"+chID+"/messages", payload, rest, &out)
+			}
+			if err != nil {
 				log.Errorf("send failed: %v", err)
 				return sent
 			}
@@ -713,6 +732,11 @@ func pictures(pics []feature.Picture) []upload {
 	}
 	return files
 }
+
+// videoMime is a post's video's type.
+const videoMime = "video/mp4"
+
+func isVideo(f upload) bool { return f.mime == videoMime }
 
 // fileName is name made safe as a file's: letters, digits, - and _ kept,
 // the rest _.

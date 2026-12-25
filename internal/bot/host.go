@@ -289,10 +289,10 @@ func (b *Bot) Stopping() bool { return b.closing.Load() }
 func (b *Bot) Post(p feature.Post) {
 	p.OnSent = once(p.OnSent)
 	if p.Edit != 0 {
-		p.Label, p.Audio, p.ReplyTo = "", nil, 0
+		p.Label, p.Clips, p.ReplyTo = "", feature.Clips{}, 0
 	}
 	switch {
-	case b.closing.Load(), p.Text == "" && len(p.Pictures) == 0 && len(p.Audio) == 0 &&
+	case b.closing.Load(), p.Text == "" && len(p.Pictures) == 0 && len(p.Audio) == 0 && p.Video == nil &&
 		(p.Edit == 0 || len(p.Markup.Buttons) == 0):
 		p.OnSent(nil, true)
 	default:
@@ -335,15 +335,18 @@ func (b *Bot) say(ctx context.Context, p feature.Post) {
 	if len(p.Audio) > 0 {
 		kept = strings.TrimSpace(kept + " [sent an audio clip]")
 	}
+	if p.Video != nil {
+		kept = strings.TrimSpace(kept + " [sent a video]")
+	}
 	if p.Label == "" || b.ai() == nil { // with no model, nothing would read it
-		sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, p.Audio, p.Markup)
+		sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, &p.Clips, p.Markup)
 		b.keyboard(l, p, sent)
 		p.OnSent(sent, len(sent) == 0)
 		return
 	}
 	ref := b.pending()
 	b.chats.Add(key, b.now(), 0, chats.Entry{Role: "assistant", Content: txt.Clamp("["+p.Label+"] "+kept, maxPostKept), Refs: []chats.Ref{ref}})
-	sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, p.Audio, p.Markup)
+	sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, &p.Clips, p.Markup)
 	if len(sent) == 0 {
 		b.chats.Withdraw(key, ref.ID) // the chat never saw it, and it may be posted again
 	} else {

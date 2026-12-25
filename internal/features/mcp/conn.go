@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,7 +101,8 @@ type stdioConn struct {
 }
 
 const (
-	// maxLine caps a line from a server; a longer one gets it restarted.
+	// maxLine caps a line from a server, beside a video an addon's may
+	// hold (lineLimit); a longer one gets it restarted.
 	maxLine = 4 << 20
 	// maxStderrLine caps what is logged of a line on a server's stderr,
 	// and of its notifications/message.
@@ -184,13 +186,8 @@ func (c *stdioConn) start(ctx context.Context) error {
 		}
 	}()
 	go func() {
-		sc := bufio.NewScanner(outR)
-		sc.Buffer(make([]byte, 64<<10), maxLine)
-		for sc.Scan() {
-			c.dispatch(sc.Bytes())
-		}
-		if errors.Is(sc.Err(), bufio.ErrTooLong) {
-			logx.Warnf("MCP server %s wrote a line over %d MiB, so it is stopped and restarted", c.name, maxLine>>20)
+		if limit := c.lineLimit(); readLines(outR, limit, c.dispatch) == bufio.ErrTooLong {
+			logx.Warnf("MCP server %s wrote a line over %d MiB, so it is stopped and restarted", c.name, limit>>20)
 			signalGroup(cmd.Process, syscall.SIGKILL)
 		}
 		outR.Close()
@@ -209,6 +206,40 @@ func (c *stdioConn) start(ctx context.Context) error {
 		close(done)
 	}()
 	return nil
+}
+
+// lineLimit is the longest line the server may write: maxLine, and for an
+// addon whose posts may have a video, one in base64 with it.
+func (c *stdioConn) lineLimit() int {
+	return maxLine + base64.StdEncoding.EncodedLen(c.bot.video)
+}
+
+// readLines calls each with every line of r, valid until it returns, until
+// r ends, or with bufio.ErrTooLong at one longer than limit. A long line's
+// memory isn't kept for the next, as a bufio.Scanner's is.
+func readLines(r io.Reader, limit int, each func(line []byte)) error {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var line []byte // a line longer than br holds, so far
+	for {
+		piece, err := br.ReadSlice('\n')
+		if len(line)+len(piece) > limit {
+			return bufio.ErrTooLong
+		}
+		switch {
+		case err == bufio.ErrBufferFull:
+			line = append(line, piece...)
+			continue
+		case line != nil:
+			piece = append(line, piece...)
+			line = nil
+		}
+		if len(piece) > 0 {
+			each(bytes.TrimSuffix(piece, []byte("\n")))
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // readStderr reads the server's stderr in pieces, so no line is too long

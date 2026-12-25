@@ -87,6 +87,7 @@ type sent struct {
 	images []feature.Picture
 	known  map[string]string
 	reply  int64
+	clips  *feature.Clips
 	markup feature.Markup
 	edit   int64 // the message an Edit replaced
 }
@@ -114,11 +115,11 @@ func (n *fakeNet) WaitID(ctx context.Context) string {
 
 // Send returns one timestamp per call, counting up from 5000, or none
 // while fail is set.
-func (n *fakeNet) Send(chat feature.Chat, text string, images []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) []int64 {
+func (n *fakeNet) Send(chat feature.Chat, text string, images []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup) []int64 {
 	if n.fail.Load() {
 		return nil
 	}
-	n.sent <- sent{chat: chat, text: text, images: images, known: known, reply: replyTo, markup: mk}
+	n.sent <- sent{chat: chat, text: text, images: images, known: known, reply: replyTo, clips: clips, markup: mk}
 	return []int64{5000 + n.sends.Add(1)}
 }
 

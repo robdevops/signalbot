@@ -41,10 +41,11 @@ type Network interface {
 	// a send that fails returns no timestamps. If replyTo isn't 0, the
 	// first message sent replies to the bot's own message in chat that an
 	// earlier Send returned it for; one the network can't find is sent
-	// without it. audio, if not nil, is one MP3 clip sent with the text,
-	// as audio to play, with no title of its own. mk is shown where the
-	// network can (Caps), and left off where it can't.
-	Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64)
+	// without it. clips, if not nil, go with the text: audio to play, with
+	// no title of its own, and a video, which is left out, and logged, if
+	// the network won't take it: the text goes all the same. mk is shown
+	// where the network can (Caps), and left off where it can't.
+	Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup) (sent []int64)
 	// Edit replaces the bot's own message in chat that Send returned sent
 	// for with text, pics and mk's buttons, and returns the timestamps that
 	// now stand for it: sent, or a new message's where the network can't

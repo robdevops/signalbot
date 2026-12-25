@@ -53,13 +53,14 @@ type sentMsg struct {
 // under its own text, each @Name in known (lowercased name to ID) a text
 // mention, split at Telegram's limit, the pictures first with the reply as
 // their caption when it fits, or a lone sticker first and the reply after
-// it, as a sticker has no caption, the first message a reply to the bot's own
-// message replyTo if it isn't 0 (sent anyway if that message is gone). mk's
+// it, as a sticker has no caption, with a video before them, captioned if
+// there are none, the first message a reply to the bot's own message
+// replyTo if it isn't 0 (sent anyway if that message is gone). mk's
 // buttons, or in a DM its keyboard, go on the last message, which can't be
 // an album, and with Silent every message is sent without a notification.
 // It returns the IDs of the messages sent. A failure is logged.
-func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) []int64 {
-	sent := c.send(ch, text, pics, known, replyTo, audio, mk)
+func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup) []int64 {
+	sent := c.send(ch, text, pics, known, replyTo, clips, mk)
 	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0]) {
 		var unpinned []int64
 		for _, m := range mk.Unpin {
@@ -103,7 +104,8 @@ func (c *Client) unpin(ch feature.Chat, msg int64) bool {
 }
 
 // send is Send without the pin.
-func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
+func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup) (sent []int64) {
+	audio, video := clips.Both()
 	if n := utf8.RuneCountInString(text); n > maxReply {
 		log.Warnf("reply truncated from %d chars", n)
 	}
@@ -116,12 +118,32 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		t = t.Slice(0, maxReply-utf8.RuneCountInString(truncated))
 		t.Add([]rune(truncated), 0)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
 	note := func(msgID int64) { // only the first message sent replies
 		sent, replyTo = append(sent, msgID), 0
 		c.noteSent(ch, c.dest(ch).chat, msgID) // at a group's new ID, if the send found it moved
 	}
+	if video != nil {
+		var caption *mdstyle.Text
+		if u := mdstyle.UTF16At(t.Runes); len(pics) == 0 && u[len(t.Runes)] <= maxCaption && len(t.Runes) > 0 {
+			c := t
+			caption = &c
+		}
+		var last any // the markup, if nothing follows the video
+		if len(pics) == 0 && len(audio) == 0 && (caption != nil || len(t.Runes) == 0) {
+			last = markup(ch, mk)
+		}
+		id, err := c.sendVideo(ch, video.Data, caption, known, replyTo, mk.Silent, last)
+		if err != nil {
+			log.Warnf("a post goes without its video: %v", err)
+		} else {
+			note(id)
+			if caption != nil {
+				t = mdstyle.Text{}
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
 	asSticker := false
 	if len(pics) == 1 && pics[0].Sticker != nil {
 		var last any // the markup, if nothing follows the sticker
@@ -158,7 +180,7 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		if len(t.Runes) == 0 {
 			last = markup(ch, mk)
 		}
-		id, err := c.sendFile(ctx, ch, "voice", audio, replyTo, mk.Silent, last)
+		id, err := c.sendFile(ctx, ch, "voice", audio, nil, replyTo, mk.Silent, last)
 		if err != nil {
 			log.Errorf("send failed: audio: %v", err) // the text still goes
 		} else {
@@ -166,7 +188,7 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		}
 	}
 	parts := mdstyle.Split(t, maxChars)
-	if len(parts) == 0 && len(pics) == 0 && len(audio) == 0 {
+	if len(parts) == 0 && len(pics) == 0 && len(audio) == 0 && video == nil {
 		log.Warnf("empty reply, nothing sent")
 		return nil
 	}
@@ -422,7 +444,7 @@ func (c *Client) sendPhotosOnce(ctx context.Context, ch feature.Chat, pics []fea
 func (c *Client) sendSticker(ctx context.Context, ch feature.Chat, pic []byte, replyTo int64, silent bool, rm any) (id int64, ok bool) {
 	data, err := img.Sticker(pic)
 	if err == nil {
-		id, err = c.sendFile(ctx, ch, "sticker", data, replyTo, silent, rm)
+		id, err = c.sendFile(ctx, ch, "sticker", data, nil, replyTo, silent, rm)
 		if _, refused := errors.AsType[*apiError](err); err != nil && !refused {
 			log.Errorf("send failed: sticker: %v", err) // it may have gone, so no photo follows
 			return 0, true
@@ -435,13 +457,37 @@ func (c *Client) sendSticker(ctx context.Context, ch feature.Chat, pic []byte, r
 	return id, true
 }
 
+// sendVideo sends data, an MP4, as a video that plays while it loads, with
+// caption, without its entities if Telegram refuses them, and the rest as
+// sendFile takes it, and returns its message ID.
+func (c *Client) sendVideo(ch feature.Chat, data []byte, caption *mdstyle.Text, known map[string]string, replyTo int64, silent bool, rm any) (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), feature.VideoTimeout)
+	defer cancel()
+	more := map[string]string{"supports_streaming": "true"}
+	if caption != nil {
+		more["caption"] = string(caption.Runes)
+		if ents := entities(*caption, known); len(ents) > 0 {
+			j, _ := json.Marshal(ents)
+			more["caption_entities"] = string(j)
+		}
+	}
+	id, err := c.sendFile(ctx, ch, "video", data, more, replyTo, silent, rm)
+	if more["caption_entities"] != "" && refusedEntities(err) {
+		delete(more, "caption_entities")
+		id, err = c.sendFile(ctx, ch, "video", data, more, replyTo, silent, rm)
+	}
+	return id, err
+}
+
 // sendFile sends data as kind: "voice", an MP3 clip as a voice message,
-// which plays in the chat and shows no title or performer, or "sticker", a
-// WebP; without a notification if silent and with rm as its reply_markup if
-// not nil. It returns its message ID.
-func (c *Client) sendFile(ctx context.Context, ch feature.Chat, kind string, data []byte, replyTo int64, silent bool, rm any) (int64, error) {
+// which plays in the chat and shows no title or performer, "video", an
+// MP4, or "sticker", a WebP, with more as further fields; without a
+// notification if silent and with rm as its reply_markup if not nil. It
+// returns its message ID.
+func (c *Client) sendFile(ctx context.Context, ch feature.Chat, kind string, data []byte, more map[string]string, replyTo int64, silent bool, rm any) (int64, error) {
 	d := c.dest(ch)
 	fields := d.fields(map[string]string{})
+	maps.Copy(fields, more)
 	if replyTo != 0 {
 		rj, _ := json.Marshal(replyParams(replyTo))
 		fields["reply_parameters"] = string(rj)
@@ -453,7 +499,7 @@ func (c *Client) sendFile(ctx context.Context, ch feature.Chat, kind string, dat
 		j, _ := json.Marshal(rm)
 		fields["reply_markup"] = string(j)
 	}
-	method := map[string]string{"voice": "sendVoice", "sticker": "sendSticker"}[kind]
+	method := map[string]string{"voice": "sendVoice", "video": "sendVideo", "sticker": "sendSticker"}[kind]
 	var m sentMsg
 	err := c.retrying(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error {
 		return c.upload(ctx, method, fields, map[string][]byte{kind: data}, &m)

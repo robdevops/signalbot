@@ -7,6 +7,7 @@ package main
 // new version of the bot.
 
 import (
+	"cmp"
 	"context"
 	"net/url"
 	"testing"
@@ -34,7 +35,7 @@ func startBot(t *testing.T, w world) *harness {
 		t.Setenv(k, "")
 	}
 	env := h.env()
-	env["SIGNALCLI_SOCKET"], env["MCP_CONFIG"] = h.signalSock, h.mcpConfig
+	env["SIGNALCLI_SOCKET"], env["MCP_CONFIG"] = h.signalSock, cmp.Or(h.mcpConfig, env["MCP_CONFIG"])
 	switch {
 	case w.NoModel:
 	case w.OtherProvider:

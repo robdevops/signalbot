@@ -102,7 +102,7 @@ func TestSendMarkup(t *testing.T) {
 	}
 
 	// A clip alone: the buttons on it.
-	c.Send(feature.Chat{User: "1111111"}, "", nil, nil, 0, []byte("ID3"), buttons)
+	c.Send(feature.Chat{User: "1111111"}, "", nil, nil, 0, &feature.Clips{Audio: []byte("ID3")}, buttons)
 	if v := f.callsTo("sendVoice"); len(v) != 1 || v[0].Params["reply_markup"] != inline || v[0].Params["disable_notification"] != "true" {
 		t.Fatalf("voice %+v", v)
 	}

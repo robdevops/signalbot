@@ -914,6 +914,20 @@ func TestPost(t *testing.T) {
 	r, _ := h.ask(atBot("and?"))
 	equal(t, "history", contents(r)[2:5], []string{"assistant: [Label] well done @Alice", "assistant: [Label] [a picture]\n", "assistant: [Label] " + strings.Repeat("x", 500-len("[Label] ")) + "…"})
 
+	// A video, alone or with a text, is only noted.
+	video := feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}}
+	for _, text := range []string{"", "look"} {
+		post(feature.Post{Chat: group, Label: "Label", Text: text, Clips: video})
+		if s := h.nextSend(); s.text != text || s.clips.Video != video.Video {
+			t.Fatalf("sent %+v", s)
+		}
+		next()
+	}
+	r, _ = h.ask(atBot("and now?"))
+	if got := contents(r); !slices.Contains(got, "assistant: [Label] [sent a video]") || !slices.Contains(got, "assistant: [Label] look [sent a video]") {
+		t.Fatalf("history %q", got)
+	}
+
 	// In a DM, with no label, as a timer tells a user something: nothing
 	// is kept.
 	post(feature.Post{Chat: feature.Chat{User: aliceID}, Text: "your reminder didn't post"})

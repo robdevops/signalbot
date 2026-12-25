@@ -202,7 +202,7 @@ func (h *tgHarness) serveAPI(w http.ResponseWriter, r *http.Request) {
 		h.mu.Unlock()
 	case "getFile":
 		result = `{"file_id":"f","file_path":"photos/1.png","file_size":100}`
-	case "sendMessage", "sendPhoto":
+	case "sendMessage", "sendPhoto", "sendVideo":
 		h.mu.Lock()
 		if to := fmt.Sprint(call.Params["chat_id"]); h.noDM[to] {
 			h.calls = append(h.calls, call)

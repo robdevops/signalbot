@@ -187,6 +187,8 @@ func (h *slHarness) serveAPI(w http.ResponseWriter, r *http.Request) {
 		if call.Params["users"] == slBob {
 			res = `"channel":{"id":"D0BOBDM001"}`
 		}
+	case "files.getUploadURLExternal":
+		res = `"upload_url":"http://` + r.Host + `/upload","file_id":"F00000001"`
 	case "chat.postMessage":
 		h.nextTS++
 		res = fmt.Sprintf(`"ts":"1700000100.%06d"`, h.nextTS)

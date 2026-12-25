@@ -64,7 +64,7 @@ func (n *stubNet) Delivered(_ context.Context, msg feature.Message) (Ready, bool
 	return Ready{}, true
 }
 func (n *stubNet) Reachable(context.Context, feature.Chat) bool { return true }
-func (n *stubNet) Send(chat feature.Chat, text string, _ []feature.Picture, _ map[string]string, _ int64, _ []byte, _ feature.Markup) []int64 {
+func (n *stubNet) Send(chat feature.Chat, text string, _ []feature.Picture, _ map[string]string, _ int64, _ *feature.Clips, _ feature.Markup) []int64 {
 	n.log("send " + text)
 	return []int64{1}
 }
@@ -79,7 +79,7 @@ func (n *stubNet) Redact(text string) string { return strings.ReplaceAll(text, n
 // what any can do.
 func TestJoin(t *testing.T) {
 	a := &stubNet{name: "a", prefix: "a", caps: feature.Caps{Caption: 10, Edit: true, Styles: []string{feature.StyleBold, feature.StyleSpoiler}}, known: make(chan struct{})}
-	z := &stubNet{name: "z", prefix: "z", caps: feature.Caps{Buttons: true, Caption: 1024, Styles: []string{feature.StyleBold, feature.StyleStrike}}, known: make(chan struct{}), idv: "zid"}
+	z := &stubNet{name: "z", prefix: "z", caps: feature.Caps{Buttons: true, Caption: 1024, Video: 50, Styles: []string{feature.StyleBold, feature.StyleStrike}}, known: make(chan struct{}), idv: "zid"}
 	if Join(a) != Network(a) {
 		t.Fatal("one network isn't itself")
 	}
@@ -96,7 +96,7 @@ func TestJoin(t *testing.T) {
 	if c := j.Caps(); !c.Edit || strings.Join(c.Styles, ",") != "bold,strike,spoiler" {
 		t.Errorf("styles and edits of either: %+v", c)
 	}
-	if c := j.Caps(); !c.Buttons || c.Caption != 1024 || j.Name() != "a" || j.BotName() != "abot" {
+	if c := j.Caps(); !c.Buttons || c.Caption != 1024 || c.Video != 50 || j.Name() != "a" || j.BotName() != "abot" {
 		t.Errorf("caps %+v, name %q", c, j.Name())
 	}
 	if got := j.Redact("a-z"); got != "x-x" {

@@ -156,6 +156,7 @@ func (a *addon) drain(ctx context.Context) bool {
 				dropped[why]++
 			}
 		}
+		res, r.Contents, p.Ops = nil, nil, nil // a video's page is large, and its posts may take a while
 		a.mu.Lock()
 		a.next = cmp.Or(p.Cursor, cursor)
 		a.settle()
@@ -411,6 +412,13 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 		}
 		out.Audio = clip
 	}
+	if o.Video != nil {
+		v, why := a.video(l.Chat, o.Video)
+		if why != "" {
+			a.logFor(l.Chat).Warnf("addon %s: a post goes without its video: %s", a.server, why)
+		}
+		out.Video = v
+	}
 	if len(o.Buttons) > 0 || o.OnPress != "" {
 		out.Markup, out.tool = a.markup(a.logFor(l.Chat), l.Chat, o.Buttons, o.OnPress)
 	}
@@ -419,13 +427,37 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 		return why
 	}
 	switch {
-	case out.Text == "" && len(out.Pictures) == 0 && len(out.Audio) == 0:
+	case out.Text == "" && len(out.Pictures) == 0 && len(out.Audio) == 0 && out.Video == nil:
 		return "empty posts"
 	case !again && !a.posts.allow(l.Chat.Key(), now):
 		return "posts over the rate limit"
 	}
 	a.send(o.Chat, out)
 	return ""
+}
+
+// video is v for a post in chat, or why it can't have it: it isn't an MP4
+// in base64, or is larger than the chat's network takes, which may be less
+// than the bot told the addon when it is on several.
+func (a *addon) video(chat feature.Chat, v *ext.Video) (*feature.Video, string) {
+	limit := feature.MaxVideo
+	if a.host != nil {
+		limit = min(limit, a.host.Net(chat).Caps.Video)
+	}
+	if v.MimeType != "video/mp4" || v.Data == "" {
+		return nil, "it isn't an MP4"
+	}
+	if n := base64.StdEncoding.DecodedLen(len(v.Data)) - 2; n > limit { // its padding is at most 2
+		return nil, fmt.Sprintf("it is %d bytes, and the chat's network takes %d", n, limit)
+	}
+	data, err := base64.StdEncoding.DecodeString(v.Data)
+	switch {
+	case err != nil:
+		return nil, "it isn't base64"
+	case len(data) > limit:
+		return nil, fmt.Sprintf("it is %d bytes, and the chat's network takes %d", len(data), limit)
+	}
+	return &feature.Video{Data: data, Name: v.Name}, ""
 }
 
 // keyboardOf puts o's reply keyboard, or its taking away, on out, in a
@@ -482,9 +514,9 @@ type outgoing struct {
 // with a report, which is one op's alone, one under a DM pass offered, and
 // a sticker, which has no caption to hold another's text.
 func (o *outgoing) fits(p *outgoing) bool {
-	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.tool != "" || p.tool != "" || o.typing || p.typing || o.edit != "" || p.edit != "" ||
+	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.Video != nil || p.Video != nil || o.tool != "" || p.tool != "" || o.typing || p.typing || o.edit != "" || p.edit != "" ||
 		o.report != "" || p.report != "" || o.offer != nil || p.offer != nil || o.keyboard || p.keyboard {
-		return false // a reply, a clip, buttons, a report or a DM pass offered make a message of its own
+		return false // a reply, a clip or video, buttons, a report or a DM pass offered make a message of its own
 	}
 	if o.sticker() || p.sticker() {
 		return false
@@ -593,7 +625,7 @@ func (a *addon) mail(id string, out *outgoing) {
 				// sticker, that is all of its text, in a message of its own
 				after := out.sticker() && p.Text != "" && len(sent) == 2
 				a.keepPress(pressPost{Chat: p.Chat, Sent: sent[len(sent)-1], Tool: out.tool, Post: out.ops[0],
-					Text: p.Text, Single: len(sent) == 1 || after, Pics: len(p.Pictures) > 0 && !after})
+					Text: p.Text, Single: len(sent) == 1 || after, Pics: (len(p.Pictures) > 0 || p.Video != nil) && !after})
 			}
 		}
 		// A post with a report is tried once, unless it was dropped as the

@@ -1,6 +1,7 @@
 package signal
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -106,7 +107,7 @@ func TestSendAudio(t *testing.T) {
 	c := newClient(f.sock, only(), nil)
 	run(t, c, f)
 	pic := feature.Picture{Data: []byte("\x89PNG\r\n\x1a\n"), Name: "cover"}
-	sent := c.Send(feature.Chat{User: aliceID}, "🎵 Song 1", []feature.Picture{pic}, nil, 0, []byte("ID3 clip"), feature.Markup{})
+	sent := c.Send(feature.Chat{User: aliceID}, "🎵 Song 1", []feature.Picture{pic}, nil, 0, &feature.Clips{Audio: []byte("ID3 clip")}, feature.Markup{})
 	eventually(t, "two sends", func() bool { return len(f.calls("send")) == 2 })
 	voice, rest := f.calls("send")[0], f.calls("send")[1]
 	att, _ := voice["attachments"].([]any)
@@ -121,7 +122,7 @@ func TestSendAudio(t *testing.T) {
 		t.Errorf("sent %v", sent)
 	}
 	// A clip alone is the voice note only.
-	c.Send(feature.Chat{User: aliceID}, "", nil, nil, 0, []byte("ID3 clip"), feature.Markup{})
+	c.Send(feature.Chat{User: aliceID}, "", nil, nil, 0, &feature.Clips{Audio: []byte("ID3 clip")}, feature.Markup{})
 	eventually(t, "a third send", func() bool { return len(f.calls("send")) == 3 })
 	if n := len(f.calls("send")); n != 3 || f.calls("send")[2]["voiceNote"] != true {
 		t.Errorf("%d sends, last %v", n, f.calls("send")[n-1])
@@ -175,5 +176,72 @@ func TestEditStrikethrough(t *testing.T) {
 	s := f.calls("send")[0]
 	if s["editTimestamp"] != float64(900) || s["message"] != "Draft: I like tea coffee" || fmt.Sprint(s["textStyle"]) != "[0:6:BOLD 14:3:STRIKETHROUGH]" {
 		t.Errorf("edit %v", s)
+	}
+}
+
+// A video goes as an attachment beside the pictures, in the message with
+// the text; one signal-cli refuses is left off, with a warning, and the
+// text and pictures go.
+func TestSendVideo(t *testing.T) {
+	f := newFake(t)
+	logs := captureLogs(t)
+	c := newClient(f.sock, only(), nil)
+	run(t, c, f)
+	alice := feature.Chat{User: aliceID}
+	clips := &feature.Clips{Video: &feature.Video{Data: []byte("an mp4"), Name: "the/garden"}}
+	const uri = "data:video/mp4;filename=thegarden.mp4;base64,YW4gbXA0"
+	pic := []feature.Picture{{Data: []byte("\x89PNG\r\n\x1a\n"), Name: "cover"}}
+	if sent := c.Send(alice, "Look", pic, nil, 0, clips, feature.Markup{}); len(sent) != 1 {
+		t.Fatalf("sent %v", sent)
+	}
+	s := f.calls("send")
+	if att := s[0]["attachments"].([]any); len(s) != 1 || len(att) != 2 || att[1] != uri || s[0]["message"] != "Look" || s[0]["voiceNote"] != nil {
+		t.Fatalf("sends %v", s)
+	}
+	// Alone, unnamed.
+	if sent := c.Send(alice, "", nil, nil, 0, &feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}}, feature.Markup{}); len(sent) != 1 {
+		t.Fatalf("alone: sent %v", sent)
+	}
+	if att := f.calls("send")[1]["attachments"].([]any); len(att) != 1 || att[0] != "data:video/mp4;filename=video.mp4;base64,YW4gbXA0" {
+		t.Fatalf("alone: %v", att)
+	}
+	if strings.Contains(logs.String(), "without its video") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+
+	f.hook("send", func(p map[string]any) string {
+		if a, _ := json.Marshal(p["attachments"]); strings.Contains(string(a), "video/mp4") {
+			return `error {"code":-1,"message":"too large"}`
+		}
+		return `{"timestamp":77}`
+	})
+	if sent := c.Send(alice, "Look", pic, nil, 0, clips, feature.Markup{}); len(sent) != 1 || sent[0] != 77 {
+		t.Fatalf("refused: sent %v", sent)
+	}
+	s = f.calls("send")
+	if last := s[len(s)-1]; len(s) != 4 || last["message"] != "Look" || len(last["attachments"].([]any)) != 1 {
+		t.Fatalf("refused: %v", s)
+	}
+	if !strings.Contains(logs.String(), "a post goes without its video") || strings.Contains(logs.String(), "send failed") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+	if sent := c.Send(alice, "", nil, nil, 0, clips, feature.Markup{}); len(sent) != 0 || len(f.calls("send")) != 5 {
+		t.Fatalf("alone, refused: sent %v", sent)
+	}
+}
+
+// A send with a video waits longer for signal-cli than one without.
+func TestSendVideoWaits(t *testing.T) {
+	defer func(a, b time.Duration) { sendTimeout, videoTimeout = a, b }(sendTimeout, videoTimeout)
+	sendTimeout, videoTimeout = 50*time.Millisecond, 10*time.Second
+	f := newFake(t)
+	c := newClient(f.sock, only(), nil)
+	run(t, c, f)
+	f.hook("send", func(map[string]any) string { time.Sleep(200 * time.Millisecond); return `{"timestamp":78}` })
+	if sent := c.Send(feature.Chat{User: aliceID}, "Look", nil, nil, 0, &feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}}, feature.Markup{}); len(sent) != 1 || sent[0] != 78 {
+		t.Fatalf("sent %v", sent)
+	}
+	if n := len(f.calls("send")); n != 1 {
+		t.Fatalf("%d sends", n)
 	}
 }

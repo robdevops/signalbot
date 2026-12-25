@@ -617,7 +617,7 @@ func TestSendJPEG(t *testing.T) {
 	if u := f.callsTo("upload"); len(u) != 1 || u[0].Params["type"] != "image/jpeg" {
 		t.Fatalf("upload %v", u)
 	}
-	c.Send(feature.Chat{GroupID: "slack:" + channel}, "a clip", nil, nil, 0, []byte("mp3"), feature.Markup{})
+	c.Send(feature.Chat{GroupID: "slack:" + channel}, "a clip", nil, nil, 0, &feature.Clips{Audio: []byte("mp3")}, feature.Markup{})
 	if u := f.callsTo("upload"); len(u) != 2 || u[1].Params["type"] != "audio/mpeg" {
 		t.Fatalf("audio upload %v", u)
 	}
@@ -1447,5 +1447,49 @@ func TestHandle(t *testing.T) {
 	c.learnHandle(alice, "", true)
 	if got := c.usernameOf(alice); got != "" {
 		t.Fatalf("users.info with no handle kept the last: %q", got)
+	}
+}
+
+// A video is shared as a file after the text and its buttons, in the
+// thread; one that fails is left off, with a warning. A video alone counts
+// as sent, so it isn't sent again.
+func TestSendVideo(t *testing.T) {
+	f := newFake(t)
+	logs := captureLogs(t)
+	c := connected(f.client(t))
+	ch := feature.Chat{GroupID: "slack:" + channel + "/1700000000.000100"}
+	clips := &feature.Clips{Video: &feature.Video{Data: []byte("an mp4"), Name: "garden"}}
+	mk := feature.Markup{Buttons: [][]feature.Button{{{Label: "Next", Data: "next"}}}}
+	if sent := c.Send(ch, "Look", nil, nil, 0, clips, mk); len(sent) != 1 || sent[0] != 1700000100000001 {
+		t.Fatalf("sent %v", sent)
+	}
+	if p := f.callsTo("chat.postMessage"); len(p) != 1 || p[0].Params["text"] != "Look" {
+		t.Fatalf("posts %v", p)
+	}
+	if g := f.callsTo("files.getUploadURLExternal"); len(g) != 1 || g[0].Params["filename"] != "garden.mp4" || g[0].Params["length"] != "6" {
+		t.Fatalf("getUploadURLExternal %v", g)
+	}
+	if u := f.callsTo("upload"); len(u) != 1 || u[0].Params["type"] != "video/mp4" || u[0].Params["bytes"] != float64(6) {
+		t.Fatalf("upload %v", u)
+	}
+	if d := f.callsTo("files.completeUploadExternal"); len(d) != 1 || d[0].Params["channel_id"] != channel || d[0].Params["thread_ts"] != "1700000000.000100" {
+		t.Fatalf("complete %v", d)
+	}
+	if sent := c.Send(ch, "", nil, nil, 0, clips, feature.Markup{}); len(sent) != 1 || len(f.callsTo("chat.postMessage")) != 1 {
+		t.Fatalf("alone: sent %v", sent)
+	}
+	if strings.Contains(logs.String(), "without its video") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+	f.fail("files.completeUploadExternal", "file_upload_size_restricted")
+	if sent := c.Send(ch, "Look", nil, nil, 0, clips, feature.Markup{}); len(sent) != 1 || len(f.callsTo("chat.postMessage")) != 2 {
+		t.Fatalf("refused: sent %v", sent)
+	}
+	if !strings.Contains(logs.String(), "a post goes without its video") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+	f.fail("files.completeUploadExternal", "file_upload_size_restricted")
+	if sent := c.Send(ch, "", nil, nil, 0, clips, feature.Markup{}); len(sent) != 0 {
+		t.Fatalf("alone, refused: sent %v", sent)
 	}
 }

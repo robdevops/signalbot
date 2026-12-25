@@ -87,10 +87,10 @@ func (c *Client) dest(ctx context.Context, chat feature.Chat) (channel, thread s
 // into more messages past a message's blocks. In a thread it goes in the
 // thread. Slack has no replies outside threads, each a chat of its own, so
 // replyTo is not used, nor mk.Silent: a bot's message can't be silent. audio
-// is shared as a file after the text. It returns the IDs of the messages
-// sent. A failure is logged.
-func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) []int64 {
-	sent := c.send(ch, text, pics, known, replyTo, audio, mk)
+// and a video are each shared as a file after the text. It returns the IDs
+// of the messages sent. A failure is logged.
+func (c *Client) Send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup) []int64 {
+	sent := c.send(ch, text, pics, known, replyTo, clips, mk)
 	if mk.Pin && len(sent) > 0 && c.pin(ch, sent[0], "pins.add") {
 		var unpinned []int64
 		for _, m := range mk.Unpin {
@@ -130,7 +130,8 @@ func (c *Client) pin(ch feature.Chat, msg int64, method string) bool {
 }
 
 // send is Send without the pin.
-func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
+func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup) (sent []int64) {
+	audio, video := clips.Both()
 	if n := utf8.RuneCountInString(text); n > maxReply {
 		log.Warnf("reply truncated from %d chars", n)
 	}
@@ -148,7 +149,7 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 	}
 	images := c.uploadPictures(ctx, pics)
 	sections := sections(t, known)
-	if len(sections) == 0 && len(images) == 0 && len(audio) == 0 {
+	if len(sections) == 0 && len(images) == 0 && len(audio) == 0 && video == nil {
 		log.Warnf("empty reply, nothing sent")
 		return nil
 	}
@@ -176,6 +177,15 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 	if len(audio) > 0 {
 		if err := c.shareAudio(ctx, channel, thread, audio); err != nil {
 			log.Errorf("send failed: audio: %v", err)
+		}
+	}
+	if video != nil {
+		if err := c.shareVideo(channel, thread, video); err != nil {
+			log.Warnf("a post goes without its video: %v", err)
+		} else if len(sent) == 0 {
+			// Slack doesn't say which message a shared file is in: now
+			// stands for it, so the post counts as sent, not sent again.
+			sent = append(sent, time.Now().UnixMicro())
 		}
 	}
 	return sent
@@ -449,6 +459,15 @@ func (c *Client) uploadPictures(ctx context.Context, pics []feature.Picture) []a
 // shareAudio shares audio, an MP3 clip, in channel as a file.
 func (c *Client) shareAudio(ctx context.Context, channel, thread string, audio []byte) error {
 	_, err := c.upload(ctx, "audio.mp3", "audio", "audio/mpeg", audio, channel, thread)
+	return err
+}
+
+// shareVideo shares v in channel as a file, which Slack plays.
+func (c *Client) shareVideo(channel, thread string, v *feature.Video) error {
+	ctx, cancel := context.WithTimeout(context.Background(), feature.VideoTimeout)
+	defer cancel()
+	name := cmp.Or(v.Name, "video")
+	_, err := c.upload(ctx, name+".mp4", name, "video/mp4", v.Data, channel, thread)
 	return err
 }
 

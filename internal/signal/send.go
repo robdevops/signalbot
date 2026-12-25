@@ -1,11 +1,13 @@
 package signal
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,9 +39,11 @@ func (c *Client) Prompt() string {
 // replyTo if it isn't 0. A failure is logged, as is a message signal-cli
 // says it could not deliver. A lone picture whose sticker pack is known
 // goes as its sticker, the text a message of its own after
-// it (see stickers). Signal shows none of mk: no buttons, no
+// it (see stickers). A video goes in the message with the text and the
+// images; if that fails, they go again without it. Signal shows none of mk: no buttons, no
 // keyboard, and no silent send.
-func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) (sent []int64) {
+func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup) (sent []int64) {
+	audio, video := clips.Both()
 	if n := utf8.RuneCountInString(text); n > maxReply {
 		log.Warnf("reply truncated from %d chars", n)
 	}
@@ -67,13 +71,13 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 				sent = append(sent, ts)
 				c.keepSent(chat, ts, kept)
 			}
-			if !ok {
+			if !ok && video == nil {
 				return sent
 			}
 			attachments, kept, replyTo = nil, nil, 0
 		}
 	}
-	if !ok && len(attachments) == 0 && len(audio) == 0 {
+	if !ok && len(attachments) == 0 && len(audio) == 0 && video == nil {
 		log.Warnf("empty reply, nothing sent")
 		return nil
 	}
@@ -88,12 +92,25 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 			sent = append(sent, ts)
 		}
 		replyTo = 0
-		if !ok && len(attachments) == 0 {
+		if !ok && len(attachments) == 0 && video == nil {
 			return sent
 		}
 	}
 	body := string(msg.Runes)
-	ts, err := c.send(chat, body, mentions(body, known), textStyles(msg), attachments, replyTo)
+	post := func(attachments []string) (int64, error) {
+		return c.send(chat, body, mentions(body, known), textStyles(msg), attachments, replyTo)
+	}
+	var ts int64
+	var err error
+	if video != nil {
+		ts, err = post(append(slices.Clip(attachments), videoURI(video)))
+		if err != nil && (ok || len(attachments) > 0) {
+			log.Warnf("a post goes without its video: %v", err)
+		}
+	}
+	if video == nil || err != nil && (ok || len(attachments) > 0) {
+		ts, err = post(attachments)
+	}
 	if err != nil {
 		log.Errorf("send failed: %v", err)
 		return sent
@@ -104,6 +121,22 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 	}
 	return sent
 }
+
+// videoURI is v as signal-cli takes an attachment, a data URI, built in one
+// piece, as v may be large.
+func videoURI(v *feature.Video) string {
+	head := videoType + ";filename=" + cmp.Or(fileName(v.Name), "video") + ".mp4;base64,"
+	var b strings.Builder
+	b.Grow(len(head) + base64.StdEncoding.EncodedLen(len(v.Data)))
+	b.WriteString(head)
+	enc := base64.NewEncoder(base64.StdEncoding, &b)
+	enc.Write(v.Data)
+	enc.Close()
+	return b.String()
+}
+
+// videoType starts a video's data URI.
+const videoType = "data:video/mp4"
 
 // keepSent holds on to the pictures of the bot's own message sent at ts,
 // for a reply that quotes it.
@@ -121,7 +154,7 @@ func (c *Client) keepSent(chat feature.Chat, ts int64, kept []attachment) {
 // Buttons reports that Signal shows no Markup.
 func (c *Client) Caps() feature.Caps {
 	return feature.Caps{Edit: true, EditLimit: maxEdits, EditWindow: editWindow, Styles: feature.AllStyles,
-		StickerPacks: true}
+		StickerPacks: true, Video: feature.MaxVideo}
 }
 
 // Signal's apps show at most maxEdits edits of a message, and only within
@@ -211,7 +244,7 @@ func (c *Client) postVoice(chat feature.Chat, attachments []string, quote int64)
 func (c *Client) postSticker(chat feature.Chat, name string, quote int64) (int64, error) {
 	p := target(chat)
 	p["sticker"] = name
-	return c.postParams(p, quote)
+	return c.postParams(p, quote, sendTimeout)
 }
 
 func (c *Client) postWith(chat feature.Chat, text string, mentions, styles, attachments []string, quote, edit int64, voice bool) (int64, error) {
@@ -232,15 +265,20 @@ func (c *Client) postWith(chat feature.Chat, text string, mentions, styles, atta
 	if len(attachments) > 0 {
 		p["attachments"] = attachments
 	}
-	return c.postParams(p, quote)
+	wait := sendTimeout
+	if slices.ContainsFunc(attachments, func(a string) bool { return strings.HasPrefix(a, videoType) }) {
+		wait = max(wait, videoTimeout)
+	}
+	return c.postParams(p, quote, wait)
 }
 
-// postParams is a send request of p, quoting as post says.
-func (c *Client) postParams(p map[string]any, quote int64) (int64, error) {
+// postParams is a send request of p, quoting as post says, waiting up to
+// wait for signal-cli's answer.
+func (c *Client) postParams(p map[string]any, quote int64, wait time.Duration) (int64, error) {
 	if self := c.self(); quote != 0 && self != "" {
 		p["quoteTimestamp"], p["quoteAuthor"] = quote, self
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	var r struct {
 		Timestamp int64 `json:"timestamp"`
@@ -262,6 +300,9 @@ func (c *Client) postParams(p map[string]any, quote int64) (int64, error) {
 // sendTimeout bounds one send: signal-cli answers once the message is out,
 // which takes longer with attachments.
 var sendTimeout = time.Minute
+
+// videoTimeout is sendTimeout with a video; tests shorten both.
+var videoTimeout = feature.VideoTimeout
 
 // React puts emoji on msg, as a reaction from the bot. The bot's own
 // message is its account's, so not until signal-cli says which that is.

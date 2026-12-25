@@ -469,6 +469,7 @@ type botInfo struct {
 	buttons  bool     // a network of the bot's shows buttons under a post
 	keyboard bool     // a network of the bot's shows a DM's reply keyboard
 	edit     bool     // a network of the bot's edits a text post in place
+	video    int      // the largest video an addon's post may have; 0 for none
 	sample   bool     // the addon may ask the bot's model: offer sampling
 	// dmFromGroups is the addon's dm_from_groups: a group command's
 	// context may carry the sender's DM
@@ -485,7 +486,7 @@ type botInfo struct {
 func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	caps := map[string]any{"experimental": map[string]any{
 		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons, Keyboard: self.addon && self.keyboard, NoReasoning: self.sample && self.openRouter, Reports: self.addon,
-			DMFromGroups: self.addon && self.dmFromGroups, Edits: self.addon && self.edit},
+			DMFromGroups: self.addon && self.dmFromGroups, Edits: self.addon && self.edit, Video: self.video},
 	}}
 	if self.sample {
 		caps["sampling"] = map[string]any{}
@@ -596,6 +597,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			// addon features on.
 			self.addon, self.sample = true, cfg.Addon.Model != nil && info.Model != "" && k != nil
 			self.dmFromGroups = cfg.Addon.DMFromGroups && k != nil
+			self.video = min(feature.MaxVideo, info.Caps.Video)
 		}
 		var c conn = &httpConn{url: cfg.URL, headers: cfg.Headers, client: httpx.Client(2), bot: self}
 		var gt *gate

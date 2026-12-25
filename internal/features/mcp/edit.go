@@ -66,7 +66,7 @@ type editRef struct {
 // whose pseudonym is id, for edits of its post ops: only one of text
 // alone, sent in one message. a.mu is not held.
 func (a *addon) keepEditable(id string, out *outgoing, sent []int64) {
-	if len(sent) != 1 || len(out.Pictures) > 0 || len(out.Audio) > 0 || out.tool != "" || out.keyboard || len(out.texts) != len(out.ops) {
+	if len(sent) != 1 || len(out.Pictures) > 0 || len(out.Audio) > 0 || out.Video != nil || out.tool != "" || out.keyboard || len(out.texts) != len(out.ops) {
 		return
 	}
 	now := a.now()

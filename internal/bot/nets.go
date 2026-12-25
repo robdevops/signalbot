@@ -158,8 +158,8 @@ func (j *joined) WaitID(ctx context.Context) string {
 	return ""
 }
 
-func (j *joined) Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, audio []byte, mk feature.Markup) []int64 {
-	return j.on(chat).Send(chat, text, pics, known, replyTo, audio, mk)
+func (j *joined) Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup) []int64 {
+	return j.on(chat).Send(chat, text, pics, known, replyTo, clips, mk)
 }
 
 func (j *joined) Edit(chat feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
@@ -174,7 +174,7 @@ func (j *joined) Caps() feature.Caps {
 	for _, n := range j.all {
 		nc := n.Caps()
 		c.Buttons, c.Keyboard, c.Silent, c.EditMedia = c.Buttons || nc.Buttons, c.Keyboard || nc.Keyboard, c.Silent || nc.Silent, c.EditMedia || nc.EditMedia
-		c.EditLimit, c.EditWindow, c.Caption = max(c.EditLimit, nc.EditLimit), max(c.EditWindow, nc.EditWindow), max(c.Caption, nc.Caption)
+		c.EditLimit, c.EditWindow, c.Caption, c.Video = max(c.EditLimit, nc.EditLimit), max(c.EditWindow, nc.EditWindow), max(c.Caption, nc.Caption), max(c.Video, nc.Video)
 		c.Edit, c.Stickers, c.StickerPacks = c.Edit || nc.Edit, c.Stickers || nc.Stickers, c.StickerPacks || nc.StickerPacks
 		styles = append(styles, nc.Styles...)
 	}

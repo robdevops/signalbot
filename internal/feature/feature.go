@@ -275,6 +275,8 @@ type Caps struct {
 	// Net.Fits, which knows the chat's names.
 	Fits func(text string, known map[string]string) bool
 	Pin  bool // a post can be pinned in its chat (Markup.Pin), where the bot is allowed to
+	// Video is the largest video a post may have, in bytes; 0 for none.
+	Video int
 	// Styles are the Markdown text styles the network shows as styles, of
 	// StyleBold, StyleItalic, StyleStrike, StyleMono and StyleSpoiler, in
 	// that order; a style it can't show is sent as plain text.
@@ -350,7 +352,7 @@ type Post struct {
 	Label    string                           // history keeps the post as the bot's, as "[Label] text"; "" keeps nothing
 	Text     string                           // Markdown, as written; @Name is linked to the chat's known names
 	Pictures []Picture                        // sent with Text; captions as for a tool's pictures
-	Audio    []byte                           // one MP3 clip sent with Text, as audio to play, with no title
+	Clips                                     // sent with Text, to play
 	OnSent   func(sent []int64, dropped bool) // if set, called once: with the timestamps sent, or dropped
 	ReplyTo  int64                            // if set, sent as a reply to the bot's own earlier message in Chat that an OnSent gave this timestamp; sent plainly if the network can't find it
 	Markup   Markup                           // what it carries besides its content, where the network shows it
@@ -359,13 +361,44 @@ type Post struct {
 	// buttons replaced, in place where the network can, else sent anew.
 	// OnSent gets the timestamps that now stand for it; an edit the network
 	// refused is sent, with none. History keeps nothing of it, and Label,
-	// Audio and ReplyTo are unused.
+	// Clips and ReplyTo are unused.
 	Edit int64
 	// Pass lets the post go to a DM whose person the DM gate
 	// (<NETWORK>_DM_USERS) refuses, while the DM holds a DM pass, or one
 	// being given (PassHooks.Sends); otherwise, and in a group, it is
 	// checked as any post is (Reachable).
 	Pass bool
+}
+
+// Clips are what a post has to play: an MP3 clip, a video, both or neither.
+type Clips struct {
+	Audio []byte // one MP3 clip, sent as audio to play, with no title
+	Video *Video // nil for none
+}
+
+// Video is a video in a post.
+type Video struct {
+	Data []byte // an MP4, no larger than the network's Caps.Video
+	Name string // its file's name, without an extension, where the network shows one; "" for "video"
+}
+
+const (
+	// MaxVideo is the largest video the bot sends on any network, in bytes:
+	// what Discord, the strictest, takes in a server without boosts, and
+	// little enough to hold a few times over in memory, once per form it is
+	// passed on in.
+	MaxVideo = 20 << 20
+	// VideoTimeout is how long a network gives sending a video, which takes
+	// longer than a message.
+	VideoTimeout = 5 * time.Minute
+)
+
+// Both is c's audio and video; a nil c has neither.
+func (c *Clips) Both() (audio []byte, video *Video) {
+	if c == nil {
+		return nil, nil
+	}
+	return c.Audio, c.Video
 }
 
 // PassHooks are a DM pass: what lets someone the DM gate

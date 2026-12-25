@@ -1254,7 +1254,7 @@ func TestSend(t *testing.T) {
 	if words != 1600 {
 		t.Fatalf("%d words of 1600", words)
 	}
-	sent = c.Send(ch, "a picture", []feature.Picture{{Data: []byte("p1"), Name: "Rain, 7 days"}}, nil, 0, voiceClip(40), feature.Markup{})
+	sent = c.Send(ch, "a picture", []feature.Picture{{Data: []byte("p1"), Name: "Rain, 7 days"}}, nil, 0, &feature.Clips{Audio: voiceClip(40)}, feature.Markup{})
 	calls = f.callsTo("POST /channels/" + chanID + "/messages")
 	voice, last := calls[len(calls)-2], calls[len(calls)-1]
 	if len(sent) != 2 || strings.Join(voice.Files, " ") != "files[0]=voice.mp3" || last.Body["content"] != "a picture" || strings.Join(last.Files, " ") != "files[0]=Rain__7_days.png" {
@@ -1268,7 +1268,7 @@ func TestSendJPEG(t *testing.T) {
 	c := connected(f.client())
 	jpg := []byte("\xff\xd8\xff\xe0\x00\x10JFIF\x00")
 	// a clip that isn't an MP3 goes as a file, after the pictures
-	c.Send(feature.Chat{GroupID: group}, "", []feature.Picture{{Data: jpg, Name: "photo"}, {Data: jpg}}, nil, 0, []byte("mp3"), feature.Markup{})
+	c.Send(feature.Chat{GroupID: group}, "", []feature.Picture{{Data: jpg, Name: "photo"}, {Data: jpg}}, nil, 0, &feature.Clips{Audio: []byte("mp3")}, feature.Markup{})
 	last := f.callsTo("POST /channels/" + chanID + "/messages")[0]
 	if strings.Join(last.Files, " ") != "files[0]=photo.jpg files[1]=picture2.jpg files[2]=clip.mp3" ||
 		strings.Join(last.Types, " ") != "image/jpeg image/jpeg audio/mpeg" {
@@ -2264,5 +2264,55 @@ func TestHandle(t *testing.T) {
 	}
 	if d, _ := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{GroupID: group}, Sender: prefix + alice, Text: "x"}); d.Message.Handle != "" {
 		t.Fatalf("an old handle delivered: %q", d.Message.Handle)
+	}
+}
+
+// A video goes as a file after the pictures, in the message with the text
+// and the buttons; one Discord refuses is left off, with a warning, and
+// the rest of the message goes.
+func TestSendVideo(t *testing.T) {
+	f := newFake(t)
+	logs := captureLogs(t)
+	c := connected(f.client())
+	ch := feature.Chat{GroupID: group}
+	route := "POST /channels/" + chanID + "/messages"
+	clips := &feature.Clips{Video: &feature.Video{Data: []byte("an mp4"), Name: "the garden"}}
+	pic := []feature.Picture{{Data: []byte("p1")}}
+	mk := feature.Markup{Silent: true, Buttons: [][]feature.Button{{{Label: "Next", Data: "next"}}}}
+	sent := c.Send(ch, "Look", pic, nil, 1200000000000000005, clips, mk)
+	calls := f.callsTo(route)
+	if len(sent) != 1 || len(calls) != 1 {
+		t.Fatalf("sent %v, calls %+v", sent, calls)
+	}
+	if p := calls[0]; p.Body["content"] != "Look" || strings.Join(p.Files, " ") != "files[0]=picture1.png files[1]=the_garden.mp4" || p.Types[1] != "video/mp4" ||
+		p.Body["components"] == nil || p.Body["message_reference"] == nil || p.Body["flags"] != float64(4096) {
+		t.Fatalf("post %+v, files %v %v", p.Body, p.Files, p.Types)
+	}
+	if strings.Contains(logs.String(), "without its video") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+
+	f.errs[route] = []int{413}
+	sent = c.Send(ch, "Look", pic, nil, 1200000000000000005, clips, mk)
+	calls = f.callsTo(route)[1:]
+	if len(sent) != 1 || len(calls) != 2 {
+		t.Fatalf("refused: sent %v, calls %+v", sent, calls)
+	}
+	if p := calls[1]; p.Body["content"] != "Look" || strings.Join(p.Files, " ") != "files[0]=picture1.png" || len(p.Body["attachments"].([]any)) != 1 || p.Body["components"] == nil || p.Body["message_reference"] == nil {
+		t.Fatalf("refused: the post %+v, files %v", p.Body, p.Files)
+	}
+	if !strings.Contains(logs.String(), "a post goes without its video") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+
+	// Text alone is left: no form. Nothing is left: nothing more is sent.
+	f.errs[route] = []int{413}
+	sent = c.Send(ch, "Look", nil, nil, 0, clips, feature.Markup{})
+	if calls = f.callsTo(route)[3:]; len(sent) != 1 || len(calls) != 2 || calls[1].Body["content"] != "Look" || len(calls[1].Files) != 0 {
+		t.Fatalf("text alone: sent %v, calls %+v", sent, calls)
+	}
+	f.errs[route] = []int{413}
+	if sent = c.Send(ch, "", nil, nil, 0, clips, feature.Markup{}); len(sent) != 0 || len(f.callsTo(route)) != 6 {
+		t.Fatalf("alone: sent %v, %d calls", sent, len(f.callsTo(route)))
 	}
 }

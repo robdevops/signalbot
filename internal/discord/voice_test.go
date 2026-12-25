@@ -25,7 +25,7 @@ func TestSendVoiceMessage(t *testing.T) {
 	c := connected(f.client())
 	ch := feature.Chat{GroupID: group}
 	clip := voiceClip(134) // 3.5 s
-	sent := c.Send(ch, "a picture", []feature.Picture{{Data: []byte("p1"), Name: "Rain"}}, nil, 1200000000000000005, clip, feature.Markup{})
+	sent := c.Send(ch, "a picture", []feature.Picture{{Data: []byte("p1"), Name: "Rain"}}, nil, 1200000000000000005, &feature.Clips{Audio: clip}, feature.Markup{})
 	calls := f.callsTo("POST /channels/" + chanID + "/messages")
 	if len(sent) != 2 || len(calls) != 2 {
 		t.Fatalf("sent %v; calls %v", sent, f.routes())
@@ -61,7 +61,7 @@ func TestSendVoiceMessage(t *testing.T) {
 	}
 
 	// silent, and long: 256 samples; a clip alone is one message
-	sent = c.Send(ch, "", nil, nil, 0, voiceClip(1200), feature.Markup{Silent: true}) // 31.3 s
+	sent = c.Send(ch, "", nil, nil, 0, &feature.Clips{Audio: voiceClip(1200)}, feature.Markup{Silent: true}) // 31.3 s
 	calls = f.callsTo("POST /channels/" + chanID + "/messages")
 	v = calls[len(calls)-1]
 	a = v.Body["attachments"].([]any)[0].(map[string]any)
@@ -70,7 +70,7 @@ func TestSendVoiceMessage(t *testing.T) {
 		t.Fatalf("silent: sent %v, %+v, %d samples", sent, v.Body, len(wave))
 	}
 	// a short one has a sample at least
-	c.Send(ch, "", nil, nil, 0, voiceClip(3), feature.Markup{})
+	c.Send(ch, "", nil, nil, 0, &feature.Clips{Audio: voiceClip(3)}, feature.Markup{})
 	calls = f.callsTo("POST /channels/" + chanID + "/messages")
 	a = calls[len(calls)-1].Body["attachments"].([]any)[0].(map[string]any)
 	if wave, _ = base64.StdEncoding.DecodeString(a["waveform"].(string)); len(wave) != 1 {
@@ -86,7 +86,7 @@ func TestSendVoiceFallsBack(t *testing.T) {
 	c := connected(f.client())
 	ch := feature.Chat{GroupID: group}
 	route := "POST /channels/" + chanID + "/messages"
-	sent := c.Send(ch, "hi", nil, nil, 0, []byte("not an mp3"), feature.Markup{})
+	sent := c.Send(ch, "hi", nil, nil, 0, &feature.Clips{Audio: []byte("not an mp3")}, feature.Markup{})
 	calls := f.callsTo(route)
 	if len(sent) != 1 || len(calls) != 1 || calls[0].Body["content"] != "hi" || strings.Join(calls[0].Files, " ") != "files[0]=clip.mp3" || calls[0].Body["flags"] != nil {
 		t.Fatalf("not an MP3: sent %v, calls %+v", sent, calls)
@@ -96,7 +96,7 @@ func TestSendVoiceFallsBack(t *testing.T) {
 	}
 
 	f.errs[route] = []int{400}
-	sent = c.Send(ch, "hi", []feature.Picture{{Data: []byte("p1")}}, nil, 1200000000000000005, voiceClip(40), feature.Markup{})
+	sent = c.Send(ch, "hi", []feature.Picture{{Data: []byte("p1")}}, nil, 1200000000000000005, &feature.Clips{Audio: voiceClip(40)}, feature.Markup{})
 	calls = f.callsTo(route)[1:]
 	if len(sent) != 1 || len(calls) != 2 || calls[0].Body["flags"] != float64(8192) {
 		t.Fatalf("refused: sent %v, calls %+v", sent, calls)
@@ -109,7 +109,7 @@ func TestSendVoiceFallsBack(t *testing.T) {
 	}
 
 	buttons := [][]feature.Button{{{Label: "again", Data: "again"}}}
-	sent = c.Send(ch, "", nil, nil, 0, voiceClip(40), feature.Markup{Buttons: buttons})
+	sent = c.Send(ch, "", nil, nil, 0, &feature.Clips{Audio: voiceClip(40)}, feature.Markup{Buttons: buttons})
 	calls = f.callsTo(route)[3:]
 	if len(sent) != 1 || len(calls) != 1 || calls[0].Body["flags"] != nil || calls[0].Body["components"] == nil || strings.Join(calls[0].Files, " ") != "files[0]=clip.mp3" {
 		t.Fatalf("buttons: sent %v, calls %+v", sent, calls)
@@ -136,7 +136,7 @@ func TestSendVoiceFails(t *testing.T) {
 			f.hangUp[route] = 1
 			f.mu.Unlock()
 		}
-		sent := c.Send(ch, "hi", []feature.Picture{{Data: []byte("p1")}}, nil, 1200000000000000005, voiceClip(40), feature.Markup{})
+		sent := c.Send(ch, "hi", []feature.Picture{{Data: []byte("p1")}}, nil, 1200000000000000005, &feature.Clips{Audio: voiceClip(40)}, feature.Markup{})
 		calls := f.callsTo(route)[before:]
 		voices := 0
 		for _, k := range calls {
@@ -163,8 +163,8 @@ func TestSendVoiceForbidden(t *testing.T) {
 	ch := feature.Chat{GroupID: group}
 	route := "POST /channels/" + chanID + "/messages"
 	f.errs[route] = []int{403}
-	c.Send(ch, "hi", nil, nil, 0, voiceClip(40), feature.Markup{})
-	sent := c.Send(ch, "again", nil, nil, 0, voiceClip(40), feature.Markup{})
+	c.Send(ch, "hi", nil, nil, 0, &feature.Clips{Audio: voiceClip(40)}, feature.Markup{})
+	sent := c.Send(ch, "again", nil, nil, 0, &feature.Clips{Audio: voiceClip(40)}, feature.Markup{})
 	calls := f.callsTo(route)
 	if len(sent) != 1 || len(calls) != 3 || calls[0].Body["flags"] != float64(8192) || strings.Join(calls[1].Files, " ") != "files[0]=clip.mp3" ||
 		calls[2].Body["content"] != "again" || strings.Join(calls[2].Files, " ") != "files[0]=clip.mp3" {
@@ -176,7 +176,7 @@ func TestSendVoiceForbidden(t *testing.T) {
 	c.mu.Lock()
 	c.noVoice[chanID] = time.Now().Add(-time.Second)
 	c.mu.Unlock()
-	sent = c.Send(ch, "later", nil, nil, 0, voiceClip(40), feature.Markup{})
+	sent = c.Send(ch, "later", nil, nil, 0, &feature.Clips{Audio: voiceClip(40)}, feature.Markup{})
 	if calls = f.callsTo(route)[3:]; len(sent) != 2 || len(calls) != 2 || calls[0].Body["flags"] != float64(8192) || len(calls[1].Files) != 0 {
 		t.Fatalf("later: sent %v, calls %+v", sent, calls)
 	}
@@ -192,7 +192,7 @@ func TestSendVoiceAnsweringACommand(t *testing.T) {
 		`,"user":{"id":"`+alice+`","username":"alice","global_name":"Alice"},"data":{"name":"hello","type":1}}`))))
 	f.waitCalls("POST /interactions/1250000000000000002/tok2/callback", 1)
 	c.Answering(m.Chat, m.Timestamp)
-	sent := c.Send(m.Chat, "listen", nil, nil, 0, voiceClip(40), feature.Markup{})
+	sent := c.Send(m.Chat, "listen", nil, nil, 0, &feature.Clips{Audio: voiceClip(40)}, feature.Markup{})
 	c.Answered(m.Chat)
 	voice := "POST /channels/" + dmChan + "/messages"
 	patch := "PATCH /webhooks/app1/tok2/messages/@original"
@@ -211,7 +211,7 @@ func TestSendVoiceAnsweringACommand(t *testing.T) {
 	f.waitCalls("POST /interactions/1250000000000000003/tok3/callback", 1)
 	f.errs[voice] = []int{403}
 	c.Answering(m.Chat, m.Timestamp)
-	sent = c.Send(m.Chat, "listen", nil, nil, 0, voiceClip(40), feature.Markup{})
+	sent = c.Send(m.Chat, "listen", nil, nil, 0, &feature.Clips{Audio: voiceClip(40)}, feature.Markup{})
 	c.Answered(m.Chat)
 	o = f.callsTo("PATCH /webhooks/app1/tok3/messages/@original")
 	if len(sent) != 1 || len(f.callsTo(voice)) != 2 || len(o) != 1 || o[0].Body["content"] != "listen" || strings.Join(o[0].Files, " ") != "files[0]=clip.mp3" {

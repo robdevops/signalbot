@@ -43,7 +43,8 @@ const (
 type dcCall struct {
 	Route string
 	Body  map[string]any
-	Raw   string // the JSON as sent
+	Raw   string           // the JSON as sent
+	Files map[string]int64 // a form's files, by name, and their sizes
 }
 
 // dcHarness is a running bot on Discord and its fakes.
@@ -167,6 +168,10 @@ func (h *dcHarness) serveAPI(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 		r.ParseMultipartForm(1 << 20)
 		json.Unmarshal([]byte(r.FormValue("payload_json")), &call.Body)
+		call.Files = map[string]int64{}
+		for _, fs := range r.MultipartForm.File {
+			call.Files[fs[0].Filename] = fs[0].Size
+		}
 	} else {
 		data, _ := io.ReadAll(r.Body)
 		call.Raw = string(data)

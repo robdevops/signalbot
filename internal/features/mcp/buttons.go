@@ -39,7 +39,7 @@ const maxToast = 200
 // op, the watch its result started or the post op's ID, in the chat with
 // pseudonym ChatID, the text it was sent with (in memory only: after a
 // restart, a buttons op must bring its text to edit it), if it went in
-// one message, whether it had pictures, and when it was sent and how
+// one message, whether it had pictures or a video, and when it was sent and how
 // often edited since.
 type pressPost struct {
 	Chat    feature.Chat `json:"chat"`

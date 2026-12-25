@@ -357,7 +357,7 @@ func (c *Client) write(id int64, method string, params any) error {
 	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	conn.SetWriteDeadline(time.Now().Add(c.writeTimeout))
+	conn.SetWriteDeadline(time.Now().Add(c.writeTimeout + time.Duration(len(b)>>20)*time.Second)) // a video is tens of MiB
 	_, err := conn.Write(append(b, '\n'))
 	if err != nil {
 		conn.Close()

@@ -149,15 +149,22 @@ func (c *Client) call(ctx context.Context, method string, params, out any) error
 // multipart form to method.
 func (c *Client) upload(ctx context.Context, method string, fields map[string]string, files map[string][]byte, out any) error {
 	var b bytes.Buffer
+	size := 4 << 10 // so a video isn't copied as the form grows
+	for _, data := range files {
+		size += len(data) + 512
+	}
+	b.Grow(size)
 	w := multipart.NewWriter(&b)
 	for k, v := range fields {
 		w.WriteField(k, v)
 	}
 	for name, data := range files {
-		ext := ".png" // pictures are sent as PNG; a voice message is MP3, a sticker WebP
+		ext := ".png" // pictures are sent as PNG; a voice message is MP3, a video MP4, a sticker WebP
 		switch name {
 		case "voice":
 			ext = ".mp3"
+		case "video":
+			ext = ".mp4"
 		case "sticker":
 			ext = ".webp"
 		}

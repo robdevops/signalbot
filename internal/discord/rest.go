@@ -81,6 +81,11 @@ func (c *Client) send(ctx context.Context, method, path string, payload map[stri
 		return err
 	}
 	var b bytes.Buffer
+	size := len(pj) + 512 // so a video isn't copied as the form grows
+	for _, f := range files {
+		size += len(f.data) + 512
+	}
+	b.Grow(size)
 	w := multipart.NewWriter(&b)
 	w.WriteField("payload_json", string(pj))
 	for i, f := range files {
@@ -209,12 +214,16 @@ func (c *Client) Prompt() string {
 	return "This is a Discord chat. Keep replies short and put the answer first; Discord shows Markdown."
 }
 
+// maxVideo is the largest file a bot may upload, "20 MiB for all users",
+// but in a server with enough boosts, which takes more.
+const maxVideo = 20 << 20
+
 // Caps is what Discord shows: buttons, silent messages, and an edit that
 // replaces a picture in place. One message holds about Text, its text and
 // its embeds (pack); Fits says exactly, cutting the text as a reply is cut,
 // as its Markdown escapes and where it breaks change how much fits.
 func (c *Client) Caps() feature.Caps {
-	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Edit: true, Caption: maxChars, Text: maxPart + embedBudget, Fits: c.fits, Pin: true, Styles: feature.AllStyles}
+	return feature.Caps{Buttons: true, Silent: true, EditMedia: true, Edit: true, Caption: maxChars, Text: maxPart + embedBudget, Fits: c.fits, Pin: true, Styles: feature.AllStyles, Video: maxVideo}
 }
 
 // Watch says whether the core has an event hook, so reactions are handed

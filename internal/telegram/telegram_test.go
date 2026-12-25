@@ -1044,7 +1044,7 @@ func TestSendVoice(t *testing.T) {
 	f := newFake(t)
 	f.results["sendVoice"] = `{"message_id":701}`
 	c := connected(f.client())
-	ids := c.Send(feature.Chat{GroupID: groupS}, "🎵 Song 1", nil, nil, 42, []byte("ID3 clip"), feature.Markup{})
+	ids := c.Send(feature.Chat{GroupID: groupS}, "🎵 Song 1", nil, nil, 42, &feature.Clips{Audio: []byte("ID3 clip")}, feature.Markup{})
 	v := f.callsTo("sendVoice")
 	if len(v) != 1 || v[0].Params["reply_parameters"] != `{"allow_sending_without_reply":true,"message_id":42}` {
 		t.Fatalf("sendVoice %+v", v)
@@ -1142,5 +1142,72 @@ func TestHandle(t *testing.T) {
 	c.event(parse(t, `{"update_id":5,"message":{"message_id":4,`+fromA+`,`+inGroup+`,"text":"hi"}}`))
 	if d, _ := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{GroupID: groupS}, Sender: "1111111", Text: "x"}); d.Message.Handle != "" {
 		t.Errorf("a username taken off still delivered: %q", d.Message.Handle)
+	}
+}
+
+// A video goes by sendVideo, to play as it loads, with the reply as its
+// caption and the buttons under it; before pictures, which then have the
+// caption, or a text too long for one, it goes alone.
+func TestSendVideo(t *testing.T) {
+	f := newFake(t)
+	logs := captureLogs(t)
+	f.results["sendVideo"], f.results["sendPhoto"] = `{"message_id":702}`, `{"message_id":703}`
+	c := connected(f.client())
+	ch := feature.Chat{GroupID: groupS}
+	clips := &feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}}
+	mk := feature.Markup{Silent: true, Buttons: [][]feature.Button{{{Label: "Next", Data: "next"}}}}
+	ids := c.Send(ch, "**Look**", nil, nil, 42, clips, mk)
+	v := f.callsTo("sendVideo")
+	if len(ids) != 1 || ids[0] != 702 || len(v) != 1 || len(f.callsTo("sendMessage")) != 0 {
+		t.Fatalf("ids %v, sendVideo %+v", ids, v)
+	}
+	p := v[0].Params
+	if string(v[0].Files["video"]) != "an mp4" || p["supports_streaming"] != "true" || p["caption"] != "Look" || p["caption_entities"] != `[{"type":"bold","offset":0,"length":4}]` ||
+		p["disable_notification"] != "true" || p["reply_parameters"] != `{"allow_sending_without_reply":true,"message_id":42}` || !strings.Contains(p["reply_markup"].(string), `"callback_data":"next"`) {
+		t.Fatalf("sendVideo %+v", p)
+	}
+
+	// With a picture: the video first and bare, the caption and buttons on the picture.
+	ids = c.Send(ch, "Look", []feature.Picture{{Data: []byte("png")}}, nil, 42, clips, mk)
+	v, ph := f.callsTo("sendVideo"), f.callsTo("sendPhoto")
+	if len(ids) != 2 || v[1].Params["caption"] != nil || v[1].Params["reply_markup"] != nil || v[1].Params["reply_parameters"] == nil ||
+		len(ph) != 1 || ph[0].Params["caption"] != "Look" || ph[0].Params["reply_markup"] == nil || ph[0].Params["reply_parameters"] != nil {
+		t.Fatalf("with a picture: ids %v, %+v, %+v", ids, v[1].Params, ph)
+	}
+
+	// Too long for a caption: the text and buttons follow.
+	ids = c.Send(ch, strings.Repeat("word ", 300), nil, nil, 0, clips, mk)
+	v, m := f.callsTo("sendVideo"), f.callsTo("sendMessage")
+	if len(ids) != 2 || v[2].Params["caption"] != nil || v[2].Params["reply_markup"] != nil || len(m) != 1 || m[0].Params["reply_markup"] == nil {
+		t.Fatalf("long: ids %v, %+v, %+v", ids, v[2].Params, m)
+	}
+
+	// Entities refused: the caption goes without them.
+	f.errs["sendVideo"] = `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}`
+	c.Send(ch, "**Look**", nil, nil, 0, clips, feature.Markup{})
+	v = f.callsTo("sendVideo")
+	if len(v) != 5 || v[4].Params["caption"] != "Look" || v[4].Params["caption_entities"] != nil {
+		t.Fatalf("entities refused: %+v", v)
+	}
+	if strings.Contains(logs.String(), "without its video") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+}
+
+// A video Telegram refuses is left off, with a warning: the text goes as a
+// message, with the reply and the buttons.
+func TestSendVideoRefused(t *testing.T) {
+	f := newFake(t)
+	logs := captureLogs(t)
+	c := connected(f.client())
+	f.errs["sendVideo"] = `{"ok":false,"error_code":413,"description":"Request Entity Too Large"}`
+	mk := feature.Markup{Buttons: [][]feature.Button{{{Label: "Next", Data: "next"}}}}
+	ids := c.Send(feature.Chat{GroupID: groupS}, "Look", nil, nil, 42, &feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}}, mk)
+	m := f.callsTo("sendMessage")
+	if len(ids) != 1 || len(m) != 1 || m[0].Params["text"] != "Look" || m[0].Params["reply_parameters"] == nil || m[0].Params["reply_markup"] == nil {
+		t.Fatalf("ids %v, sendMessage %+v", ids, m)
+	}
+	if !strings.Contains(logs.String(), "a post goes without its video") {
+		t.Fatalf("logs:\n%s", logs)
 	}
 }

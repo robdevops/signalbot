@@ -1508,3 +1508,59 @@ func TestRepeatExemptionRequiresMatchingLiveWatch(t *testing.T) {
 		t.Fatal("expired watch still exempted a message")
 	}
 }
+
+// A post's video reaches the chat with its text, in a message never merged
+// with another nor edited; one that isn't an MP4 in base64, or is larger
+// than the chat's network takes, is left off with a warning, and the text
+// goes.
+func TestOutboxVideo(t *testing.T) {
+	var log logx.Buffer
+	t.Cleanup(logx.SetOutput(&log, &log, true))
+	cfg := everything
+	cfg.Rate = rateConfig{6000, 1000}
+	a, _ := unitAddon(cfg)
+	h := featuretest.New()
+	h.Bot.Caps.Video = 16
+	a.host = h
+	a.lease(inA)
+	id := a.chatID(inA)
+	video := func(n int) *ext.Video {
+		return &ext.Video{Data: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("v"), n)), MimeType: "video/mp4", Name: "garden"}
+	}
+	for _, o := range []ext.Op{
+		{ID: "1", Op: "post", Chat: id, Text: "first"},
+		{ID: "2", Op: "post", Chat: id, Text: "Look", Video: video(16)},
+		{ID: "3", Op: "post", Chat: id, Text: "too large", Video: video(17)},
+		{ID: "4", Op: "post", Chat: id, Text: "far too large", Video: video(100), Silent: true},
+		{ID: "5", Op: "post", Chat: id, Text: "malformed", Video: &ext.Video{Data: "!!", MimeType: "video/mp4"}},
+		{ID: "6", Op: "post", Chat: id, Text: "another kind", Video: &ext.Video{Data: "dg==", MimeType: "video/webm"}, Silent: true},
+		{ID: "7", Op: "post", Chat: id, Video: video(3)},
+	} {
+		if why := a.apply(o); why != "" {
+			t.Fatalf("%s: %s", o.ID, why)
+		}
+	}
+	if why := a.apply(ext.Op{ID: "8", Op: "post", Chat: id, Video: video(17)}); why != "empty posts" {
+		t.Fatalf("a video too large alone: %q", why)
+	}
+	for i := 0; i < len(h.Posts()); i++ {
+		h.Posts()[i].OnSent([]int64{int64(i + 1)}, false)
+	}
+	var got []string
+	for _, p := range h.Posts() {
+		s := p.Text
+		if p.Video != nil {
+			s += fmt.Sprintf(" +%s:%d", p.Video.Name, len(p.Video.Data))
+		}
+		got = append(got, s)
+	}
+	if want := []string{"first", "Look +garden:16", "too large", "far too large", "malformed", "another kind", " +garden:3"}; !slices.Equal(got, want) {
+		t.Fatalf("posts %q", got)
+	}
+	if n := strings.Count(log.String(), "a post goes without its video: "); n != 5 || !strings.Contains(log.String(), "it is 17 bytes, and the chat's network takes 16") {
+		t.Fatalf("log %s", &log)
+	}
+	if _, ok := a.editables["2"]; ok {
+		t.Error("a video's post can be edited as text")
+	}
+}
