@@ -82,7 +82,8 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 		return nil
 	}
 	if len(audio) > 0 { // a voice note of its own, first, as Signal's apps send one; named plainly, so the file gives nothing away
-		clip := []string{"data:audio/mpeg;filename=clip.mp3;base64," + base64.StdEncoding.EncodeToString(audio)}
+		ext, mime := feature.AudioType(audio)
+		clip := []string{"data:" + mime + ";filename=clip." + ext + ";base64," + base64.StdEncoding.EncodeToString(audio)}
 		ts, err := c.postVoice(chat, clip, replyTo)
 		if err != nil {
 			log.Errorf("send failed: %v", err)

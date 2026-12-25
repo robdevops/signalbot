@@ -99,6 +99,8 @@ func TestFileName(t *testing.T) {
 	}
 }
 
+var oggClip = []byte("OggS\x00 an invented clip, its header cut")
+
 // An audio clip goes first, as a voice note of its own (voiceNote, with no
 // text), an MP3 attachment named only clip.mp3, so its file gives nothing
 // away; the text and any pictures follow as a message without the flag.
@@ -126,6 +128,13 @@ func TestSendAudio(t *testing.T) {
 	eventually(t, "a third send", func() bool { return len(f.calls("send")) == 3 })
 	if n := len(f.calls("send")); n != 3 || f.calls("send")[2]["voiceNote"] != true {
 		t.Errorf("%d sends, last %v", n, f.calls("send")[n-1])
+	}
+	// An Ogg clip is named as one.
+	c.Send(feature.Chat{User: aliceID}, "", nil, nil, 0, &feature.Clips{Audio: oggClip}, feature.Markup{})
+	eventually(t, "a fourth send", func() bool { return len(f.calls("send")) == 4 })
+	att, _ = f.calls("send")[3]["attachments"].([]any)
+	if s, _ := att[0].(string); !strings.HasPrefix(s, "data:audio/ogg;filename=clip.ogg;base64,") {
+		t.Errorf("an Ogg clip: %v", att)
 	}
 }
 

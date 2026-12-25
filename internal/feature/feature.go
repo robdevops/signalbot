@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"time"
+
+	"github.com/robdevops/signalbot/internal/kit/ogg"
 )
 
 // MaxPictures caps a message's images, besides its sticker, and a reply's
@@ -370,9 +372,9 @@ type Post struct {
 	Pass bool
 }
 
-// Clips are what a post has to play: an MP3 clip, a video, both or neither.
+// Clips are what a post has to play: a sound clip, a video, both or neither.
 type Clips struct {
-	Audio []byte // one MP3 clip, sent as audio to play, with no title
+	Audio []byte // one MP3 or Ogg Vorbis clip (AudioType), sent as audio to play, with no title
 	Video *Video // nil for none
 }
 
@@ -392,6 +394,15 @@ const (
 	// longer than a message.
 	VideoTimeout = 5 * time.Minute
 )
+
+// AudioType is what a sound clip's file is named after its dot, and its
+// type: an Ogg file's, or else an MP3's.
+func AudioType(clip []byte) (ext, mime string) {
+	if ogg.Is(clip) {
+		return "ogg", "audio/ogg"
+	}
+	return "mp3", "audio/mpeg"
+}
 
 // Both is c's audio and video; a nil c has neither.
 func (c *Clips) Both() (audio []byte, video *Video) {

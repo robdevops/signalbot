@@ -70,6 +70,7 @@ type Server struct {
 	noReasoning  bool // the bot takes SampleMeta.Reasoning
 	reports      bool // the bot takes Op.Report
 	edits        bool // the bot takes edit ops
+	ogg          bool // the bot takes Ogg audio
 	video        int  // the largest video the bot takes, in bytes; 0 for none
 	keyboard     bool // a network of the bot's shows a DM's reply keyboard
 	dmFromGroups bool // a group context may carry the sender's DM
@@ -298,6 +299,14 @@ func (s *Server) Edits() bool {
 	return s.edits
 }
 
+// Ogg reports whether the bot said in initialize that a post's Audio may be
+// Ogg Vorbis (Capability.Ogg). Queue refuses one for a bot that didn't.
+func (s *Server) Ogg() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ogg
+}
+
 // Video is the largest video a post may have (Op.Video), in bytes before
 // base64, as the bot said in initialize; 0 for a bot that takes none (an
 // older one). Queue refuses a larger one.
@@ -428,13 +437,15 @@ func (s *Server) Queue(ops ...Op) error {
 // QueueIDs is Queue, returning the ID it gave each op, in order, such as
 // for a later post's ReplyTo or a reaction's Post.
 func (s *Server) QueueIDs(ops ...Op) (ids []string, err error) {
-	video := s.Video()
+	video, ogg := s.Video(), s.Ogg()
 	for _, o := range ops {
 		text := sentSize(o)
 		if o.Video != nil {
 			text -= len(o.Video.Data) // it has a page of its own size (read)
 		}
 		switch {
+		case o.Audio.ogg() && !ogg:
+			return nil, errors.New("the bot takes no Ogg audio")
 		case o.Video != nil && o.Video.size() > video:
 			return nil, fmt.Errorf("a video is %d bytes; the most the bot takes is %d", o.Video.size(), video)
 		case len(o.Images) > MaxImages:
@@ -841,7 +852,7 @@ func (s *Server) methods() map[string]handler {
 			s.noReasoning = addon.NoReasoning
 			s.reports = addon.Reports
 			s.edits = addon.Edits
-			s.video = addon.Video
+			s.ogg, s.video = addon.Ogg, addon.Video
 			s.keyboard = addon.Keyboard
 			s.dmFromGroups = addon.DMFromGroups
 			s.sampling = p.Capabilities.Sampling != nil
@@ -965,6 +976,9 @@ func (s *Server) read(cursor string) Page {
 	page := Page{Ops: []Op{}}
 	size := 0
 	for _, h := range s.outbox {
+		if h.Op.Audio.ogg() && !s.ogg {
+			h.Op.Audio = nil // restored, and this bot, an older one, would drop the post for it
+		}
 		if h.Op.Video != nil && h.Op.Video.size() > s.video {
 			h.Op.Video = nil // restored, and this bot takes less, or none: a longer line than it reads would stop the addon
 		}

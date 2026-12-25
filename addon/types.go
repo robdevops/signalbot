@@ -97,6 +97,10 @@ type Capability struct {
 	// bot without it (older) drops an edit op, so send one only to a bot
 	// that offers it (Server.Edits).
 	Edits bool `json:"edits,omitempty"`
+	// Ogg is the bot's: a post's Audio may be Ogg Vorbis, not only MP3. A
+	// bot without it (older) drops such a post, so send one only to a bot
+	// that offers it (Server.Ogg).
+	Ogg bool `json:"ogg,omitempty"`
 	// Video is the bot's: a post may have a video (Op.Video), and this is
 	// the largest it takes, in bytes, before base64; on several networks,
 	// the largest any of them does. A bot without it (older) takes none,
@@ -351,7 +355,7 @@ type Op struct {
 	Emoji   string  `json:"emoji,omitempty"`   // a reaction's
 	Watch   string  `json:"watch,omitempty"`   // the ID of the watch an unwatch ends, or whose answer a buttons op is for (or Post)
 	ReplyTo string  `json:"replyTo,omitempty"` // a post's: the ID of an earlier post of the addon's in the same chat, which it is sent as a reply to
-	Audio   *Audio  `json:"audio,omitempty"`   // a post's: one clip to play, MP3, at most 2 MB
+	Audio   *Audio  `json:"audio,omitempty"`   // a post's: one clip to play, MP3 or, for a bot that takes it (Server.Ogg), Ogg Vorbis, at most 2 MB
 	// Video is a post's: one video to play, with Text as its caption where
 	// that fits. Send it only to a bot whose Capability has Video, and
 	// only if it is no larger than that. If the chat's network won't take
@@ -440,8 +444,11 @@ const (
 // Telegram, Signal and Discord a voice message.
 type Audio struct {
 	Data     string `json:"data"`     // base64
-	MimeType string `json:"mimeType"` // "audio/mpeg"
+	MimeType string `json:"mimeType"` // "audio/mpeg" or "audio/ogg"
 }
+
+// ogg is whether a, nil for none, isn't the MP3 every bot takes.
+func (a *Audio) ogg() bool { return a != nil && a.MimeType == "audio/ogg" }
 
 // Video is a video in a post, sent to play in the chat.
 type Video struct {

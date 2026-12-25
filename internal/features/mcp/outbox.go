@@ -16,6 +16,7 @@ import (
 	ext "github.com/robdevops/signalbot/addon"
 	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/logx"
+	"github.com/robdevops/signalbot/internal/kit/ogg"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
@@ -407,8 +408,9 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	}
 	if o.Audio != nil {
 		clip, err := base64.StdEncoding.DecodeString(o.Audio.Data)
-		if err != nil || o.Audio.MimeType != "audio/mpeg" || len(clip) == 0 || len(clip) > maxPictureBytes {
-			return "audio that isn't an MP3 of at most 2 MB"
+		mime := o.Audio.MimeType
+		if err != nil || mime != "audio/mpeg" && mime != "audio/ogg" || ogg.Is(clip) != (mime == "audio/ogg") || len(clip) == 0 || len(clip) > maxPictureBytes {
+			return "audio that isn't an MP3 or Ogg clip of at most 2 MB"
 		}
 		out.Audio = clip
 	}

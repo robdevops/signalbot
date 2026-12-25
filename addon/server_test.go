@@ -936,3 +936,31 @@ func TestVideo(t *testing.T) {
 		t.Error("the outbox lost the video")
 	}
 }
+
+// Ogg audio goes only to a bot that said it takes it: Queue refuses it for
+// another, and a post restored for one goes without it.
+func TestOgg(t *testing.T) {
+	post := Op{Op: "post", Chat: "c_one", Text: "a clip", Audio: &Audio{Data: "T2dnUw==", MimeType: "audio/ogg"}}
+	s := New(Config{Name: "game"})
+	c := start(t, s)
+	initialize(c, "signal")
+	if s.Ogg() || s.Queue(post) == nil {
+		t.Error("an older bot was queued Ogg")
+	}
+	c.result("initialize", map[string]any{"protocolVersion": Protocol, "capabilities": map[string]any{
+		"experimental": map[string]any{KeyAddon: Capability{Version: Version, Network: "signal", Ogg: true}}}}, nil)
+	if err := s.Queue(post); !s.Ogg() || err != nil {
+		t.Errorf("a bot that takes Ogg: %v", err)
+	}
+	held := s.Outbox()
+	s = New(Config{Name: "game"})
+	s.Restore(held)
+	c = start(t, s)
+	initialize(c, "signal")
+	var r struct{ Contents []resourceContent }
+	c.result("resources/read", uriParams{OutboxURI + "/0"}, &r)
+	var p Page
+	if err := json.Unmarshal([]byte(r.Contents[0].Text), &p); err != nil || len(p.Ops) != 1 || p.Ops[0].Audio != nil || p.Ops[0].Text != "a clip" {
+		t.Errorf("restored for an older bot: %+v, %v", p.Ops, err)
+	}
+}

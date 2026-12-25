@@ -22,6 +22,7 @@ import (
 	"github.com/robdevops/signalbot/internal/kit/img"
 	"github.com/robdevops/signalbot/internal/kit/mdstyle"
 	"github.com/robdevops/signalbot/internal/kit/mp3"
+	"github.com/robdevops/signalbot/internal/kit/ogg"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
@@ -192,9 +193,10 @@ type part struct {
 
 // Send posts a reply to chat: its Markdown as Discord's, each @Name in
 // known (name to ID) a mention, split at Discord's limit. The audio clip,
-// an MP3, goes first as a voice message of its own (postVoice); where it
+// MP3 or Ogg, goes first as a voice message of its own (postVoice); where it
 // isn't one Discord can play, the voice message is refused (4xx), or the
-// clip and buttons are all there is, it goes instead as a file, clip.mp3,
+// clip and buttons are all there is, it goes instead as a file, clip.mp3
+// or clip.ogg,
 // after the pictures; a channel that refuses it as forbidden (403) is sent
 // files for an hour (voiceRetry). A voice message that fails otherwise (a
 // 5xx, a 429 still waiting, a dropped connection) may have gone, so the
@@ -272,19 +274,19 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 	} else if video != nil {
 		log.Warnf("a post goes without its video: it has %d other files", len(files))
 	}
-	clip := upload{name: "clip.mp3", mime: "audio/mpeg", data: audio}
-	var voice *mp3.Info // the clip goes as a voice message: not where it would leave the buttons no message
+	clip := soundFile("clip", audio)
+	var voice time.Duration // its length, if // the clip goes as a voice message: not where it would leave the buttons no message
 	if len(audio) > 0 && (len(msgsOf) > 0 || len(files) > 0 || len(mk.Buttons) == 0) {
-		if info, err := mp3.Scan(audio); err == nil && info.Duration > 0 {
-			voice = &info
+		if d, err := clipLength(audio); err == nil && d > 0 {
+			voice = d
 		} else {
-			log.Warnf("the audio clip isn't an MP3 Discord can play as a voice message, so it goes as a file: %v", err)
+			log.Warnf("the audio clip isn't one Discord can play as a voice message, so it goes as a file: %v", err)
 		}
 	}
-	if len(audio) > 0 && voice == nil && len(files) < maxFiles {
+	if len(audio) > 0 && voice == 0 && len(files) < maxFiles {
 		files = append(files, clip)
 	}
-	if len(msgsOf) == 0 && len(files) == 0 && voice == nil {
+	if len(msgsOf) == 0 && len(files) == 0 && voice == 0 {
 		log.Warnf("empty reply, nothing sent")
 		return nil
 	}
@@ -295,14 +297,14 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 		log.Errorf("send failed: %v", err)
 		return nil
 	}
-	if voice != nil && !c.mayVoice(chID) {
-		voice = nil
+	if voice > 0 && !c.mayVoice(chID) {
+		voice = 0
 		if len(files) < maxFiles {
 			files = append(files, clip)
 		}
 	}
-	if voice != nil { // first, in the channel, never as a slash command's answer: that is the text's
-		n, err := c.postVoice(ctx, chID, audio, *voice, replyTo, mk.Silent)
+	if voice > 0 { // first, in the channel, never as a slash command's answer: that is the text's
+		n, err := c.postVoice(ctx, chID, audio, voice, replyTo, mk.Silent)
 		var ae *apiError
 		switch {
 		case errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests: // refused: it isn't there
@@ -424,14 +426,39 @@ const (
 	isVoiceMessage        = 8192
 )
 
-// postVoice posts audio, an MP3 of info's length, to the channel chID as a
+// soundFile is the sound clip audio as a file named name.
+func soundFile(name string, audio []byte) upload {
+	ext, mime := feature.AudioType(audio)
+	return upload{name: name + "." + ext, mime: mime, data: audio}
+}
+
+// clipLength is how long the sound clip audio plays; an error for one
+// Discord can't play.
+func clipLength(audio []byte) (time.Duration, error) {
+	if ogg.Is(audio) {
+		return ogg.Duration(audio)
+	}
+	info, err := mp3.Scan(audio)
+	return info.Duration, err
+}
+
+// waveform is the sound clip audio's loudness as n samples at most.
+func waveform(audio []byte, n int) []byte {
+	if ogg.Is(audio) {
+		return ogg.Waveform(audio, n)
+	}
+	return mp3.Waveform(audio, n)
+}
+
+// postVoice posts audio, a clip of the length given, to the channel chID as a
 // voice message, which Discord plays inline with its waveform: no text,
 // no embeds, the clip its one attachment, replying to the bot's message
 // replyTo if it isn't 0, and without a notification if silent. It returns
 // the message's ID.
-func (c *Client) postVoice(ctx context.Context, chID string, audio []byte, info mp3.Info, replyTo int64, silent bool) (int64, error) {
-	secs := info.Duration.Seconds()
+func (c *Client) postVoice(ctx context.Context, chID string, audio []byte, length time.Duration, replyTo int64, silent bool) (int64, error) {
+	secs := length.Seconds()
 	n := max(1, min(256, int(secs*10))) // a sample each 100 ms, at most 256 spread over a longer clip
+	file := soundFile("voice", audio)
 	flags := isVoiceMessage
 	if silent {
 		flags |= suppressNotifications
@@ -440,9 +467,9 @@ func (c *Client) postVoice(ctx context.Context, chID string, audio []byte, info 
 		"flags": flags,
 		"attachments": []map[string]any{{
 			"id":            "0",
-			"filename":      "voice.mp3",
+			"filename":      file.name,
 			"duration_secs": math.Round(secs*1000) / 1000,
-			"waveform":      base64.StdEncoding.EncodeToString(mp3.Waveform(audio, n)),
+			"waveform":      base64.StdEncoding.EncodeToString(waveform(audio, n)),
 		}},
 	}
 	if replyTo != 0 {
@@ -451,7 +478,7 @@ func (c *Client) postVoice(ctx context.Context, chID string, audio []byte, info 
 	var out struct {
 		ID string `json:"id"`
 	}
-	if err := c.send(ctx, http.MethodPost, "/channels/"+chID+"/messages", payload, []upload{{name: "voice.mp3", mime: "audio/mpeg", data: audio}}, &out); err != nil {
+	if err := c.send(ctx, http.MethodPost, "/channels/"+chID+"/messages", payload, []upload{file}, &out); err != nil {
 		return 0, err
 	}
 	return snowflake(out.ID), nil

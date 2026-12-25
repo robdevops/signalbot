@@ -159,10 +159,11 @@ func (c *Client) upload(ctx context.Context, method string, fields map[string]st
 		w.WriteField(k, v)
 	}
 	for name, data := range files {
-		ext := ".png" // pictures are sent as PNG; a voice message is MP3, a video MP4, a sticker WebP
+		ext := ".png" // pictures are sent as PNG; a voice message is MP3 or Ogg, a video MP4, a sticker WebP
 		switch name {
 		case "voice":
-			ext = ".mp3"
+			e, _ := feature.AudioType(data)
+			ext = "." + e
 		case "video":
 			ext = ".mp4"
 		case "sticker":

@@ -19,6 +19,7 @@
         "dmFromGroups": {"description": "The bot's, offered only to an addon whose block has dm_from_groups: a group direct command's or press's context may carry the sender's DM (dm) and the network's DM link (dmLink).", "type": "boolean"},
         "keyboard": {"description": "The bot's: a network of its shows a DM's reply keyboard (Telegram), which a post op may set (keyboard).", "type": "boolean"},
         "edits": {"description": "The bot's: it takes edit ops, which replace the text of an earlier post in place, and each call's context says what its chat's network can edit and show (edit, editLimit, editWindow, styles). A bot without it drops edit ops, so send one only to a bot that offers it.", "type": "boolean"},
+        "ogg": {"description": "The bot's: a post's audio may be Ogg Vorbis, not only MP3. A bot without it drops such a post, so send one only to a bot that offers it.", "type": "boolean"},
         "video": {"description": "The bot's: a post may have a video, and this is the largest it takes, in bytes before base64; on several networks, the largest any of them does. A bot without it takes none, so send one only to a bot that offers it, and only if it fits.", "type": "integer"},
         "reload": {"description": "The addon's: it takes the request io.github.robdevops.signalbot/reload, which the bot makes when it is itself told to reload (systemctl reload), to read again what it keeps. The request has no params, and its result is an empty object once the reload is done.", "type": "boolean"}
       },
@@ -167,7 +168,7 @@
         "chat": {"description": "A post's, unwatch's, buttons op's or edit op's chat, or that of the post a reaction with post is for.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
         "text": {"description": "A post's text, with {u_…} placeholders the bot fills in with names; at most 4000 characters, names filled in. A post with no text, images, audio or video is dropped. Or a buttons op's: the answer's new text, in place of the one it was sent or last edited with, such as a lobby's after its rounds change, filled in and cut to 4000 characters as a post's; later buttons ops without text keep it. Empty or left out, the text is kept. Or an edit op's: the post's new text, cut as a post's.", "type": "string"},
         "images": {"description": "A post's images: at most 2, and 2 MiB in all.", "type": "array", "items": {"$ref": "#/$defs/Image"}, "maxItems": 2},
-        "audio": {"description": "A post's clip to play, MP3, at most 2 MiB: sent with no title of its own. A post with audio is never merged with another.", "$ref": "#/$defs/Audio"},
+        "audio": {"description": "A post's clip to play, MP3 or, only for a bot whose capability has ogg, Ogg Vorbis, at most 2 MiB: sent with no title of its own. A post with audio is never merged with another.", "$ref": "#/$defs/Audio"},
         "video": {"description": "A post's video to play, MP4, with text as its caption where that fits. Only for a bot whose capability has video, and no larger than that says; if the chat's network won't take it, the post goes without it. A post with a video is never merged with another.", "$ref": "#/$defs/Video"},
         "ref": {"description": "The message a reaction is for: a context's ref. A reaction has ref or post, not both.", "type": "string", "pattern": "^r_[a-z2-7]{26}$"},
         "emoji": {"description": "A reaction's: one emoji.", "type": "string", "minLength": 1},
@@ -203,8 +204,8 @@
       "description": "A clip in a post, to play.",
       "type": "object",
       "properties": {
-        "data": {"description": "The MP3's bytes, in base64.", "type": "string", "minLength": 1, "contentEncoding": "base64"},
-        "mimeType": {"type": "string", "const": "audio/mpeg"}
+        "data": {"description": "The clip's bytes, in base64.", "type": "string", "minLength": 1, "contentEncoding": "base64"},
+        "mimeType": {"type": "string", "enum": ["audio/mpeg", "audio/ogg"]}
       },
       "required": ["data", "mimeType"],
       "additionalProperties": false

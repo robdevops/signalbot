@@ -3,6 +3,7 @@ package discord
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -216,5 +217,28 @@ func TestSendVoiceAnsweringACommand(t *testing.T) {
 	o = f.callsTo("PATCH /webhooks/app1/tok3/messages/@original")
 	if len(sent) != 1 || len(f.callsTo(voice)) != 2 || len(o) != 1 || o[0].Body["content"] != "listen" || strings.Join(o[0].Files, " ") != "files[0]=clip.mp3" {
 		t.Fatalf("refused: sent %v; calls %v", sent, f.routes())
+	}
+}
+
+// An Ogg Vorbis clip is a voice message too, with its length and a
+// waveform from its pages.
+func TestSendOggVoice(t *testing.T) {
+	page := func(samples uint64, body []byte) []byte {
+		b := binary.LittleEndian.AppendUint64([]byte("OggS\x00\x00"), samples)
+		return append(append(append(b, make([]byte, 12)...), 1, byte(len(body))), body...)
+	}
+	id := binary.LittleEndian.AppendUint32([]byte("\x01vorbis\x00\x00\x00\x00\x01"), 1000)
+	clip := append(page(0, append(id, make([]byte, 14)...)), page(1500, make([]byte, 90))...)
+	f := newFake(t)
+	c := connected(f.client())
+	c.Send(feature.Chat{GroupID: group}, "", nil, nil, 0, &feature.Clips{Audio: clip}, feature.Markup{})
+	calls := f.callsTo("POST /channels/" + chanID + "/messages")
+	if len(calls) != 1 || calls[0].Body["flags"] != float64(8192) || strings.Join(calls[0].Files, " ") != "files[0]=voice.ogg" || strings.Join(calls[0].Types, " ") != "audio/ogg" {
+		t.Fatalf("calls %+v", calls)
+	}
+	a := calls[0].Body["attachments"].([]any)[0].(map[string]any)
+	wave, _ := base64.StdEncoding.DecodeString(a["waveform"].(string))
+	if a["duration_secs"] != 1.5 || len(wave) != 15 {
+		t.Errorf("attachment %+v", a)
 	}
 }

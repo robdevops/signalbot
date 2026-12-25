@@ -456,9 +456,10 @@ func (c *Client) uploadPictures(ctx context.Context, pics []feature.Picture) []a
 	return out
 }
 
-// shareAudio shares audio, an MP3 clip, in channel as a file.
+// shareAudio shares audio, a sound clip, in channel as a file.
 func (c *Client) shareAudio(ctx context.Context, channel, thread string, audio []byte) error {
-	_, err := c.upload(ctx, "audio.mp3", "audio", "audio/mpeg", audio, channel, thread)
+	ext, mime := feature.AudioType(audio)
+	_, err := c.upload(ctx, "audio."+ext, "audio", mime, audio, channel, thread)
 	return err
 }
 

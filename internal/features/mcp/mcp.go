@@ -486,7 +486,7 @@ type botInfo struct {
 func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	caps := map[string]any{"experimental": map[string]any{
 		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons, Keyboard: self.addon && self.keyboard, NoReasoning: self.sample && self.openRouter, Reports: self.addon,
-			DMFromGroups: self.addon && self.dmFromGroups, Edits: self.addon && self.edit, Video: self.video},
+			DMFromGroups: self.addon && self.dmFromGroups, Edits: self.addon && self.edit, Ogg: self.addon, Video: self.video},
 	}}
 	if self.sample {
 		caps["sampling"] = map[string]any{}

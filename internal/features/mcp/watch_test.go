@@ -1280,7 +1280,7 @@ func TestGuardPosted(t *testing.T) {
 }
 
 // A post's audio clip reaches the chat as its own message, never merged;
-// one that isn't an MP3 of at most 2 MB is dropped.
+// one that isn't an MP3 or Ogg clip of at most 2 MB is dropped.
 func TestOutboxAudio(t *testing.T) {
 	cfg := everything
 	cfg.Rate = rateConfig{6000, 1000}
@@ -1290,6 +1290,7 @@ func TestOutboxAudio(t *testing.T) {
 	a.lease(inA)
 	id := a.chatID(inA)
 	clip := base64.StdEncoding.EncodeToString([]byte("ID3 clip"))
+	ogg := base64.StdEncoding.EncodeToString([]byte("OggS\x00 an invented clip, its header cut"))
 	for _, o := range []ext.Op{
 		{ID: "1", Op: "post", Chat: id, Text: "first"},
 		{ID: "2", Op: "post", Chat: id, Text: "🎵 Song 1", Audio: &ext.Audio{Data: clip, MimeType: "audio/mpeg"}},
@@ -1303,10 +1304,13 @@ func TestOutboxAudio(t *testing.T) {
 		h.Posts()[i].OnSent([]int64{int64(i + 1)}, false)
 	}
 	posts := h.Posts()
+	if why := a.apply(ext.Op{ID: "4", Op: "post", Chat: id, Audio: &ext.Audio{Data: ogg, MimeType: "audio/ogg"}}); why != "" {
+		t.Errorf("an Ogg clip: %s", why)
+	}
 	if len(posts) != 3 || string(posts[1].Audio) != "ID3 clip" || posts[1].Text != "🎵 Song 1" || len(posts[2].Audio) != 0 {
 		t.Fatalf("posts %+v", posts)
 	}
-	for _, bad := range []*ext.Audio{{Data: clip, MimeType: "audio/ogg"}, {Data: "!!", MimeType: "audio/mpeg"},
+	for _, bad := range []*ext.Audio{{Data: clip, MimeType: "audio/ogg"}, {Data: ogg, MimeType: "audio/mpeg"}, {Data: clip, MimeType: "audio/wav"}, {Data: "!!", MimeType: "audio/mpeg"},
 		{Data: base64.StdEncoding.EncodeToString(make([]byte, maxPictureBytes+1)), MimeType: "audio/mpeg"}} {
 		if why := a.apply(ext.Op{ID: "x" + bad.MimeType + bad.Data[:2], Op: "post", Chat: id, Audio: bad}); why == "" {
 			t.Errorf("audio %s taken", bad.MimeType)
