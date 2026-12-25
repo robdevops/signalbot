@@ -591,10 +591,14 @@ func TestChatCommandsToolsOff(t *testing.T) {
 
 // TestHelperProcess is not a real test: run as a subprocess with
 // MCP_HELPER=1, it is a stdio MCP server with two tools. env reports what the
-// process can see; exit makes it quit after answering.
+// process can see; exit makes it quit after answering. If the file
+// MCP_HANG names exists, it removes it and hangs, deaf to its stdin.
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("MCP_HELPER") != "1" {
 		return
+	}
+	if f := os.Getenv("MCP_HANG"); f != "" && os.Remove(f) == nil {
+		time.Sleep(time.Hour)
 	}
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
@@ -677,6 +681,49 @@ func TestStdio(t *testing.T) {
 	}
 }
 
+// A server that hangs when restarted, never initializing, is stopped and
+// started again.
+func TestStdioHungRestart(t *testing.T) {
+	defer func(r, i time.Duration) { restartDelay, initTimeout = r, i }(restartDelay, initTimeout)
+	restartDelay, initTimeout = 10*time.Millisecond, 2*time.Second
+	var log logx.Buffer
+	defer logx.SetOutput(&log, &log, true)()
+	ctx := context.Background()
+	hang := filepath.Join(t.TempDir(), "hang")
+	self, _ := json.Marshal(os.Args[0])
+	file, _ := json.Marshal(hang)
+	h := featuretest.New()
+	h.Bot.Model = "x/test-model"
+	h.Settings["MCP_CONFIG"] = writeConfig(t, `{"mcpServers":{"local":{"command":`+string(self)+
+		`,"args":["-test.run=^TestHelperProcess$"],"env":{"MCP_HELPER":"1","MCP_HANG":`+string(file)+`}}}}`)
+	if err := Register(h); err != nil {
+		t.Fatal(err)
+	}
+	defer h.Stop()
+	ts := tools(h)
+	if err := os.WriteFile(hang, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts["local__exit"].Run(ctx, "{}")
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		cctx, cancel := context.WithTimeout(ctx, time.Second) // the hung one never answers
+		out, _, err := ts["local__env"].Run(cctx, "{}")
+		cancel()
+		if err == nil && out == "key= marker=1" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not restarted: %q, %v; logs:\n%s", out, err, log.String())
+		}
+	}
+	if _, err := os.Stat(hang); err == nil {
+		t.Fatal("it never hung")
+	}
+	if !strings.Contains(log.String(), "MCP server local failed to initialize, so it is stopped: ") {
+		t.Fatalf("logs:\n%s", log.String())
+	}
+}
+
 // One event split over several data: lines is joined with newlines.
 func TestReadSSEMultiLine(t *testing.T) {
 	stream := "event: message\ndata: {\"jsonrpc\":\"2.0\",\ndata: \"id\":7,\"result\":{\"ok\":true}}\n\n"
@@ -708,10 +755,11 @@ func TestInstructions(t *testing.T) {
 	}
 }
 
-// A local server that exits is restarted after a second at first.
+// A local server that exits is restarted after a second at first, and has
+// 30s to initialize.
 func TestRestartDelay(t *testing.T) {
-	if restartDelay != time.Second {
-		t.Fatalf("restart delay %v", restartDelay)
+	if restartDelay != time.Second || initTimeout != 30*time.Second {
+		t.Fatalf("restart delay %v, time to initialize %v", restartDelay, initTimeout)
 	}
 }
 

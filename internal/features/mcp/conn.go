@@ -82,10 +82,11 @@ type stdioConn struct {
 	ready   func(context.Context, handshake) // an addon's: called each time it has started again and initialized
 
 	nextID  atomic.Int64
-	mu      sync.Mutex // guards stdin, pending, done, life, serve, serving and the stderr counts
+	mu      sync.Mutex // guards stdin, pending, done, stop, life, serve, serving and the stderr counts
 	stdin   io.WriteCloser
 	pending map[int64]chan rpcMsg
 	done    chan struct{}   // closed when the current process exits
+	stop    func()          // stops the current process, as the end of life does
 	life    context.Context // what start was given: the server's whole run
 
 	serve   requestFunc // an addon's: answers its sampling requests; nil refuses them
@@ -117,8 +118,9 @@ const (
 )
 
 // start starts the server, in a process group of its own, stopped when ctx
-// ends: its stdin is closed, then the group gets SIGTERM, then SIGKILL. The
-// group is killed when the server exits, so what it started stops too.
+// ends or c.stop is called: its stdin is closed, then the group gets
+// SIGTERM, then SIGKILL. The group is killed when the server exits, so what
+// it started stops too.
 func (c *stdioConn) start(ctx context.Context) error {
 	cmd := exec.Command(c.cfg.Command, c.cfg.Args...)
 	// Its whole environment: PATH, HOME and its configured env, or an
@@ -159,8 +161,9 @@ func (c *stdioConn) start(ctx context.Context) error {
 		return err
 	}
 	done, exited := make(chan struct{}), make(chan struct{})
+	run, stop := context.WithCancel(ctx) // this process's
 	c.mu.Lock()
-	c.stdin, c.pending, c.done, c.life = stdin, map[int64]chan rpcMsg{}, done, ctx
+	c.stdin, c.pending, c.done, c.stop, c.life = stdin, map[int64]chan rpcMsg{}, done, stop, ctx
 	c.mu.Unlock()
 
 	go c.readStderr(errR)
@@ -170,10 +173,11 @@ func (c *stdioConn) start(ctx context.Context) error {
 		close(exited)
 	}()
 	go func() {
+		defer stop()
 		select {
 		case <-exited:
 			return
-		case <-ctx.Done():
+		case <-run.Done():
 		}
 		stdin.Close()
 		for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
@@ -321,8 +325,13 @@ func (c *stdioConn) logStderr(lines, bytes int) {
 // exited, doubling to 32s while it keeps failing; tests shorten it.
 var restartDelay = time.Second
 
+// initTimeout is how long a restarted server has to initialize; tests
+// shorten it.
+var initTimeout = callTimeout
+
 // supervise restarts the server whenever it exits, until ctx ends, and
-// calls ready, if set, each time one has initialized.
+// calls ready, if set, each time one has initialized. One that doesn't
+// initialize, such as one that hangs, is stopped, and so restarted too.
 func (c *stdioConn) supervise(ctx context.Context) {
 	backoff := restartDelay
 	for {
@@ -346,12 +355,16 @@ func (c *stdioConn) supervise(ctx context.Context) {
 			logx.Warnf("MCP server %s failed to start: %s", c.name, describe(err, c.prefix != ""))
 			continue // c.done is still the exited process's, so it retries
 		}
-		ictx, cancel := context.WithTimeout(ctx, callTimeout)
+		ictx, cancel := context.WithTimeout(ctx, initTimeout)
 		hs, err := initialize(ictx, c, c.bot)
 		cancel()
 		if err != nil {
-			logx.Warnf("MCP server %s failed to initialize: %s", c.name, describe(err, c.prefix != ""))
-			continue
+			logx.Warnf("MCP server %s failed to initialize, so it is stopped: %s", c.name, describe(err, c.prefix != ""))
+			c.mu.Lock()
+			stop := c.stop
+			c.mu.Unlock()
+			stop()
+			continue // once it has exited
 		}
 		backoff = restartDelay
 		if c.ready != nil {
