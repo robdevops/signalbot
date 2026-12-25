@@ -39,11 +39,11 @@ const pollWait = 50 * time.Second
 
 // Client is a Telegram Bot API client, by long polling.
 type Client struct {
-	base    string        // the API's base URL, without the token
-	token   string        // never logged: scrub every error
-	dm      allow.Live    // who may DM the bot: TELEGRAM_DM_USERS
-	preview bool          // links in its messages previewed: LINK_PREVIEWS
-	refused allow.Refused // the senders a DM was refused from, logged once each
+	base    string              // the API's base URL, without the token
+	token   string              // never logged: scrub every error
+	dm      func() allow.Policy // who may DM the bot: TELEGRAM_DM_USERS
+	preview bool                // links in its messages previewed: LINK_PREVIEWS
+	refused allow.Refused       // the senders a DM was refused from, logged once each
 	http    *http.Client
 	backoff time.Duration // the first wait after a failed poll; a test's shorter
 	typing  time.Duration // how often Typing is renewed; Telegram's lasts 5s
@@ -92,7 +92,8 @@ type Client struct {
 // TELEGRAM_API_URL, a local Bot API server, by default Telegram's. In a
 // group the bot answers anyone.
 func New(test *config.Test) *Client {
-	dm := allow.Parse(config.Env("TELEGRAM_DM_USERS", ""))
+	live := allow.Live(config.Env, "TELEGRAM_DM_USERS")
+	dm := live()
 	switch {
 	case dm.None():
 		log.Warnf("DMs are off: TELEGRAM_DM_USERS is none; the bot answers only in groups")
@@ -100,6 +101,7 @@ func New(test *config.Test) *Client {
 		log.Warnf("DMs are off: TELEGRAM_DM_USERS allows only mods, and Telegram has none; the bot answers only in groups")
 	}
 	c := newClient(config.Env("TELEGRAM_API_URL", "https://api.telegram.org"), config.Env("TELEGRAM_BOT_TOKEN", ""), config.StateDir(), dm, test)
+	c.dm = live
 	c.preview = config.LinkPreviews()
 	return c
 }
@@ -112,7 +114,7 @@ func newClient(base, token, stateDir string, dm allow.Policy, test *config.Test)
 		people: map[string]string{}, handles: map[string]string{}, chats: map[string]map[string]string{}, groups: map[string]string{},
 		timers: map[string]time.Duration{}, moved: map[string]string{}, topics: map[string]map[string]bool{}, left: map[string]bool{}, sent: map[string]string{},
 		admins: map[string]adminList{}, dmOK: map[string]verdict{}, roster: map[string]knownGroup{}, status: map[string]time.Time{}, statusSlots: make(chan struct{}, maxStatusChecks), rosterDoc: rosterDoc(stateDir), test: test}
-	c.dm.Set(dm)
+	c.dm = func() allow.Policy { return dm }
 	c.loadRoster()
 	return c
 }

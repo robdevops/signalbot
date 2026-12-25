@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/robdevops/signalbot/internal/config"
 	"github.com/robdevops/signalbot/internal/feature"
 )
 
@@ -93,10 +92,10 @@ func (c *Client) isAdmin(ctx context.Context, user string) (bool, error) {
 // admins may, lately found one. known is false when only users.info can
 // tell. Slack has no mods for a bot, so mods alone let no one by role.
 func (c *Client) dmQuick(user string) (ok, known bool) {
-	if c.dm.Listed(prefix + user) {
+	if c.dm().Listed(prefix + user) {
 		return true, true
 	}
-	if !c.dm.Roles() || !c.dm.Get().Admins || user == "" {
+	if !c.dm().Roles() || !c.dm().Admins || user == "" {
 		return false, true
 	}
 	return c.verdicts.get(user)
@@ -108,10 +107,10 @@ func (c *Client) dmQuick(user string) (ok, known bool) {
 // for a check that must say whether they may now. A failed lookup
 // refuses, with a warning naming no one.
 func (c *Client) dmAllowed(ctx context.Context, user string, fresh bool) bool {
-	if c.dm.Listed(prefix + user) {
+	if c.dm().Listed(prefix + user) {
 		return true
 	}
-	if ok, known := c.dmQuick(user); known && !fresh || !c.dm.Roles() || !c.dm.Get().Admins || user == "" {
+	if ok, known := c.dmQuick(user); known && !fresh || !c.dm().Roles() || !c.dm().Admins || user == "" {
 		return ok
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -185,11 +184,4 @@ func (c *Client) dmLoad(ctx context.Context, user string) (ok, pass bool) {
 	}
 	c.refuse(user)
 	return false, false
-}
-
-// ReadSettings reads SLACK_DM_USERS again (bot.Reconfigurer).
-func (c *Client) ReadSettings() {
-	if c.dm.Read(config.Env("SLACK_DM_USERS", "")) {
-		log.Noticef("who may DM the bot is now: %s", c.dm.Get())
-	}
 }

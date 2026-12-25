@@ -1,17 +1,21 @@
 package config
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/robdevops/signalbot/internal/kit/logx"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
 
-// Reloadable are the settings a reload applies to the running bot; any
-// other is read only at startup.
+// Reloadable are the settings a reload applies to the running bot. The
+// environment holds them for all of it: each is read with Env when it is
+// used, never kept. Any other is read only at startup.
 var Reloadable = []string{
 	"SIGNAL_GROUP_IDS", "SIGNAL_DM_USERS", "TELEGRAM_DM_USERS", "DISCORD_DM_USERS", "SLACK_DM_USERS",
 	"GROUP_ADMINS", "SCHEDULE_ALLOWED_USERS",
@@ -29,58 +33,50 @@ func Current() map[string]string {
 	return out
 }
 
-// Apply puts the Reloadable settings in values into the environment, where
-// Env reads them, and returns the names of those that changed. One that is
-// "" is unset, so it goes back to its default; one values leaves out stays,
-// and any setting that isn't Reloadable is ignored.
-func Apply(values map[string]string) (changed []string) {
+// Apply puts the Reloadable settings in values into the environment and
+// logs the names of those that changed. One that is "" is unset, so it goes
+// back to its default; one values leaves out stays, and any setting that
+// isn't Reloadable is ignored. One that its function in take fails on is
+// left as it was, logged and named in the error.
+func Apply(values map[string]string, take map[string]func(value string) error) error {
+	var changed []string
+	var errs []error
 	for _, k := range Reloadable {
 		v, ok := values[k]
-		if !ok || strings.TrimSpace(v) == Env(k, "") {
+		if v = strings.TrimSpace(v); !ok || v == Env(k, "") {
 			continue
 		}
-		if err := os.Setenv(k, v); err == nil { // it fails only for a value no environment can hold
-			changed = append(changed, k)
+		var err error
+		if fn := take[k]; fn != nil {
+			err = fn(v)
 		}
+		if err == nil {
+			err = os.Setenv(k, v)
+		}
+		if err != nil {
+			logx.Errorf("reload: %v; left as it was", err)
+			errs = append(errs, err)
+			continue
+		}
+		changed = append(changed, k)
 	}
-	return changed
+	logx.Noticef("reload: settings changed: %s", cmp.Or(strings.Join(changed, ", "), "none"))
+	return errors.Join(errs...)
 }
 
-// readTunable reads the core's settings that a reload applies, but for the
-// daily budget.
-func (c *Config) readTunable() {
-	c.Model = Env("MODEL", "deepseek/deepseek-v4.1-flash-1214")
-	c.Reasoning = strings.ToLower(Env("MODEL_REASONING", "low"))
-	c.SystemPrompt = Env("MODEL_SYSTEM_PROMPT", "")
-	c.Intro = Env("INTRO", DefaultIntro)
-}
+// DailyBudget is DAILY_BUDGET, US dollars each chat (a group or a DM) may
+// spend a day, 0 for no cap; 1 if it isn't set, or, with an error, can't be
+// used.
+func DailyBudget() (float64, error) { return Dollars(Env("DAILY_BUDGET", "")) }
 
-// Reread is c with the core's Reloadable settings read again. A
-// DAILY_BUDGET that can't be read is an error, and c's is kept.
-func (c *Config) Reread() (*Config, error) {
-	n := *c
-	n.readTunable()
-	v := Env("DAILY_BUDGET", "")
+// Dollars is DailyBudget for the value v.
+func Dollars(v string) (float64, error) {
 	if v == "" {
-		n.DailyBudget, n.DailyBudgetSet = defaultBudget, false
-		return &n, nil
+		return 1, nil
 	}
-	d, err := parseDollars("DAILY_BUDGET", v)
-	if err != nil {
-		return &n, err
-	}
-	n.DailyBudget, n.DailyBudgetSet = d, true
-	return &n, nil
-}
-
-// defaultBudget is DAILY_BUDGET's default, in dollars.
-const defaultBudget = 1
-
-// parseDollars is v, the setting key's value, as dollars, 0 or more.
-func parseDollars(key, v string) (float64, error) {
 	n, err := strconv.ParseFloat(v, 64)
 	if err != nil || !(n >= 0) || math.IsInf(n, 0) {
-		return 0, fmt.Errorf("%s=%q is not a number of dollars, 0 or more", key, txt.Clamp(v, 20))
+		return 1, fmt.Errorf("DAILY_BUDGET=%q is not a number of dollars, 0 or more", txt.Clamp(v, 20))
 	}
 	return n, nil
 }

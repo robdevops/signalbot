@@ -41,14 +41,14 @@ func TestNew(t *testing.T) {
 	prefixed(t, &logs)
 	t.Setenv("SIGNALCLI_SOCKET", "")
 	t.Setenv("SIGNAL_DM_USERS", "")
-	if c := New(nil); c.addr != "127.0.0.1:7583" || c.network() != "tcp" || !c.dm.Get().Admins || len(c.dm.Get().IDs) != 0 {
-		t.Errorf("default address %q on %s, policy %+v", c.addr, c.network(), c.dm.Get())
+	if c := New(nil); c.addr != "127.0.0.1:7583" || c.network() != "tcp" || !c.dm().Admins || len(c.dm().IDs) != 0 {
+		t.Errorf("default address %q on %s, policy %+v", c.addr, c.network(), c.dm())
 	}
 	t.Setenv("SIGNALCLI_SOCKET", "/run/signal.sock")
 	t.Setenv("SIGNAL_DM_USERS", "alice-id,signal:bob-id;\r\n+15550001\t")
 	c := New(nil)
-	if c.addr != "/run/signal.sock" || c.dm.Get().Admins || !maps.Equal(c.dm.Get().IDs, map[string]bool{"alice-id": true, "bob-id": true, "+15550001": true}) {
-		t.Errorf("socket %q, policy %+v", c.addr, c.dm.Get())
+	if c.addr != "/run/signal.sock" || c.dm().Admins || !maps.Equal(c.dm().IDs, map[string]bool{"alice-id": true, "bob-id": true, "+15550001": true}) {
+		t.Errorf("socket %q, policy %+v", c.addr, c.dm())
 	}
 	t.Setenv("SIGNAL_DM_USERS", "none")
 	New(nil)

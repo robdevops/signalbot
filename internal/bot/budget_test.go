@@ -35,7 +35,7 @@ func TestBudget(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 11, 4, 22, 30, 0, 0, time.Local)
 	clock := func() time.Time { return now }
-	b := newBudget(dir, 1, clock)
+	b := newBudget(dir, clock)
 	const group, dm = "g:Z3JvdXA=", "u:+15551234567"
 	if over, _ := b.over(group); over {
 		t.Fatal("over before spending")
@@ -61,7 +61,7 @@ func TestBudget(t *testing.T) {
 		t.Fatalf("budget.json %s, %v", data, err)
 	}
 	// After a restart, still over and already told.
-	b = newBudget(dir, 1, clock)
+	b = newBudget(dir, clock)
 	if over, _ := b.over(group); !over || b.markTold(group) {
 		t.Fatalf("after a restart: over %v, or told again", over)
 	}
@@ -75,7 +75,7 @@ func TestBudget(t *testing.T) {
 	}
 	// A file from another day, or broken, starts at 0.
 	os.WriteFile(filepath.Join(dir, "budget.json"), []byte("{broken"), 0o600)
-	if b := newBudget(dir, 1, clock); len(b.chats) != 0 {
+	if b := newBudget(dir, clock); len(b.chats) != 0 {
 		t.Fatal("a broken file was read")
 	}
 }
@@ -116,7 +116,7 @@ func TestFilesOverTheCapAreLogged(t *testing.T) {
 // together; another chat has spent nothing.
 func TestBudgetUsage(t *testing.T) {
 	now := time.Date(2026, 11, 21, 21, 0, 0, 0, time.Local)
-	b := newBudget(t.TempDir(), 1, func() time.Time { return now })
+	b := newBudget(t.TempDir(), func() time.Time { return now })
 	b.add("g:x", 0.25)
 	b.add("g:x", 0.05)
 	if spent, limit, resets := b.usage("g:x"); spent < 0.299 || spent > 0.301 || limit != 1 || resets != 3*time.Hour {

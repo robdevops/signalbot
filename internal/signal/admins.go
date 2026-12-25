@@ -85,11 +85,11 @@ func (v *verdicts) forget() {
 // SIGNAL_DM_USERS, or, if admins may, lately found one. known is false
 // when only asking signal-cli can tell. Signal groups have no mods.
 func (c *Client) dmQuick(ids ...string) (ok, known bool) {
-	if c.dm.Listed(ids...) {
+	if c.dm().Listed(ids...) {
 		return true, true
 	}
 	key := firstID(ids)
-	if !c.dm.Roles() || !c.dm.Get().Admins || key == "" {
+	if !c.dm().Roles() || !c.dm().Admins || key == "" {
 		return false, true
 	}
 	return c.verdicts.get(key)
@@ -113,7 +113,7 @@ func (c *Client) dmAllowed(ctx context.Context, ids ...string) bool {
 		return false
 	}
 	admin := slices.ContainsFunc(gs, func(g group) bool {
-		return g.IsMember && c.groupIDs.has(g.ID) && slices.ContainsFunc(g.Admins, func(m member) bool {
+		return g.IsMember && c.groupIDs().has(g.ID) && slices.ContainsFunc(g.Admins, func(m member) bool {
 			return slices.ContainsFunc(ids, func(id string) bool { return is(id, m.UUID, m.Number) })
 		})
 	})

@@ -212,7 +212,7 @@ func (m *members) load(ctx context.Context, logf func(string, ...any)) (map[stri
 	}
 	out := map[string][]string{}
 	for _, g := range gs {
-		if !g.IsMember || g.ID == "" || !m.c.groupIDs.has(g.ID) {
+		if !g.IsMember || g.ID == "" || !m.c.groupIDs().has(g.ID) {
 			continue
 		}
 		ids := []string{}

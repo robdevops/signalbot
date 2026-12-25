@@ -66,7 +66,7 @@ type Host struct {
 	end       context.CancelFunc
 	running   sync.WaitGroup
 	reloads   []func(context.Context)
-	settings  []func() error
+	takes     map[string]func(string) error
 }
 
 // Timer is a timer a feature set.
@@ -548,23 +548,29 @@ func (h *Host) Go(fn func(context.Context)) {
 // OnReload registers fn for Reload.
 func (h *Host) OnReload(fn func(context.Context)) { h.reloads = append(h.reloads, fn) }
 
-// OnSettings registers fn for ReadSettings.
-func (h *Host) OnSettings(fn func() error) { h.settings = append(h.settings, fn) }
+// OnSetting registers take for ReadSettings.
+func (h *Host) OnSetting(key string, take func(string) error) {
+	if h.takes == nil {
+		h.takes = map[string]func(string) error{}
+	}
+	h.takes[key] = take
+}
 
-// ReadSettings makes the setting key value and runs the OnSettings hooks,
-// as the core does on a reload, and returns their errors as one.
+// ReadSettings makes the setting key value, as the core does on a reload,
+// unless its OnSetting function fails on it.
 func (h *Host) ReadSettings(key, value string) error {
+	if take := h.takes[key]; take != nil {
+		if err := take(value); err != nil {
+			return err
+		}
+	}
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.Settings == nil {
 		h.Settings = map[string]string{}
 	}
 	h.Settings[key] = value
-	h.mu.Unlock()
-	var errs []error
-	for _, fn := range h.settings {
-		errs = append(errs, fn())
-	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // Reload runs the OnReload hooks, as the core does on SIGHUP.
@@ -649,8 +655,9 @@ func (h *Host) Fire(ctx context.Context, name string) bool {
 // ToolGroups is the tool groups offered, in order.
 func (h *Host) ToolGroups() []feature.ToolGroup {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.DeleteFunc(slices.Clone(h.groups), func(g feature.ToolGroup) bool { return g.Off != nil && g.Off() })
+	groups := slices.Clone(h.groups)
+	h.mu.Unlock()
+	return slices.DeleteFunc(groups, func(g feature.ToolGroup) bool { return g.Off != nil && g.Off() })
 }
 
 // Timers is the timers set and not yet run or cancelled.

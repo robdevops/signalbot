@@ -145,9 +145,6 @@ func (b *Bot) At(name string, t time.Time, fn func(context.Context, time.Time)) 
 	return b.timers.At(name, t, fn)
 }
 
-// OnSettings adds fn to what Apply runs.
-func (b *Bot) OnSettings(fn func() error) { b.settings = append(b.settings, fn) }
-
 // The services.
 
 func (b *Bot) Env(key, def string) string { return config.Env(key, def) }
@@ -172,12 +169,10 @@ func (b *Bot) Store(name string) (feature.Store, error) {
 }
 
 func (b *Bot) Info() feature.Info {
-	info := feature.Info{Name: b.net.BotName(), Network: b.net.Name(), Networks: b.networks(), Caps: b.net.Caps(), Version: b.cfg.Version, Model: b.tuned.Load().Model,
+	info := feature.Info{Name: b.net.BotName(), Network: b.net.Name(), Networks: b.networks(), Caps: b.net.Caps(), Version: b.cfg.Version,
 		Images: b.images.Load(), Audio: b.audio.Load(), PDFs: b.files.Load(), CallsTools: b.callsTools.Load(), Tools: b.toolNames(false), Intro: b.intro(false), IntroDM: b.intro(true)}
-	if b.ai() == nil {
-		info.Model = ""
-	} else {
-		info.Provider = b.ai().Provider()
+	if ai := b.ai(); ai != nil {
+		info.Model, info.Provider = ai.Model(), ai.Provider()
 	}
 	return info
 }

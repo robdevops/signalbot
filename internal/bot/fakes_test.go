@@ -237,11 +237,12 @@ func start(t *testing.T, o options) *harness {
 	srv := httptest.NewServer(http.HandlerFunc(h.model))
 	t.Cleanup(srv.Close)
 
-	cfg := &config.Config{APIURL: srv.URL, APIKey: "k", Model: "test/test-model", Reasoning: "low", Intro: config.DefaultIntro, ToolLinger: 2,
+	cfg := &config.Config{APIURL: srv.URL, APIKey: "k", Model: "test/test-model", Reasoning: "low", ToolLinger: 2,
 		MaxConcurrency: 4, HistoryMax: 20, Test: &config.Test{}}
 	if u, _ := url.Parse(srv.URL); !o.otherAPI {
 		cfg.Test.OpenRouter = u.Hostname() // the fake is OpenRouter
 	}
+	t.Setenv("DAILY_BUDGET", "0")
 	if o.cfg != nil {
 		o.cfg(cfg)
 	}

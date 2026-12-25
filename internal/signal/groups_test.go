@@ -50,16 +50,16 @@ func TestNewGroups(t *testing.T) {
 	logs := captureLogs(t)
 	t.Setenv("SIGNAL_DM_USERS", "none")
 	t.Setenv("SIGNAL_GROUP_IDS", "")
-	if c := New(nil); !c.groupIDs.get().all || !c.report.Load() {
-		t.Errorf("unset: %+v", c.groupIDs.get())
+	if c := New(nil); !c.groupIDs().all || !c.report.Load() {
+		t.Errorf("unset: %+v", c.groupIDs())
 	}
 	t.Setenv("SIGNAL_GROUP_IDS", groupID+","+otherID)
-	if c := New(nil); c.groupIDs.get().all || len(c.groupIDs.get().ids) != 2 || !c.report.Load() {
-		t.Errorf("listed: %+v", c.groupIDs.get())
+	if c := New(nil); c.groupIDs().all || len(c.groupIDs().ids) != 2 || !c.report.Load() {
+		t.Errorf("listed: %+v", c.groupIDs())
 	}
 	t.Setenv("SIGNAL_GROUP_IDS", "None")
-	if c := New(nil); c.groupIDs.has(groupID) {
-		t.Errorf("none: %+v", c.groupIDs.get())
+	if c := New(nil); c.groupIDs().has(groupID) {
+		t.Errorf("none: %+v", c.groupIDs())
 	}
 	out := logs.String()
 	if !strings.Contains(out, "Signal: groups: answering in 2 listed in SIGNAL_GROUP_IDS, and ignoring any other\n") ||
@@ -76,7 +76,7 @@ func TestUnlistedGroupIgnored(t *testing.T) {
 	logs := captureLogs(t)
 	c := newClient("x", only(aliceID), nil)
 	c.closed.Store(true) // so a group change schedules no contact load
-	c.groupIDs.set(parseGroups(groupID))
+	c.groupIDs = func() groupSet { return parseGroups(groupID) }
 	c.members.on.Store(true)
 	connected(c)
 	event := func(env string) (bot.Received, bool) { return c.event(parse(t, env)) }
@@ -122,7 +122,7 @@ func TestUnlistedGroupIgnored(t *testing.T) {
 func TestIgnoredBounded(t *testing.T) {
 	logs := captureLogs(t)
 	c := newClient("x", allow.Policy{}, nil)
-	c.groupIDs.set(parseGroups("none"))
+	c.groupIDs = func() groupSet { return parseGroups("none") }
 	for i := range ignoredMax + 5 {
 		if !c.unlisted(strings.Repeat("g", i+1)) {
 			t.Fatal("listed")
@@ -143,7 +143,7 @@ func TestListedGroupsOnly(t *testing.T) {
 	f := newFake(t)
 	f.set("listGroups", twoGroups)
 	c := newClient(f.sock, allow.Parse(""), nil)
-	c.groupIDs.set(parseGroups(groupID))
+	c.groupIDs = func() groupSet { return parseGroups(groupID) }
 	c.names.refreshedAt = time.Now() // so loading names doesn't count
 	run(t, c, f)
 	ctx := context.Background()
@@ -266,7 +266,7 @@ func TestReportGroupsListed(t *testing.T) {
 		f := newFake(t)
 		f.set("listGroups", groups)
 		c := newClient(f.sock, allow.Parse("none"), nil)
-		c.groupIDs.set(parseGroups(ids))
+		c.groupIDs = func() groupSet { return parseGroups(ids) }
 		c.names.refreshedAt = time.Now()
 		run(t, c, f)
 		return c
@@ -309,9 +309,10 @@ func TestReportGroupsCapped(t *testing.T) {
 	}
 	f.set("listGroups", "["+strings.Join(gs, ",")+"]")
 	c := newClient(f.sock, allow.Parse("none"), nil)
-	c.groupIDs.set(parseGroups("g0="))
+	set := parseGroups("g0=")
+	c.groupIDs = func() groupSet { return set }
 	for i := 1; i < groupsShown+2; i++ {
-		c.groupIDs.get().ids[fmt.Sprintf("g%d=", i)] = true
+		set.ids[fmt.Sprintf("g%d=", i)] = true
 	}
 	c.report.Store(true)
 	run(t, c, f)

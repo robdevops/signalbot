@@ -75,13 +75,6 @@ type Reloader interface {
 	Reload()
 }
 
-// Reconfigurer is a Network with settings a reload applies
-// (config.Reloadable), such as who may DM the bot: ReadSettings reads them
-// again. It never blocks.
-type Reconfigurer interface {
-	ReadSettings()
-}
-
 // joined is several networks as one: each chat's calls go to the network
 // that owns it, and Run, Watch and WaitID go to all of them. Its Name,
 // BotName and Prompt are the first network's, and Caps what any of them
@@ -129,14 +122,6 @@ func (j *joined) Reload() {
 	for _, n := range j.all {
 		if r, ok := n.(Reloader); ok {
 			r.Reload()
-		}
-	}
-}
-
-func (j *joined) ReadSettings() {
-	for _, n := range j.all {
-		if r, ok := n.(Reconfigurer); ok {
-			r.ReadSettings()
 		}
 	}
 }

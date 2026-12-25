@@ -98,8 +98,8 @@ type feeds struct {
 	h      feature.Host
 	store  feature.Store
 	now    func() time.Time
-	again  *reruns    // with buttons: where a chart's post is kept for them
-	admins allow.Live // who may change a group's alerts: GROUP_ADMINS
+	again  *reruns             // with buttons: where a chart's post is kept for them
+	admins func() allow.Policy // who may change a group's alerts: GROUP_ADMINS
 
 	mu    sync.Mutex
 	doc   map[string]*feedState // by server
@@ -153,9 +153,7 @@ type feed struct {
 
 func newFeeds(h feature.Host, store feature.Store) *feeds {
 	fs := &feeds{h: h, store: store, now: time.Now, doc: map[string]*feedState{}, byCmd: map[string]*feed{}}
-	settings := func() error { fs.admins.Read(h.Env("GROUP_ADMINS", "")); return nil }
-	settings()
-	h.OnSettings(settings)
+	fs.admins = allow.Live(h.Env, "GROUP_ADMINS")
 	if _, err := store.Load(&fs.doc); err != nil || fs.doc == nil {
 		if err != nil {
 			logx.Warnf("MCP: the feeds' state can't be read, so they start afresh: %v", err)
@@ -430,7 +428,7 @@ func (fs *feeds) refusal(ctx context.Context, chat feature.Chat, user string) st
 		return ""
 	}
 	name := ""
-	if fs.admins.Allows(func() (bool, bool) {
+	if fs.admins().Allows(func() (bool, bool) {
 		gs, err := fs.h.Groups(ctx, user)
 		if err != nil {
 			logx.Ctx(ctx).Warnf("MCP: listing groups failed: %v", err)
@@ -448,7 +446,7 @@ func (fs *feeds) refusal(ctx context.Context, chat feature.Chat, user string) st
 	}, fs.h.IDs(user)...) {
 		return ""
 	}
-	who := fs.admins.Who()
+	who := fs.admins().Who()
 	if who == "" {
 		return "Changing this group's alerts isn't open to you."
 	}

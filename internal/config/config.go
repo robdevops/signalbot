@@ -20,23 +20,25 @@ const DefaultIntro = "hi, I'm *{name}*, your open source assistant running {mode
 	"Tools:\n{tools}\n\n{more}" +
 	"https://github.com/robdevops/signalbot/blob/main/README.md"
 
-// Config is the core's settings.
+// DefaultModel and DefaultReasoning are MODEL and MODEL_REASONING when unset.
+const (
+	DefaultModel     = "deepseek/deepseek-v4.1-flash-1214"
+	DefaultReasoning = "low"
+)
+
+// Config is the core's settings at startup.
 type Config struct {
-	APIURL         string  // MODEL_API_URL: the chat completions API's base URL
-	APIKey         string  // MODEL_API_KEY; "" sends none
-	NoModel        bool    // neither MODEL_API_URL nor MODEL_API_KEY is set: only commands are answered
-	Model          string  // MODEL: the model's ID at the API, such as "provider/model" on OpenRouter
-	Reasoning      string  // MODEL_REASONING: the reasoning effort, "none" to leave it out
-	SystemPrompt   string  // MODEL_SYSTEM_PROMPT: added to the built-in prompt
-	Intro          string  // INTRO
-	MaxConcurrency int     // MAX_CONCURRENCY: messages answered at once
-	HistoryMax     int     // HISTORY_MAX: most messages remembered per chat; when full, the older half goes
-	ToolLinger     int     // TOOL_LINGER_ROUNDS: replies a keyword tool group stays offered after one that matched or used it; 0 to HistoryMax
-	DailyBudget    float64 // DAILY_BUDGET: US dollars each chat (a group or a DM) may spend a day; 0 for no cap
-	DailyBudgetSet bool    // DAILY_BUDGET was given (validly), not the default
-	StateDir       string  // STATE_DIRECTORY's first directory, for the core's saved state; "" for the working directory
-	Version        string  // the bot's version, set by main
-	Test           *Test   // nil in production
+	APIURL         string // MODEL_API_URL: the chat completions API's base URL
+	APIKey         string // MODEL_API_KEY; "" sends none
+	NoModel        bool   // neither MODEL_API_URL nor MODEL_API_KEY is set: only commands are answered
+	Model          string // MODEL: the model's ID at the API, such as "provider/model" on OpenRouter
+	Reasoning      string // MODEL_REASONING: the reasoning effort, "none" to leave it out
+	MaxConcurrency int    // MAX_CONCURRENCY: messages answered at once
+	HistoryMax     int    // HISTORY_MAX: most messages remembered per chat; when full, the older half goes
+	ToolLinger     int    // TOOL_LINGER_ROUNDS: replies a keyword tool group stays offered after one that matched or used it; 0 to HistoryMax
+	StateDir       string // STATE_DIRECTORY's first directory, for the core's saved state; "" for the working directory
+	Version        string // the bot's version, set by main
+	Test           *Test  // nil in production
 }
 
 // Test is for tests only, and nil in production. A field left zero keeps
@@ -101,21 +103,6 @@ func number(key string, least, def int) int {
 	return def
 }
 
-// dollars is the setting key as dollars, 0 or more, else def, warned about
-// as number is; set reports whether a value was given.
-func dollars(key string, def float64) (n float64, set bool) {
-	v := Env(key, "")
-	if v == "" {
-		return def, false
-	}
-	n, err := parseDollars(key, v)
-	if err != nil {
-		logx.Warnf("%v; using %g", err, def)
-		return def, false
-	}
-	return n, true
-}
-
 // retired are settings that were renamed, by their new names; one still
 // set is warned about, as it does nothing now.
 var retired = []struct{ old, now string }{
@@ -136,12 +123,13 @@ func Load() *Config {
 	c := &Config{
 		APIURL:         strings.TrimRight(Env("MODEL_API_URL", ""), "/"),
 		APIKey:         Env("MODEL_API_KEY", ""),
+		Model:          Env("MODEL", DefaultModel),
+		Reasoning:      strings.ToLower(Env("MODEL_REASONING", DefaultReasoning)),
 		MaxConcurrency: number("MAX_CONCURRENCY", 1, 32),
 		HistoryMax:     number("HISTORY_MAX", 1, 10),
 		// 0 is allowed: offered only on a message that matches.
 		ToolLinger: number("TOOL_LINGER_ROUNDS", 0, 2),
 	}
-	c.readTunable()
 	// More than HISTORY_MAX can't help: by then the exchange that used it
 	// has left history, so the model doesn't know it was in use.
 	if c.ToolLinger > c.HistoryMax {
@@ -152,7 +140,6 @@ func Load() *Config {
 		c.ToolLinger = c.HistoryMax
 	}
 	c.StateDir = StateDir()
-	c.DailyBudget, c.DailyBudgetSet = dollars("DAILY_BUDGET", defaultBudget)
 	// A key alone is OpenRouter's; a URL alone is a provider that needs no
 	// key, such as a local one.
 	c.NoModel = c.APIURL == "" && c.APIKey == ""

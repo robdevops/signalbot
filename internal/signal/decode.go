@@ -527,7 +527,7 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 	msg.Name = cmp.Or(msg.Name, c.name(msg.Sender))
 	msg.Handle = cmp.Or(msg.Handle, c.username(msg.Sender, c.number(msg.Sender)))
 	var r bot.Ready
-	if msg.Chat.GroupID != "" && !c.groupIDs.has(msg.Chat.GroupID) {
+	if msg.Chat.GroupID != "" && !c.groupIDs().has(msg.Chat.GroupID) {
 		log.Infof("delivered message dropped: its group is not in SIGNAL_GROUP_IDS")
 		return bot.Ready{}, false
 	}
@@ -571,7 +571,7 @@ func (c *Client) Reachable(ctx context.Context, chat feature.Chat) bool {
 		c.loadNames(wait, &envelope{})
 		return c.dmAllowed(wait, chat.User, c.number(chat.User))
 	}
-	if !c.groupIDs.has(chat.GroupID) {
+	if !c.groupIDs().has(chat.GroupID) {
 		return false
 	}
 	var gs []group

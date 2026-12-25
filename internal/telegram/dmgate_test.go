@@ -38,7 +38,7 @@ func gated(t *testing.T, value string) (*fakeAPI, *Client) {
 	f := newFake(t)
 	f.set("getChatAdministrators", `[{"status":"creator","user":{"id":1111111,"first_name":"Alice"}}]`)
 	c := connected(f.client())
-	c.dm.Set(allow.Parse(value))
+	c.dm = func() allow.Policy { return allow.Parse(value) }
 	c.event(parse(t, `{"update_id":1,"message":{"message_id":1,`+fromB+`,`+inGroup+`,"text":"hi"}}`))
 	return f, c
 }
@@ -113,7 +113,7 @@ func TestDMReaderNeedsAVerdict(t *testing.T) {
 	if _, ok := c.event(parse(t, `{"update_id":5,"callback_query":{"id":"q1",`+fromA+`,"message":{"message_id":500,`+inDM+`,"date":1},"data":"x"}}`)); ok {
 		t.Fatal("a press with no verdict kept")
 	}
-	c.dm.Set(allow.Parse("admins telegram:1111111"))
+	c.dm = func() allow.Policy { return allow.Parse("admins telegram:1111111") }
 	if _, ok := c.event(parse(t, `{"update_id":5,"callback_query":{"id":"q2",`+fromA+`,"message":{"message_id":500,`+inDM+`,"date":1},"data":"x"}}`)); !ok {
 		t.Fatal("a listed ID's press")
 	}

@@ -628,7 +628,7 @@ func TestIntroLines(t *testing.T) {
 		"hi {more} bye":       "hi\n\nType one.\n\nType two.\n\nbye",
 		"hi\n\n\n\nbye{more}": "hi\n\nbye\n\nType one.\n\nType two.",
 	} {
-		h := start(t, options{cfg: func(c *config.Config) { c.Intro = intro }, features: func(b *Bot) {
+		h := start(t, options{cfg: func(c *config.Config) { t.Setenv("INTRO", intro) }, features: func(b *Bot) {
 			b.IntroLine("Type one.")
 			b.IntroLineDM("Type two.")
 		}})
@@ -1145,7 +1145,7 @@ func TestReact(t *testing.T) {
 // added to that chat's budget. The model is the bot's own.
 func TestCallAPICharged(t *testing.T) {
 	dir := t.TempDir()
-	h := start(t, options{cfg: func(c *config.Config) { c.DailyBudget, c.StateDir = 0.0015, dir }})
+	h := start(t, options{cfg: func(c *config.Config) { t.Setenv("DAILY_BUDGET", "0.0015"); c.StateDir = dir }})
 	alice := feature.Chat{User: "+15550000001"}
 	group := feature.Chat{GroupID: "Z3JvdXA="}
 	body := map[string]any{"model": "x/dearer", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}

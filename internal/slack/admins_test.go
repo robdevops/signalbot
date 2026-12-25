@@ -49,7 +49,7 @@ func TestDMDefaultAdmins(t *testing.T) {
 	f := newFake(t)
 	f.infos = map[string]string{alice: adminAlice}
 	c := connected(f.client(t))
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	if got := load(t, c.events(dmFrom(alice, 1))); got != "hi" {
 		t.Fatalf("Alice: %s", got)
 	}
@@ -98,7 +98,7 @@ func TestDMListed(t *testing.T) {
 		f := newFake(t)
 		f.infos = map[string]string{alice: adminAlice}
 		c := connected(f.client(t))
-		c.dm.Set(allow.Parse(tc.value))
+		c.dm = func() allow.Policy { return allow.Parse(tc.value) }
 		a, b := load(t, c.events(dmFrom(alice, 1))), load(t, c.events(dmFrom(bob, 2)))
 		if a != tc.alice || b != tc.bob {
 			t.Errorf("%q: Alice %s, Bob %s", tc.value, a, b)
@@ -116,7 +116,7 @@ func TestDMLookupFails(t *testing.T) {
 	f := newFake(t)
 	f.infos = map[string]string{alice: adminAlice}
 	c := connected(f.client(t))
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	f.fail("users.info", "internal_error")
 	if got := load(t, c.events(dmFrom(alice, 1))); got != "refused" {
 		t.Fatalf("got %s", got)
@@ -140,7 +140,7 @@ func TestDMOtherWorkspace(t *testing.T) {
 	}
 	c := connected(f.client(t))
 	c.team.Store([2]string{"T1", "E1"})
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	if a, b := load(t, c.events(dmFrom(alice, 1))), load(t, c.events(dmFrom(bob, 2))); a != "hi" || b != "refused" {
 		t.Fatalf("Alice %s, Bob %s", a, b)
 	}
@@ -157,7 +157,7 @@ func TestDMSlashCommand(t *testing.T) {
 	captureLogs(t)
 	f := newFake(t)
 	c := connected(f.client(t))
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	dm := envelope{Type: "slash_commands", EnvelopeID: "e1", Payload: json.RawMessage(`{"command":"/hello","channel_id":"D0BOBDM01","user_id":"UBOB00001"}`)}
 	if got := load(t, c.events(dm)); got != "refused" {
 		t.Fatalf("first: %s", got)
@@ -178,7 +178,7 @@ func TestDMReactionsAndPresses(t *testing.T) {
 	f := newFake(t)
 	f.infos = map[string]string{alice: adminAlice}
 	c := connected(f.client(t))
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	c.watch.Store(true)
 	c.mu.Lock()
 	c.noteIM(alice, "D0ALICEDM1")
@@ -218,7 +218,7 @@ func TestDeliveredToDM(t *testing.T) {
 	f := newFake(t)
 	f.infos = map[string]string{alice: adminAlice}
 	c := connected(f.client(t))
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	ctx := context.Background()
 	msg := feature.Message{Chat: feature.Chat{User: "slack:" + alice}, Sender: "slack:" + alice, Text: "hi"}
 	if _, ok := c.Delivered(ctx, msg); !ok {
@@ -241,7 +241,7 @@ func TestDeliveredToDM(t *testing.T) {
 	if strings.Count(l, "delivered message dropped: its sender may no longer DM the bot (SLACK_DM_USERS)\n") != 2 || strings.Contains(l, alice) || strings.Contains(l, "Alice") {
 		t.Fatalf("log %q", l)
 	}
-	c.dm.Set(allow.Parse(alice))
+	c.dm = func() allow.Policy { return allow.Parse(alice) }
 	if _, ok := c.Delivered(ctx, msg); !ok {
 		t.Fatal("dropped for a listed user")
 	}
@@ -258,7 +258,7 @@ func TestReachableDM(t *testing.T) {
 	for _, v := range []string{alice, "slack:" + alice, "all", "admins, " + alice} {
 		f := newFake(t)
 		c := connected(f.client(t))
-		c.dm.Set(allow.Parse(v))
+		c.dm = func() allow.Policy { return allow.Parse(v) }
 		if !c.Reachable(ctx, aliceDM) {
 			t.Fatalf("%q: Alice's DM", v)
 		}
@@ -269,12 +269,12 @@ func TestReachableDM(t *testing.T) {
 	f := newFake(t)
 	f.infos = map[string]string{alice: adminAlice}
 	c := connected(f.client(t))
-	c.dm.Set(allow.Parse("none"))
+	c.dm = func() allow.Policy { return allow.Parse("none") }
 	if c.Reachable(ctx, aliceDM) {
 		t.Fatal("none: Alice's DM")
 	}
 
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	if !c.Reachable(ctx, aliceDM) || !c.Reachable(ctx, aliceDM) || c.Reachable(ctx, feature.Chat{User: "slack:" + bob}) {
 		t.Fatal("by default, an admin's DM only")
 	}
@@ -418,7 +418,7 @@ func TestDMEditGated(t *testing.T) {
 	f := newFake(t)
 	f.infos = map[string]string{alice: adminAlice}
 	c := connected(f.client(t))
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	edit := func(user string) envelope {
 		return ev(fmt.Sprintf(`{"type":"message","subtype":"message_changed","channel":"D0%sDM","channel_type":"im","ts":"1700000001.000001",
 			"message":{"user":%q,"text":"hi again","ts":"1700000000.000001"},"previous_message":{"user":%q,"text":"hi","ts":"1700000000.000001"}}`, user[1:5], user, user))
@@ -441,7 +441,7 @@ func TestDMPass(t *testing.T) {
 	logs := captureLogs(t)
 	f := newFake(t)
 	c := connected(f.client(t))
-	c.dm.Set(allow.Parse("")) // admins: Alice isn't one, and a lookup decides
+	c.dm = func() allow.Policy { return allow.Parse("") } // admins: Alice isn't one, and a lookup decides
 	c.watch.Store(true)
 	holding := true
 	c.Watch(bot.Watch{Events: true, Passed: func(ch feature.Chat) bool { return holding && ch == feature.Chat{User: "slack:" + alice} }})

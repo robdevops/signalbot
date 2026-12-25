@@ -85,7 +85,7 @@ type savedFile struct {
 type notifier struct {
 	h        feature.Host
 	db       feature.Store
-	admins   allow.Live // who may change a group's feeds: GROUP_ADMINS
+	admins   func() allow.Policy // who may change a group's feeds: GROUP_ADMINS
 	interval time.Duration
 	client   *http.Client
 	now      func() time.Time
@@ -120,9 +120,7 @@ func register(h feature.Host, interval time.Duration, client *http.Client, now f
 	}
 	n := &notifier{h: h, db: db, interval: interval, client: client, now: now,
 		feeds: map[string]*feedState{}}
-	settings := func() error { n.admins.Read(h.Env("GROUP_ADMINS", "")); return nil }
-	settings()
-	h.OnSettings(settings)
+	n.admins = allow.Live(h.Env, "GROUP_ADMINS")
 	if err := n.load(); err != nil {
 		return nil, err
 	}
@@ -228,9 +226,9 @@ func answer(s string) feature.Action { return feature.Action{Answer: s} }
 // help is /rss help.
 func (n *notifier) help() string {
 	who := "anyone there"
-	if w := n.admins.Who(); w != "" {
+	if w := n.admins().Who(); w != "" {
 		who = "its " + w
-	} else if n.admins.None() {
+	} else if n.admins().None() {
 		who = "no one"
 	}
 	return "/rss follows RSS and Atom feeds here, such as podcasts, blogs or a project's releases: I post each new item " +
@@ -416,7 +414,7 @@ func (n *notifier) refusal(ctx context.Context, chat feature.Chat, user string) 
 		return ""
 	}
 	name := ""
-	if n.admins.Allows(func() (bool, bool) {
+	if n.admins().Allows(func() (bool, bool) {
 		gs, err := n.h.Groups(ctx, user)
 		if err != nil {
 			logx.Ctx(ctx).Warnf("RSS: listing groups failed: %v", err)
@@ -434,7 +432,7 @@ func (n *notifier) refusal(ctx context.Context, chat feature.Chat, user string) 
 	}, n.h.IDs(user)...) {
 		return ""
 	}
-	who := n.admins.Who()
+	who := n.admins().Who()
 	if who == "" {
 		return "Changing this group's RSS feeds isn't open to you."
 	}

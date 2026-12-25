@@ -76,7 +76,7 @@ type savedFile struct {
 // scheduler is every user's schedules, in the order they were made.
 type scheduler struct {
 	h     feature.Host
-	posts allow.Live // who may schedule posts in a group: SCHEDULE_ALLOWED_USERS
+	posts func() allow.Policy // who may schedule posts in a group: SCHEDULE_ALLOWED_USERS
 	db    feature.Store
 	loc   *time.Location
 	now   func() time.Time
@@ -97,9 +97,7 @@ func register(h feature.Host, loc *time.Location, now func() time.Time) error {
 		return fmt.Errorf("/schedule: %w", err)
 	}
 	s := &scheduler{h: h, db: db, loc: loc, now: now, last: map[string]int{}}
-	settings := func() error { s.posts.Read(h.Env("SCHEDULE_ALLOWED_USERS", "")); return nil }
-	settings()
-	h.OnSettings(settings)
+	s.posts = allow.Live(h.Env, "SCHEDULE_ALLOWED_USERS")
 	if err := s.load(); err != nil {
 		return err
 	}
@@ -353,7 +351,7 @@ func (s *scheduler) remove(ctx context.Context, e *entry) bool {
 // its admins or mods, the group asked of its network directly. err is a
 // lookup that failed, which leaves it false but decides nothing.
 func (s *scheduler) mayPost(ctx context.Context, user, group string) (ok bool, err error) {
-	ok = s.posts.Allows(func() (bool, bool) {
+	ok = s.posts().Allows(func() (bool, bool) {
 		var g feature.Group
 		g, _, err = s.h.Group(ctx, user, group)
 		return g.Admin, g.Mod
@@ -546,8 +544,8 @@ func (s *scheduler) add(ctx context.Context, m feature.Message, args string) str
 		if problem != "" {
 			return problem
 		}
-		if !s.posts.Allows(role(g), s.h.IDs(m.Sender)...) {
-			if who := s.posts.Who(); who != "" {
+		if !s.posts().Allows(role(g), s.h.IDs(m.Sender)...) {
+			if who := s.posts().Who(); who != "" {
 				return "Only " + g.Name + "'s " + who + " can schedule posts there."
 			}
 			return "Scheduling posts in groups isn't open to you."
@@ -743,7 +741,7 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 		switch g, ok := current[e.Group]; {
 		case e.Group == "":
 			b.WriteString(", here")
-		case ok && !s.posts.Allows(role(g), s.h.IDs(user)...):
+		case ok && !s.posts().Allows(role(g), s.h.IDs(user)...):
 			b.WriteString(", in " + cmp.Or(g.Name, e.GroupName) + " (not posting: you may no longer schedule posts there)")
 		case ok || current == nil || unsure[e.Group]:
 			b.WriteString(", in " + cmp.Or(g.Name, e.GroupName))

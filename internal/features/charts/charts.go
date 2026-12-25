@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -50,13 +49,12 @@ var (
 // clockPattern is a time of day: 18, 18:30, 6pm, 6:30 am.
 var clockPattern = regexp.MustCompile(`^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$`)
 
-// darkMode reads DARKMODE: off (the default; also false, no, 0 or light),
+// darkMode reads v, DARKMODE: off (the default; also false, no, 0 or light),
 // on (also true, yes, 1 or dark), or the hours charts are dark, such as
 // 18:00-6:00, 18-6 or 6pm-6am. Any other value is an error.
-func darkMode(h feature.Host) (darkHours, error) {
-	v := h.Env("DARKMODE", "off")
+func darkMode(v string) (darkHours, error) {
 	switch m := strings.ToLower(strings.TrimSpace(v)); m {
-	case "off", "false", "no", "0", "light":
+	case "", "off", "false", "no", "0", "light":
 		return never, nil
 	case "on", "true", "yes", "1", "dark":
 		return allDay, nil
@@ -117,20 +115,11 @@ func Register(h feature.Host) error {
 		logx.Infof("charts: off (CHARTS)")
 		return nil
 	}
-	var live atomic.Pointer[darkHours]
-	hours, err := darkMode(h)
-	if err != nil {
+	if _, err := darkMode(h.Env("DARKMODE", "")); err != nil {
 		logx.Warnf("%v; charts are light", err)
 	}
-	live.Store(&hours)
-	h.OnSettings(func() error {
-		hours, err := darkMode(h)
-		if err == nil {
-			live.Store(&hours)
-		}
-		return err
-	})
-	mode := func() darkHours { return *live.Load() }
+	h.OnSetting("DARKMODE", func(v string) error { _, err := darkMode(v); return err })
+	mode := func() darkHours { hours, _ := darkMode(h.Env("DARKMODE", "")); return hours }
 	h.OfferTools(feature.ToolGroup{
 		Names:    []string{"**charts**: line, pie"},
 		Listing:  "charts (" + chartTool + ", " + pieTool + ")",

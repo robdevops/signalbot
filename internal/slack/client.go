@@ -58,9 +58,9 @@ type Client struct {
 	team   atomic.Value // [2]string: the bot's workspace and any Enterprise Grid org, as auth.test says
 	app    atomic.Value // string: the bot's app ID, as users.info says for the bot
 
-	dm       allow.Live    // SLACK_DM_USERS: who may DM the bot
-	refused  allow.Refused // DMs SLACK_DM_USERS refuses, warned of once per sender
-	verdicts verdicts      // whether people are workspace admins, as users.info lately said
+	dm       func() allow.Policy // SLACK_DM_USERS: who may DM the bot
+	refused  allow.Refused       // DMs SLACK_DM_USERS refuses, warned of once per sender
+	verdicts verdicts            // whether people are workspace admins, as users.info lately said
 
 	watch    atomic.Bool                             // the core has an event hook
 	commands atomic.Pointer[[]bot.Command]           // the commands features registered, for the app manifest
@@ -110,11 +110,12 @@ func Check() error {
 // default the workspace's owners and admins. The bot answers anyone in
 // any channel it is in: the workspace's settings decide who can reach it.
 func New(test *config.Test) *Client {
-	dm := allow.Parse(config.Env("SLACK_DM_USERS", ""))
-	if dm.None() {
+	dm := allow.Live(config.Env, "SLACK_DM_USERS")
+	if dm().None() {
 		log.Warnf("DMs are off: SLACK_DM_USERS is none; the bot answers only in channels")
 	}
-	c := newClient(config.Env("SLACK_API_URL", "https://slack.com/api"), config.Env("SLACK_BOT_TOKEN", ""), config.Env("SLACK_APP_TOKEN", ""), config.StateDir(), dm, test)
+	c := newClient(config.Env("SLACK_API_URL", "https://slack.com/api"), config.Env("SLACK_BOT_TOKEN", ""), config.Env("SLACK_APP_TOKEN", ""), config.StateDir(), dm(), test)
+	c.dm = dm
 	c.previews = config.LinkPreviews()
 	return c
 }
@@ -125,7 +126,7 @@ func newClient(base, token, appToken, stateDir string, dm allow.Policy, test *co
 		people: map[string]string{}, handles: map[string]string{}, asking: map[string]bool{}, ims: map[string]string{}, imUser: map[string]string{},
 		chans: map[string]map[string]bool{}, left: map[string]bool{}, sent: map[string]bool{}, thread: map[string]string{}, blocks: map[string][]any{}, test: test,
 		refused: allow.Refused{Setting: "SLACK_DM_USERS", L: log}}
-	c.dm.Set(dm)
+	c.dm = func() allow.Policy { return dm }
 	return c
 }
 

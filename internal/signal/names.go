@@ -292,8 +292,12 @@ func (c *Client) loadNames(ctx context.Context, env *envelope) {
 	}
 }
 
-// Reload loads the contact list again (bot.Reloader).
-func (c *Client) Reload() { c.refreshSoon() }
+// Reload loads the contact list again, and takes up a changed
+// SIGNAL_GROUP_IDS (bot.Reloader).
+func (c *Client) Reload() {
+	c.refreshSoon()
+	c.regroup()
+}
 
 // refreshSoon loads the contact list as soon as the rate limit allows. A
 // burst of calls folds into one load and one timer.

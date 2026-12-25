@@ -77,7 +77,7 @@ func TestApplyModel(t *testing.T) {
 	if r["model"] != "test/test-model" || !strings.Contains(system(r), "\nBe brief.\n") {
 		t.Fatalf("model %v, system %q", r["model"], system(r))
 	}
-	if err := h.apply(map[string]string{}); err == nil {
+	if err := h.apply(map[string]string{"MODEL": "test/unknown"}); err == nil {
 		t.Fatal("the unknown model wasn't tried again")
 	}
 	if err := h.apply(map[string]string{"MODEL": "test/other-model"}); err != nil {
@@ -92,10 +92,11 @@ func TestApplyModel(t *testing.T) {
 // A reload changes, ends and starts the daily budget; what was spent under
 // a cap still counts under the next. One that isn't a number changes nothing.
 func TestApplyBudget(t *testing.T) {
-	h := tunable(t, options{cfg: func(c *config.Config) { c.DailyBudget = 5 }})
+	h := tunable(t, options{cfg: func(*config.Config) { t.Setenv("DAILY_BUDGET", "5") }})
+	limit := func() float64 { _, n, _ := h.b.spending().usage(aliceID); return n }
 	h.ask(dm("question 3")) // costs 0.001
 	set := func(v string) error { return h.apply(map[string]string{"DAILY_BUDGET": v}) }
-	if err := set("lots"); err == nil || h.b.spending() == nil || h.b.spending().limit != 5 {
+	if err := set("lots"); err == nil || h.b.spending() == nil || limit() != 5 {
 		t.Fatalf("a bad budget: %v", err)
 	}
 	if err := set("0"); err != nil || h.b.spending() != nil {
@@ -111,37 +112,37 @@ func TestApplyBudget(t *testing.T) {
 	if len(h.requests()) != n {
 		t.Fatal("a chat over the new budget was answered")
 	}
-	if err := set("2"); err != nil || h.b.spending().limit != 2 {
+	if err := set("2"); err != nil || limit() != 2 {
 		t.Fatalf("raised: %v", err)
 	}
 	h.ask(dm("question 6"))
 
 	h = tunable(t, options{}) // no cap at startup
-	if err := set("3"); err != nil || h.b.spending() == nil || h.b.spending().limit != 3 {
+	if err := set("3"); err != nil || h.b.spending() == nil || limit() != 3 {
 		t.Fatalf("a first budget: %v", err)
 	}
 }
 
-// Networks and features read theirs; a feature's error is returned, and
-// the rest still run. A tool group that is off isn't offered.
-func TestApplyReachesNetworksAndFeatures(t *testing.T) {
-	a, z := &stubNet{name: "a"}, &stubNet{name: "z"}
-	b := &Bot{net: Join(a, z)}
-	b.tuned.Store(&tuned{Config: &config.Config{}})
+// A feature is asked about a changed setting alone; one it can't use stays
+// as it was, and the rest still change. A tool group that is off isn't offered.
+func TestApplyAsksFeatures(t *testing.T) {
+	b := &Bot{takes: map[string]func(string) error{}}
 	for _, k := range config.Reloadable {
 		t.Setenv(k, "")
 	}
-	ran := 0
-	b.OnSettings(func() error { ran++; return errors.New("X is odd") })
-	b.OnSettings(func() error { ran++; return nil })
-	if err := b.Apply(nil); err == nil || err.Error() != "X is odd" {
+	var asked []string
+	b.OnSetting("DARKMODE", func(v string) error { asked = append(asked, v); return errors.New("X is odd") })
+	b.OnSetting("IMAGE_QUALITY", func(v string) error { asked = append(asked, v); return nil })
+	b.OnSetting("IMAGE_MODEL", func(v string) error { t.Error("asked about one that didn't change"); return nil })
+	set := map[string]string{"DARKMODE": "odd", "IMAGE_QUALITY": "low", "IMAGE_MODEL": ""}
+	if err := b.Apply(set); err == nil || err.Error() != "X is odd" {
 		t.Errorf("error %v", err)
 	}
-	if !slices.Equal(a.got(), []string{"settings"}) || !slices.Equal(z.got(), []string{"settings"}) || ran != 2 {
-		t.Errorf("a %q, z %q, hooks %d", a.got(), z.got(), ran)
+	if !slices.Equal(asked, []string{"odd", "low"}) || config.Env("DARKMODE", "") != "" || config.Env("IMAGE_QUALITY", "") != "low" {
+		t.Errorf("asked %q, now %v", asked, config.Current())
 	}
 	b.closing.Store(true)
-	if b.Apply(nil) == nil || ran != 2 {
+	if b.Apply(set) == nil || len(asked) != 2 {
 		t.Error("applied while stopping")
 	}
 

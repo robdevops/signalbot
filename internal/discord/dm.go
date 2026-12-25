@@ -6,7 +6,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/robdevops/signalbot/internal/config"
 	"github.com/robdevops/signalbot/internal/feature"
 )
 
@@ -49,10 +48,10 @@ func rank(p uint64) (admin, mod bool) {
 // admins and mods may not, or their verdict is still fresh. known is false
 // when a lookup is needed.
 func (c *Client) dmDecided(uid string) (ok, known bool) {
-	if c.dm.Listed(prefix + uid) {
+	if c.dm().Listed(prefix + uid) {
 		return true, true
 	}
-	if !c.dm.Roles() {
+	if !c.dm().Roles() {
 		return false, true
 	}
 	c.mu.Lock()
@@ -61,7 +60,7 @@ func (c *Client) dmDecided(uid string) (ok, known bool) {
 	if !fresh || time.Since(v.at) >= verdictTTL {
 		return false, false
 	}
-	return c.dm.Allows(func() (bool, bool) { return v.admin, v.mod }), true
+	return c.dm().Allows(func() (bool, bool) { return v.admin, v.mod }), true
 }
 
 // mayDM reports whether uid may DM the bot: listed, or, as
@@ -76,7 +75,7 @@ func (c *Client) mayDM(ctx context.Context, uid string) bool {
 	gen := c.forgets
 	c.mu.Unlock()
 	admin, mod, err := c.serverRoles(ctx, uid)
-	ok := c.dm.Allows(func() (bool, bool) { return admin, mod })
+	ok := c.dm().Allows(func() (bool, bool) { return admin, mod })
 	switch {
 	case err == nil:
 		c.keepVerdict(uid, verdict{admin: admin, mod: mod, at: time.Now()}, gen)
@@ -159,11 +158,4 @@ func (c *Client) keepVerdict(uid string, v verdict, gen uint64) {
 func (c *Client) forgetVerdicts() {
 	clear(c.verdicts)
 	c.forgets++
-}
-
-// ReadSettings reads DISCORD_DM_USERS again (bot.Reconfigurer).
-func (c *Client) ReadSettings() {
-	if c.dm.Read(config.Env("DISCORD_DM_USERS", "")) {
-		log.Noticef("who may DM the bot is now: %s", c.dm.Get())
-	}
 }

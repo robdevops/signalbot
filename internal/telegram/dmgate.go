@@ -7,7 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/robdevops/signalbot/internal/config"
 	"github.com/robdevops/signalbot/internal/feature"
 )
 
@@ -37,10 +36,10 @@ type verdict struct {
 // role could allow them (no "admins": Telegram has no mods); else a
 // verdict from the last 10 minutes.
 func (c *Client) dmKnown(user string) (ok, known bool) {
-	if c.dm.Listed(user) {
+	if c.dm().Listed(user) {
 		return true, true
 	}
-	if !c.dm.Roles() || !c.dm.Get().Admins {
+	if !c.dm().Roles() || !c.dm().Admins {
 		return false, true
 	}
 	c.mu.Lock()
@@ -214,11 +213,4 @@ func (c *Client) adminChanged(u *memberUpd) {
 func (c *Client) forgetNoes() {
 	c.forgot++
 	maps.DeleteFunc(c.dmOK, func(_ string, v verdict) bool { return !v.ok })
-}
-
-// ReadSettings reads TELEGRAM_DM_USERS again (bot.Reconfigurer).
-func (c *Client) ReadSettings() {
-	if c.dm.Read(config.Env("TELEGRAM_DM_USERS", "")) {
-		log.Noticef("who may DM the bot is now: %s", c.dm.Get())
-	}
 }

@@ -791,6 +791,10 @@ func (c *Client) Check(ctx context.Context) (Caps, error) {
 	return unknown, fmt.Errorf("MODEL is %q, but OpenRouter has no model with that ID; if it's a typo, replies will fail", c.model)
 }
 
+// Model and Reasoning are the model's ID and reasoning effort.
+func (c *Client) Model() string     { return c.model }
+func (c *Client) Reasoning() string { return c.reasoning }
+
 // With is a client of the same API for another model, or the same one, at
 // reasoning. For another model, Check it before it is used; c isn't
 // changed.

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/robdevops/signalbot/internal/config"
 	"github.com/robdevops/signalbot/internal/kit/logx"
 	"github.com/robdevops/signalbot/internal/kit/state"
 )
@@ -19,7 +20,6 @@ import (
 type budget struct {
 	mu    sync.Mutex
 	doc   *state.Doc
-	limit float64
 	now   func() time.Time
 	day   string            // today, "2006-01-02", local time
 	chats map[string]*spend // by hashed chat key
@@ -41,8 +41,8 @@ const budgetName = state.Reserved
 
 // newBudget loads today's spend from dir's budget.json, if it has one for
 // today; a file it can't read starts the day afresh, with a warning.
-func newBudget(dir string, limit float64, now func() time.Time) *budget {
-	b := &budget{doc: state.Open(state.Dir(dir), budgetName), limit: limit, now: now, chats: map[string]*spend{}}
+func newBudget(dir string, now func() time.Time) *budget {
+	b := &budget{doc: state.Open(state.Dir(dir), budgetName), now: now, chats: map[string]*spend{}}
 	b.day = b.today()
 	var f budgetFile
 	switch found, err := b.doc.Load(&f); {
@@ -52,23 +52,6 @@ func newBudget(dir string, limit float64, now func() time.Time) *budget {
 		b.chats = f.Chats
 	}
 	return b
-}
-
-// setLimit makes limit, in dollars, the cap; 0 for none.
-func (b *budget) setLimit(limit float64) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.limit = limit
-}
-
-// caps reports whether there is a cap now; a nil budget has none.
-func (b *budget) caps() bool {
-	if b == nil {
-		return false
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.limit > 0
 }
 
 func (b *budget) today() string { return b.now().In(time.Local).Format(time.DateOnly) }
@@ -102,7 +85,8 @@ func (b *budget) over(key string) (over bool, left time.Duration) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.roll()
-	if s := b.of(key, false); s == nil || s.Spent < b.limit {
+	limit, _ := config.DailyBudget()
+	if s := b.of(key, false); s == nil || limit == 0 || s.Spent < limit {
 		return false, 0
 	}
 	return true, b.untilMidnight()
@@ -124,7 +108,8 @@ func (b *budget) usage(key string) (spent, limit float64, resets time.Duration) 
 	if s := b.of(key, false); s != nil {
 		spent = s.Spent
 	}
-	return spent, b.limit, b.untilMidnight()
+	limit, _ = config.DailyBudget()
+	return spent, limit, b.untilMidnight()
 }
 
 // markTold records that the chat was told it is over its limit, and

@@ -110,7 +110,7 @@ type Bot struct {
 	sends      atomic.Int64 // pending refs made, each its own
 	cfg        *config.Config
 	net        Network
-	tuned      atomic.Pointer[tuned] // what a reload may change (settings.go)
+	client     atomic.Pointer[model.Client] // the model's; ai gives it
 	chats      *chats.Store[Received]
 	timers     *timers.Timers
 	slots      chan struct{} // one per chat being worked on
@@ -125,7 +125,7 @@ type Bot struct {
 	// the run when the API rejects a request carrying it; audio goes with
 	// files.
 	images, audio, files, callsTools atomic.Bool
-	daily                            atomic.Pointer[budget] // nil until there is a cap; spending says whether there is one now
+	budget                           *budget // nil if the API reports no costs; spending says whether there is a cap now
 
 	// The hooks and tool groups, in feature order. Features register them
 	// before Run.
@@ -142,11 +142,11 @@ type Bot struct {
 	events     []func(context.Context, feature.Event) string
 	presses    []func(context.Context, feature.Press) (string, bool)
 	reloads    []func(context.Context)
-	settings   []func() error    // OnSettings's
-	applying   sync.Mutex        // held by Apply
-	pass       feature.PassHooks // OnPassed's; Passed nil: none
-	now        func() time.Time  // the clock history and the budget go by
-	keys       *keyboards        // each DM's reply keyboard
+	takes      map[string]func(value string) error // OnSetting's
+	applying   sync.Mutex                          // held by Apply
+	pass       feature.PassHooks                   // OnPassed's; Passed nil: none
+	now        func() time.Time                    // the clock history and the budget go by
+	keys       *keyboards                          // each DM's reply keyboard
 }
 
 // New makes the bot on net and reads what the model can do, so features
@@ -158,18 +158,19 @@ func New(ctx context.Context, cfg *config.Config, net Network) *Bot {
 	b.chats = chats.New(cfg.HistoryMax, b.work, b.spawn)
 	b.chats.SetEvicted(func(r Received) { b.dropped(r, errMadeRoom) })
 	b.timerCtx, b.stopTimers = context.WithCancel(ctx)
-	b.tuned.Store(&tuned{Config: cfg})
+	b.takes = map[string]func(string) error{"DAILY_BUDGET": func(v string) error { _, err := config.Dollars(v); return err }}
 	if cfg.NoModel {
 		logx.Warnf("no model: set MODEL_API_KEY (or MODEL_API_URL for a provider that needs no key); until then only commands are answered")
 		return b
 	}
 	ai := model.New(cfg)
-	b.setModel(tuned{cfg, ai}, ai.Capabilities(ctx))
+	b.setModel(ai, ai.Capabilities(ctx))
+	b.takes["MODEL"], b.takes["MODEL_REASONING"] = b.takeModel, b.takeReasoning
 	if cfg.Test != nil && cfg.Test.Now != nil {
 		b.now = cfg.Test.Now
 		b.chats.SetClock(b.now)
 	}
-	b.setBudget(cfg)
+	b.openBudget()
 	return b
 }
 

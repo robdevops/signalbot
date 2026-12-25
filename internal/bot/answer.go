@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/robdevops/signalbot/internal/chats"
+	"github.com/robdevops/signalbot/internal/config"
 	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/logx"
 	"github.com/robdevops/signalbot/internal/kit/txt"
@@ -473,7 +474,7 @@ func (b *Bot) system(chat feature.Chat, offered []int) string {
 			p += "\n" + s
 		}
 	}
-	if own := b.tuned.Load().SystemPrompt; own != "" {
+	if own := config.Env("MODEL_SYSTEM_PROMPT", ""); own != "" {
 		p += "\n" + own
 	}
 	// The date near the end, so the prompt before it stays the same for
@@ -490,10 +491,9 @@ func (b *Bot) system(chat feature.Chat, offered []int) string {
 func (b *Bot) intro(dm bool) string { return b.introOn(b.net, dm) }
 
 func (b *Bot) introOn(net Network, dm bool) string {
-	set := b.tuned.Load()
-	model := set.Model[strings.LastIndex(set.Model, "/")+1:] // without the provider
-	if set.ai == nil {
-		model = "no model"
+	model := "no model"
+	if ai := b.ai(); ai != nil {
+		model = ai.Model()[strings.LastIndex(ai.Model(), "/")+1:] // without the provider
 	}
 	var lines []string
 	for _, l := range b.introLines {
@@ -503,7 +503,7 @@ func (b *Bot) introOn(net Network, dm bool) string {
 	}
 	more := "\n\n" + strings.Join(lines, "\n\n") + "\n\n" // each feature line padded with blank lines
 	s := strings.NewReplacer("{name}", net.BotName(), "{model}", model, "{more}", more,
-		"{tools}", cmp.Or(strings.Join(b.toolNames(false), "\n\n"), "none")).Replace(set.Intro)
+		"{tools}", cmp.Or(strings.Join(b.toolNames(false), "\n\n"), "none")).Replace(config.Env("INTRO", config.DefaultIntro))
 	s = lineEnds.ReplaceAllString(s, "\n")
 	return strings.TrimSpace(blankLines.ReplaceAllString(s, "\n\n")) // never two blank lines in a row
 }

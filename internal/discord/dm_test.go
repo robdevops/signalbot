@@ -42,7 +42,7 @@ func TestDMAdminsAndMods(t *testing.T) {
 	logs := captureLogs(t)
 	f := newFake(t)
 	c := groupsClient(f)
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	setRole(c, "8192") // MANAGE_MESSAGES: Bob is a mod
 
 	if tryLoad(t, one(t, c.events("MESSAGE_CREATE", dmFrom(alice, "secret words")))) {
@@ -69,7 +69,7 @@ func TestDMAdminsAndMods(t *testing.T) {
 
 	// Only admins: Bob, a mod, isn't one; Alice is, once she owns the
 	// server, which is asked again.
-	c.dm.Set(allow.Parse("admins"))
+	c.dm = func() allow.Policy { return allow.Parse("admins") }
 	if rs := c.events("MESSAGE_CREATE", dmFrom(bob, "hi")); len(rs) != 0 {
 		t.Fatalf("Bob, only a mod: %+v", rs)
 	}
@@ -83,7 +83,7 @@ func TestDMAdminsAndMods(t *testing.T) {
 	if !tryLoad(t, one(t, c.events("MESSAGE_CREATE", dmFrom(bob, "hi")))) {
 		t.Fatal("Bob, with Manage Server, refused")
 	}
-	c.dm.Set(allow.Parse("mods"))
+	c.dm = func() allow.Policy { return allow.Parse("mods") }
 	if ok, known := c.dmDecided(bob); !known || ok {
 		t.Fatalf("Bob, with Manage Server, a mod: %v %v", ok, known)
 	}
@@ -95,16 +95,16 @@ func TestDMListed(t *testing.T) {
 	f := newFake(t)
 	c := groupsClient(f)
 	for _, v := range []string{alice, prefix + alice, "none " + alice, "all"} {
-		c.dm.Set(allow.Parse(v))
+		c.dm = func() allow.Policy { return allow.Parse(v) }
 		if !tryLoad(t, one(t, c.events("MESSAGE_CREATE", dmFrom(alice, "hi")))) {
 			t.Fatalf("%q: Alice refused", v)
 		}
 	}
-	c.dm.Set(allow.Parse(alice))
+	c.dm = func() allow.Policy { return allow.Parse(alice) }
 	if rs := c.events("MESSAGE_CREATE", dmFrom(bob, "hi")); len(rs) != 0 {
 		t.Fatalf("Bob, not listed: %+v", rs)
 	}
-	c.dm.Set(allow.Parse("none"))
+	c.dm = func() allow.Policy { return allow.Parse("none") }
 	if rs := c.events("MESSAGE_CREATE", dmFrom(alice, "hi")); len(rs) != 0 {
 		t.Fatalf("none: %+v", rs)
 	}
@@ -123,7 +123,7 @@ func TestDMLookupFails(t *testing.T) {
 	logs := captureLogs(t)
 	f := newFake(t)
 	c := groupsClient(f)
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	setRole(c, "8192")
 	f.errs[bobGet] = []int{500}
 	if tryLoad(t, one(t, c.events("MESSAGE_CREATE", dmFrom(bob, "hi")))) {
@@ -142,7 +142,7 @@ func TestDMLookupFails(t *testing.T) {
 func TestDMReactionsAndPresses(t *testing.T) {
 	f := newFake(t)
 	c := groupsClient(f)
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	setRole(c, "8192")
 	c.Watch(bot.Watch{Events: true})
 	react := func() []bot.Received {
@@ -176,7 +176,7 @@ func TestDMReactionsAndPresses(t *testing.T) {
 func TestDMSlashCommandRefused(t *testing.T) {
 	f := newFake(t)
 	c := groupsClient(f)
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	cmd := func(n string) []bot.Received {
 		return c.events("INTERACTION_CREATE", json.RawMessage(`{"id":"125000000000000000`+n+`","application_id":"app1","type":2,"token":"t`+n+`",`+inDM+
 			`,"user":{"id":"`+alice+`","username":"alice"},"data":{"name":"hello","type":1}}`))
@@ -207,7 +207,7 @@ func TestDeliveredDM(t *testing.T) {
 	logs := captureLogs(t)
 	f := newFake(t)
 	c := groupsClient(f)
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	setRole(c, "8192")
 	deliver := func() bool {
 		_, ok := c.Delivered(context.Background(), feature.Message{Chat: feature.Chat{User: prefix + bob}, Sender: prefix + bob, Text: "hello"})
@@ -262,7 +262,7 @@ func TestGroupsAdminMod(t *testing.T) {
 func TestDMVerdictForgottenMidLookup(t *testing.T) {
 	f := newFake(t)
 	c := groupsClient(f)
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	c.mu.Lock()
 	gen := c.forgets
 	c.mu.Unlock()
@@ -284,7 +284,7 @@ func TestDMVerdictForgottenMidLookup(t *testing.T) {
 func TestDMRefusedNotKept(t *testing.T) {
 	f := newFake(t)
 	c := groupsClient(f)
-	c.dm.Set(allow.Parse(bob))
+	c.dm = func() allow.Policy { return allow.Parse(bob) }
 	if rs := c.events("MESSAGE_CREATE", dmFrom(alice, "hi")); len(rs) != 0 {
 		t.Fatalf("Alice, not listed: %+v", rs)
 	}
@@ -305,7 +305,7 @@ func TestReachableDM(t *testing.T) {
 	f := newFake(t)
 	c := groupsClient(f)
 	for _, v := range []string{alice, "all"} {
-		c.dm.Set(allow.Parse(v))
+		c.dm = func() allow.Policy { return allow.Parse(v) }
 		if !c.Reachable(ctx, feature.Chat{User: prefix + alice}) {
 			t.Fatalf("%q: Alice's DM", v)
 		}
@@ -313,12 +313,12 @@ func TestReachableDM(t *testing.T) {
 	if r := f.routes(); len(r) != 0 {
 		t.Fatalf("looked up %v", r)
 	}
-	c.dm.Set(allow.Parse("none"))
+	c.dm = func() allow.Policy { return allow.Parse("none") }
 	if c.Reachable(ctx, feature.Chat{User: prefix + alice}) {
 		t.Fatal("none: Alice's DM")
 	}
 
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	setRole(c, "8192") // Bob is a mod
 	if !c.Reachable(ctx, feature.Chat{User: prefix + bob}) || c.Reachable(ctx, feature.Chat{User: prefix + alice}) {
 		t.Fatal("by default, a mod's DM only")
@@ -329,7 +329,7 @@ func TestReachableDM(t *testing.T) {
 	}
 
 	c = groupsClient(f)
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	setRole(c, "8192")
 	f.errs[bobGet] = []int{500}
 	if c.Reachable(ctx, feature.Chat{User: prefix + bob}) {
@@ -347,7 +347,7 @@ func TestDMPass(t *testing.T) {
 	logs := captureLogs(t)
 	f := newFake(t)
 	c := groupsClient(f)
-	c.dm.Set(allow.Parse("none"))
+	c.dm = func() allow.Policy { return allow.Parse("none") }
 	holding := true
 	c.Watch(bot.Watch{Events: true, Passed: func(ch feature.Chat) bool { return holding && ch == feature.Chat{User: prefix + bob} }})
 	if m := load(t, one(t, c.events("MESSAGE_CREATE", dmFrom(bob, "/story")))); !m.Pass || !m.Addressed || m.Chat.User != prefix+bob {
@@ -390,7 +390,7 @@ func TestDMPass(t *testing.T) {
 	}
 
 	// Decided in the slot: Alice is neither admin nor mod.
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	c.Watch(bot.Watch{Passed: func(ch feature.Chat) bool { return ch == feature.Chat{User: prefix + alice} }})
 	if m := load(t, one(t, c.events("MESSAGE_CREATE", dmFrom(alice, "/story")))); !m.Pass {
 		t.Fatalf("a DM passed in the slot %+v", m)

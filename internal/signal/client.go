@@ -66,13 +66,14 @@ type rpcMsg struct {
 // Client is a JSON-RPC client for a signal-cli daemon socket.
 type Client struct {
 	addr         string
-	account      string        // SIGNAL_ACCOUNT: the number or ACI every request names, or "" for signal-cli's only one
-	dm           allow.Live    // who may DM the bot (SIGNAL_DM_USERS)
-	groupIDs     liveGroups    // the groups the bot answers in (SIGNAL_GROUP_IDS)
-	ignored      ignored       // the unlisted groups a message was ignored in, logged once each
-	refused      allow.Refused // the senders a DM was refused from, logged once each
-	report       atomic.Bool   // the groups the bot is in are yet to be logged this run
-	verdicts     verdicts      // whether a DM's sender is a group admin, lately asked
+	account      string              // SIGNAL_ACCOUNT: the number or ACI every request names, or "" for signal-cli's only one
+	dm           func() allow.Policy // who may DM the bot (SIGNAL_DM_USERS)
+	groupIDs     func() groupSet     // the groups the bot answers in now (SIGNAL_GROUP_IDS)
+	grouped      string              // the SIGNAL_GROUP_IDS regroup last saw
+	ignored      ignored             // the unlisted groups a message was ignored in, logged once each
+	refused      allow.Refused       // the senders a DM was refused from, logged once each
+	report       atomic.Bool         // the groups the bot is in are yet to be logged this run
+	verdicts     verdicts            // whether a DM's sender is a group admin, lately asked
 	typingEvery  time.Duration
 	writeTimeout time.Duration // writeTimeout; a test's shorter
 	backoff      time.Duration // the first wait before reconnecting; a test's shorter
@@ -101,21 +102,22 @@ type Client struct {
 // SIGNAL_ACCOUNT, the number or ACI the bot uses when signal-cli serves several.
 func New(test *config.Test) *Client {
 	addr := config.Env("SIGNALCLI_SOCKET", "127.0.0.1:7583")
-	dm := allow.Parse(config.Env("SIGNAL_DM_USERS", ""))
-	if dm.None() {
+	c := newClient(addr, allow.Policy{}, test)
+	c.dm = allow.Live(config.Env, "SIGNAL_DM_USERS")
+	if c.dm().None() {
 		log.Warnf("DMs are off: SIGNAL_DM_USERS is none; the bot answers only in groups")
 	}
-	c := newClient(addr, dm, test)
 	c.account = strings.TrimSpace(config.Env("SIGNAL_ACCOUNT", ""))
-	c.groupIDs.set(parseGroups(config.Env("SIGNAL_GROUP_IDS", "all")))
+	c.groupIDs = func() groupSet { return parseGroups(config.Env("SIGNAL_GROUP_IDS", "")) }
+	c.grouped = config.Env("SIGNAL_GROUP_IDS", "")
 	c.stickers.open(state.Open(state.Dir(config.Env("STATE_DIRECTORY", "")), state.SignalStickers))
 	c.report.Store(true) // once connected, the groups it is in
 	switch {
-	case c.groupIDs.get().all: // once connected, it warns, with the line to set
-	case len(c.groupIDs.get().ids) == 0:
+	case c.groupIDs().all: // once connected, it warns, with the line to set
+	case len(c.groupIDs().ids) == 0:
 		log.Warnf("groups are off: SIGNAL_GROUP_IDS is none; the bot answers only in DMs")
 	default:
-		log.Noticef("groups: answering in %d listed in SIGNAL_GROUP_IDS, and ignoring any other", len(c.groupIDs.get().ids))
+		log.Noticef("groups: answering in %d listed in SIGNAL_GROUP_IDS, and ignoring any other", len(c.groupIDs().ids))
 	}
 	return c
 }
@@ -124,8 +126,8 @@ func New(test *config.Test) *Client {
 func newClient(addr string, dm allow.Policy, test *config.Test) *Client {
 	c := &Client{addr: addr, typingEvery: 10 * time.Second, writeTimeout: writeTimeout, backoff: time.Second, pending: map[string]chan *rpcMsg{},
 		known: make(chan struct{}), refused: allow.Refused{Setting: "SIGNAL_DM_USERS", L: log}, test: test}
-	c.dm.Set(dm)
-	c.groupIDs.set(groupSet{all: true})
+	c.dm = func() allow.Policy { return dm }
+	c.groupIDs = func() groupSet { return groupSet{all: true} }
 	c.members.c = c
 	c.names.byID, c.names.numbers, c.names.minRefresh = map[string]rankedName{}, map[string]string{}, 15*time.Second
 	if test != nil && test.ReloadGap > 0 {
@@ -540,8 +542,9 @@ func (c *Client) groups(ctx context.Context, user string) ([]group, error) {
 	if err := c.call(ctx, "listGroups", nil, &gs); err != nil {
 		return nil, err
 	}
+	ids := c.groupIDs()
 	return slices.DeleteFunc(gs, func(g group) bool {
-		return !g.IsMember || g.ID == "" || !c.groupIDs.has(g.ID) || !slices.ContainsFunc(g.Members, func(m member) bool { return is(user, m.UUID, m.Number) })
+		return !g.IsMember || g.ID == "" || !ids.has(g.ID) || !slices.ContainsFunc(g.Members, func(m member) bool { return is(user, m.UUID, m.Number) })
 	}), nil
 }
 

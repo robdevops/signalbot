@@ -48,6 +48,12 @@ func Parse(value string) Policy {
 	return p
 }
 
+// Live is who the setting key lets, read with env at each use, so a reload's
+// change counts at once.
+func Live(env func(key, def string) string, key string) func() Policy {
+	return func() Policy { return Parse(env(key, "")) }
+}
+
 var (
 	snowflake = regexp.MustCompile(`^[0-9]{17,20}$`)       // a Discord ID; Telegram's are shorter
 	slackUser = regexp.MustCompile(`^[UW][A-Z0-9]{8,20}$`) // a Slack member ID

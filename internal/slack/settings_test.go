@@ -1,22 +1,17 @@
 package slack
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // A reload's SLACK_DM_USERS decides who may DM the bot from then on.
-func TestReadSettings(t *testing.T) {
-	logs := captureLogs(t)
+func TestReloadedDMUsers(t *testing.T) {
+	captureLogs(t)
 	t.Setenv("SLACK_DM_USERS", "none")
 	c := New(nil)
-	c.ReadSettings()
-	if !c.dm.None() || strings.Contains(logs.String(), "is now: ") {
-		t.Fatalf("before: %s, logs %s", c.dm.Get(), logs)
+	if !c.dm().None() {
+		t.Error("before: not none")
 	}
 	t.Setenv("SLACK_DM_USERS", "all")
-	c.ReadSettings()
-	if !c.dm.Get().All || !strings.Contains(logs.String(), "who may DM the bot is now: ") {
-		t.Errorf("after: %s, logs %s", c.dm.Get(), logs)
+	if !c.dm().All {
+		t.Error("after: not all")
 	}
 }

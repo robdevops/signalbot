@@ -30,13 +30,13 @@ type Client struct {
 	token    string // never logged: scrub every error
 	previews bool   // links in its messages previewed: LINK_PREVIEWS
 	http     *http.Client
-	backoff  time.Duration // the first wait after a dropped session; a test's shorter
-	fatal    time.Duration // the wait after Discord refuses the token or the intents
-	typing   time.Duration // how often Typing is renewed; Discord's lasts 10s
-	pending  time.Duration // how long a slash command's "thinking…" waits for a reply
-	settle   time.Duration // how long the startup line of servers waits for READY's guilds
-	dm       allow.Live    // who may DM the bot: DISCORD_DM_USERS
-	refused  allow.Refused // DMs DISCORD_DM_USERS refuses, warned of once per sender
+	backoff  time.Duration       // the first wait after a dropped session; a test's shorter
+	fatal    time.Duration       // the wait after Discord refuses the token or the intents
+	typing   time.Duration       // how often Typing is renewed; Discord's lasts 10s
+	pending  time.Duration       // how long a slash command's "thinking…" waits for a reply
+	settle   time.Duration       // how long the startup line of servers waits for READY's guilds
+	dm       func() allow.Policy // who may DM the bot: DISCORD_DM_USERS
+	refused  allow.Refused       // DMs DISCORD_DM_USERS refuses, warned of once per sender
 
 	self       atomic.Value // string: the bot's user ID
 	username   atomic.Value // string: its username
@@ -137,9 +137,9 @@ type guildInfo struct {
 // Discord's own settings decide who can reach it there.
 func New(test *config.Test) *Client {
 	c := newClient(config.Env("DISCORD_API_URL", "https://discord.com/api/v10"), config.Env("DISCORD_BOT_TOKEN", ""), test)
-	c.dm.Set(allow.Parse(config.Env("DISCORD_DM_USERS", "")))
+	c.dm = allow.Live(config.Env, "DISCORD_DM_USERS")
 	c.previews = config.LinkPreviews()
-	if c.dm.None() {
+	if c.dm().None() {
 		log.Warnf("DMs are off: DISCORD_DM_USERS is none; the bot answers only in channels")
 	}
 	return c
@@ -154,7 +154,7 @@ func newClient(base, token string, test *config.Test) *Client {
 		answering: map[string]int64{}, unanswered: map[string]*interaction{}, botRoles: map[string]string{}, hooks: map[int64]*interaction{}, noVoice: map[string]time.Time{},
 		verdicts: map[string]verdict{}, test: test,
 		refused: allow.Refused{Setting: "DISCORD_DM_USERS", L: log}}
-	c.dm.Set(allow.Parse(""))
+	c.dm = func() allow.Policy { return allow.Parse("") }
 	return c
 }
 
