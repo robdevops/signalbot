@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	wavHead = 44               // the size of a WAV file's header
-	wavMost = 10 * time.Minute // the longest clip made one, about 53 MB
+	wavHead = 44              // the size of a WAV file's header
+	wavMost = 2 * time.Minute // the longest clip made one, about 11 MB
 )
 
 // wav is the Ogg Vorbis clip b as a WAV file of 16-bit sound, its channels
