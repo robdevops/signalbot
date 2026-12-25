@@ -9,7 +9,7 @@ ARG TAGS=""
 # Never download a toolchain: build with the one in this image.
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /src
-# The one dependency (golang.org/x/image, for chart text) is downloaded once
+# The dependencies (see TECHNICAL.md) are downloaded once
 # and checked against go.sum; after that, the build is offline.
 COPY go.mod go.sum ./
 RUN go mod download

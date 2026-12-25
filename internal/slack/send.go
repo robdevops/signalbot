@@ -456,9 +456,17 @@ func (c *Client) uploadPictures(ctx context.Context, pics []feature.Picture) []a
 	return out
 }
 
-// shareAudio shares audio, a sound clip, in channel as a file.
+// shareAudio shares audio, a sound clip, in channel as a file: Ogg Vorbis as
+// WAV, or as it is if it can't be made one.
 func (c *Client) shareAudio(ctx context.Context, channel, thread string, audio []byte) error {
 	ext, mime := feature.AudioType(audio)
+	if ext == "ogg" {
+		if w, err := wav(audio); err != nil {
+			log.Errorf("audio left as Ogg: %v", err)
+		} else {
+			ext, mime, audio = "wav", "audio/wav", w
+		}
+	}
 	_, err := c.upload(ctx, "audio."+ext, "audio", mime, audio, channel, thread)
 	return err
 }

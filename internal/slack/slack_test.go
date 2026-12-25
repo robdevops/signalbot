@@ -625,6 +625,10 @@ func TestSendJPEG(t *testing.T) {
 	if u := f.callsTo("upload"); len(u) != 3 || u[2].Params["type"] != "audio/ogg" {
 		t.Fatalf("Ogg upload %v", u)
 	}
+	c.Send(feature.Chat{GroupID: "slack:" + channel}, "a clip", nil, nil, 0, &feature.Clips{Audio: left}, feature.Markup{})
+	if u := f.callsTo("upload"); len(u) != 4 || u[3].Params["type"] != "audio/wav" {
+		t.Fatalf("Ogg upload %v", u)
+	}
 }
 
 // A picture Slack is still processing is tried again; a 429 waits.
