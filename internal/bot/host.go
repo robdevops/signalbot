@@ -430,6 +430,13 @@ func (b *Bot) React(chat feature.Chat, msg feature.Message, emoji string) {
 	}
 }
 
+// SetTimer turns on a DM's disappearing-messages timer, where its network
+// can and the bot may post.
+func (b *Bot) SetTimer(ctx context.Context, chat feature.Chat, d time.Duration) bool {
+	n, ok := b.on(chat).(TimerSetter)
+	return ok && chat.GroupID == "" && b.Reachable(ctx, chat) && n.SetTimer(ctx, chat, d)
+}
+
 // Typing shows the bot typing in chat until stop is called.
 func (b *Bot) Typing(chat feature.Chat) (stop func()) {
 	if b.closing.Load() {

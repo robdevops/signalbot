@@ -23,7 +23,7 @@ A small, [privacy-conscious](PRIVACY.md) chat bot for Signal, through a running 
 - Game plugins: [geoguesser](https://github.com/robdevops/GeoGuess) | [song guesser](https://github.com/robdevops/SongGuess) | [trivia](https://github.com/robdevops/TriviaQuiz), installed with `signalbot addon install <name>` ([how](docs/FILES_LINKS_TOOLS_MCP.md#installing-an-addon)), or [write your own](docs/FILES_LINKS_TOOLS_MCP.md#addons)
 - Understands [files](docs/FILES_LINKS_TOOLS_MCP.md#files) (PDFs, text and code, Word, Excel and PowerPoint) and the [pages you link to](docs/FILES_LINKS_TOOLS_MCP.md#links), and if the model supports it, images, stickers, voice notes and other audio
 - Typing indicators, reactions, stickers, @mentions and replies
-- In-memory conversation context (Default: 10 messages). Never logged to disk, forgotten after 24 hours, or sooner if _disappearing messages_ requires.
+- In-memory conversation context (Default: 10 messages). Never logged to disk, forgotten after 24 hours, or sooner if _disappearing messages_ requires. On Signal, an addon can turn them on in a DM.
 
 ## Use cases
 

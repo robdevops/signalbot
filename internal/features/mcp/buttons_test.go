@@ -517,6 +517,28 @@ func TestSwapVideo(t *testing.T) {
 	}
 }
 
+// The context says how the chat's disappearing-messages timer is, where its
+// network has them, but not for a press, which doesn't tell.
+func TestContextTimer(t *testing.T) {
+	a, h := buttonAddon(&pressConn{result: `{"content":[]}`}, true)
+	m := said(inA, "alice-id", 1, "hi")
+	if c := a.context(m, time.Unix(1, 0)); c.Timer != nil || c.SetTimer {
+		t.Error("a network without timers says one")
+	}
+	h.Bot.Caps = feature.Caps{SetTimer: true}
+	if c := a.context(m, time.Unix(1, 0)); c.Timer == nil || *c.Timer != 0 || !c.SetTimer {
+		t.Error("off isn't 0")
+	}
+	m.Expires = time.Hour
+	if c := a.context(m, time.Unix(1, 0)); c.Timer == nil || *c.Timer != 3600 {
+		t.Error("an hour isn't 3600")
+	}
+	m.Bot = true
+	if c := a.context(m, time.Unix(1, 0)); c.Timer != nil {
+		t.Error("a press says one")
+	}
+}
+
 // A post has as many pictures as its chat's network shows together, and the
 // context says how many; where they are messages of their own, a buttons op
 // changes the text's message after them.

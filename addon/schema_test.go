@@ -271,6 +271,10 @@ func validate(root, s map[string]any, v any, at string) error {
 			if n, ok := v.(float64); ok && n < kv.(float64) {
 				return fmt.Errorf("%s: %v under %v", at, n, kv)
 			}
+		case "maximum":
+			if n, ok := v.(float64); ok && n > kv.(float64) {
+				return fmt.Errorf("%s: %v over %v", at, n, kv)
+			}
 		case "minItems":
 			if l, ok := v.([]any); ok && float64(len(l)) < kv.(float64) {
 				return fmt.Errorf("%s: %d items, at least %v", at, len(l), kv)
@@ -449,13 +453,15 @@ func TestSchemaSamples(t *testing.T) {
 		{"Capability", Capability{Version: Version, Network: "telegram", Video: 1 << 20, EditVideo: true, EditImages: true, MaxImages: 10, ImageBytes: 6 << 20}},
 		{"Op", Op{ID: "18", Op: "buttons", Chat: chatID, Post: "17", Text: "The pond", Video: &Video{Data: "bXA0", MimeType: "video/mp4"}, Buttons: [][]Button{{{Label: "Next", Data: "next"}}}}},
 		{"Op", Op{ID: "19", Op: "buttons", Chat: chatID, Post: "17", Text: "The pond", Images: []Image{{Data: "aGk=", MimeType: "image/png"}}, Buttons: [][]Button{{{Label: "Next", Data: "next"}}}}},
-		{"Context", Context{Chat: chatID, Sender: senderID, Ref: refID, Sent: 1, Buttons: true, EditImages: true}},
+		{"Context", Context{Chat: chatID, Sender: senderID, Ref: refID, Sent: 1, Buttons: true, EditImages: true, SetTimer: true}},
+		{"Context", Context{Chat: chatID, Sender: senderID, Ref: refID, Sent: 1, Timer: new(int64)}},
 		{"Op", Op{ID: "3", Op: "react", Ref: refID, Emoji: "🎯"}},
 		{"Op", Op{ID: "4", Op: "unwatch", Chat: chatID, Watch: "r1"}},
 		{"Op", Op{ID: "8", Op: "buttons", Chat: chatID, Watch: "lobby1", Buttons: [][]Button{{{Label: "▶️ Start", Data: "start:g1"}, {Label: "✖️ Cancel", Data: "cancel:g1"}}}}},
 		{"Op", Op{ID: "9", Op: "buttons", Chat: chatID, Watch: "lobby1", Text: "GeoGuess, 5 rounds: react to join.", Buttons: [][]Button{{{Label: "▶️ Start", Data: "start:g1"}}}}},
 		{"Op", Op{ID: "7", Op: "react", Chat: chatID, Post: "a1b2.1", Emoji: "⏰"}},
 		{"Op", Op{ID: "12", Op: "typing", Chat: chatID}},
+		{"Op", Op{ID: "17", Op: "timer", Chat: chatID, Timer: 604800}},
 		{"Op", Op{ID: "15", Op: "edit", Chat: chatID, Post: "a1b2.1", Text: "I like ~~tea~~ coffee"}},
 		{"Op", Op{ID: "16", Op: "edit", Chat: chatID, Post: "a1b2.1", Text: "I like coffee", Report: "edited"}},
 		{"Capability", Capability{Version: Version, Network: "signal", Edits: true}},
@@ -538,6 +544,11 @@ func TestSchemaSamples(t *testing.T) {
 		{"Op", "a post with onPress but no buttons", Op{ID: "1", Op: "post", Chat: chatID, Text: "hi", OnPress: "press"}},
 		{"Op", "a buttons op with onPress", Op{ID: "1", Op: "buttons", Chat: chatID, Post: "q1", OnPress: "press", Buttons: [][]Button{{{Label: "a", Data: "a"}}}}},
 		{"Op", "a buttons op with both watch and post", Op{ID: "1", Op: "buttons", Chat: chatID, Watch: "lobby1", Post: "q1", Buttons: [][]Button{{{Label: "a", Data: "a"}}}}},
+		{"Op", "a timer op without its timer", Op{ID: "1", Op: "timer", Chat: chatID}},
+		{"Op", "a timer op without its chat", Op{ID: "1", Op: "timer", Timer: 604800}},
+		{"Op", "a timer under an hour", Op{ID: "1", Op: "timer", Chat: chatID, Timer: 60}},
+		{"Op", "a timer over 4 weeks", Op{ID: "1", Op: "timer", Chat: chatID, Timer: 2419201}},
+		{"Op", "a post with a timer", Op{ID: "1", Op: "post", Chat: chatID, Text: "hi", Timer: 604800}},
 		{"Op", "a typing op without its chat", Op{ID: "1", Op: "typing"}},
 		{"Op", "an edit without its post", Op{ID: "1", Op: "edit", Chat: chatID, Text: "hi"}},
 		{"Op", "an edit without its chat", Op{ID: "1", Op: "edit", Post: "a1b2.1", Text: "hi"}},

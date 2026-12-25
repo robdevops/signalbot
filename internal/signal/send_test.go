@@ -1,6 +1,7 @@
 package signal
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -252,5 +253,27 @@ func TestSendVideoWaits(t *testing.T) {
 	}
 	if n := len(f.calls("send")); n != 1 {
 		t.Fatalf("%d sends", n)
+	}
+}
+
+// A DM's timer is turned on with updateContact, but not over one already
+// on, nor when signal-cli can't say.
+func TestSetTimer(t *testing.T) {
+	captureLogs(t)
+	f := newFake(t)
+	f.set("updateContact", `{}`)
+	c := newClient(f.sock, allowAll(), nil)
+	run(t, c, f)
+	set := func(chat feature.Chat) bool { return c.SetTimer(context.Background(), chat, 7*24*time.Hour) }
+	f.set("listContacts", `[{"uuid":"`+aliceID+`","messageExpirationTime":3600}]`)
+	if set(feature.Chat{User: aliceID}) || len(f.calls("updateContact")) != 0 {
+		t.Error("set over a timer already on")
+	}
+	f.set("listContacts", `[{"uuid":"`+aliceID+`","messageExpirationTime":0}]`)
+	if !set(feature.Chat{User: aliceID}) {
+		t.Fatal("not set")
+	}
+	if got := f.calls("updateContact"); len(got) != 1 || len(got[0]) != 2 || got[0]["recipient"] != aliceID || got[0]["expiration"] != 604800.0 {
+		t.Errorf("updateContact %v", got)
 	}
 }

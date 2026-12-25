@@ -271,6 +271,8 @@ func (a *addon) apply(o ext.Op) (why string) {
 		if why := a.react(msg, o.Emoji); why != "" {
 			return "reactions " + why
 		}
+	case "timer":
+		return a.setTimer(o, now)
 	case "typing":
 		return a.startTyping(o, now)
 	case "unwatch":
@@ -316,6 +318,28 @@ func (a *addon) reactTo(o ext.Op, now time.Time) (feature.Message, string) {
 		return msg, "for a chat without a lease"
 	}
 	return msg, ""
+}
+
+// setTimer does a timer op: a DM's disappearing messages are turned on. It
+// needs what a post needs, but isn't counted against the rate.
+func (a *addon) setTimer(o ext.Op, now time.Time) (why string) {
+	a.mu.Lock()
+	l, ok := a.leases[o.Chat]
+	a.mu.Unlock()
+	switch {
+	case !a.cfg.Post:
+		return "timers not allowed: they need post"
+	case !ok || !now.Before(l.Expires) || !a.allows(l.Chat):
+		return "for a chat without a lease"
+	case o.Timer < 3600 || o.Timer > 4*7*24*3600: // 4 weeks: the most Signal's own menu has
+		return "timers shorter than an hour or longer than 4 weeks"
+	}
+	a.host.Go(func(ctx context.Context) {
+		if !a.host.SetTimer(ctx, l.Chat, time.Duration(o.Timer)*time.Second) {
+			a.logFor(l.Chat).Warnf("addon %s: a disappearing-messages timer wasn't set", a.server)
+		}
+	})
+	return ""
 }
 
 // maxTyping is the longest a typing op shows the bot typing.

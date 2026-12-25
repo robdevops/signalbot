@@ -31,6 +31,12 @@ type Aliaser interface {
 	IDs(user string) []string
 }
 
+// TimerSetter is a Network whose DMs the bot can turn a
+// disappearing-messages timer on in (Host.SetTimer, Caps.SetTimer).
+type TimerSetter interface {
+	SetTimer(ctx context.Context, chat feature.Chat, d time.Duration) bool
+}
+
 // Answerer is a Network that wants to know which message the bot is
 // answering in a chat, so the reply goes where that message expects one,
 // such as a Discord slash command's "thinking…". In the chat's slot,
@@ -160,6 +166,7 @@ func (j *joined) Caps() feature.Caps {
 		nc := n.Caps()
 		c.Buttons, c.Keyboard, c.Silent, c.EditMedia = c.Buttons || nc.Buttons, c.Keyboard || nc.Keyboard, c.Silent || nc.Silent, c.EditMedia || nc.EditMedia
 		c.EditLimit, c.EditWindow, c.Caption, c.Video = max(c.EditLimit, nc.EditLimit), max(c.EditWindow, nc.EditWindow), max(c.Caption, nc.Caption), max(c.Video, nc.Video)
+		c.SetTimer = c.SetTimer || nc.SetTimer
 		c.Pictures, c.Album = max(c.Pictures, nc.Pictures), c.Album || nc.Album
 		c.Edit, c.EditVideo, c.Stickers, c.StickerPacks = c.Edit || nc.Edit, c.EditVideo || nc.EditVideo, c.Stickers || nc.Stickers, c.StickerPacks || nc.StickerPacks
 		styles = append(styles, nc.Styles...)

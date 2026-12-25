@@ -485,6 +485,11 @@ func (a *addon) context(m feature.Message, at time.Time) ext.Context {
 		}
 		caps := a.host.Net(m.Chat).Caps
 		c.Styles, c.EditVideo, c.EditImages, c.MaxImages = caps.Styles, caps.EditVideo, caps.EditMedia, caps.Pictures
+		if caps.SetTimer && !m.Bot { // a press doesn't say
+			t := int64(m.Expires.Seconds())
+			c.Timer = &t
+		}
+		c.SetTimer = caps.SetTimer
 		if c.Edit = caps.Edit; c.Edit {
 			c.EditLimit, c.EditWindow = caps.EditLimit, int64(editWindow(caps).Seconds())
 		}

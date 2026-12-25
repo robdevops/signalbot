@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -155,7 +156,7 @@ func (c *Client) keepSent(chat feature.Chat, ts int64, kept []attachment) {
 // Buttons reports that Signal shows no Markup.
 func (c *Client) Caps() feature.Caps {
 	return feature.Caps{Edit: true, EditLimit: maxEdits, EditWindow: editWindow, Styles: feature.AllStyles,
-		StickerPacks: true, Video: feature.MaxVideo, Pictures: maxPictures}
+		StickerPacks: true, Video: feature.MaxVideo, Pictures: maxPictures, SetTimer: true}
 }
 
 // maxPictures is the most attachments Signal's apps put in a message
@@ -328,6 +329,31 @@ func (c *Client) React(chat feature.Chat, msg feature.Message, emoji string) (on
 		return false, false
 	}
 	return true, false
+}
+
+// SetTimer turns on a DM's disappearing-messages timer, unless one is on:
+// signal-cli keeps it with the contact, tells the other side, and sends
+// the bot's messages with it from then on.
+func (c *Client) SetTimer(ctx context.Context, chat feature.Chat, d time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	var cs []struct {
+		Timer int `json:"messageExpirationTime"`
+	}
+	if err := c.call(ctx, "listContacts", map[string]any{"recipient": []string{chat.User}, "allRecipients": true}, &cs); err != nil {
+		log.Warnf("listContacts failed: %v", err)
+		return false
+	}
+	for _, k := range cs {
+		if k.Timer != 0 {
+			return false
+		}
+	}
+	if err := c.call(ctx, "updateContact", map[string]any{"recipient": chat.User, "expiration": int64(d.Seconds())}, &json.RawMessage{}); err != nil {
+		log.Warnf("updateContact failed: %v", err)
+		return false
+	}
+	return true
 }
 
 func target(chat feature.Chat) map[string]any {

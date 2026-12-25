@@ -71,6 +71,10 @@ func (n *stubNet) Groups(_ context.Context, user string) ([]feature.Group, error
 	n.log("groups " + user)
 	return []feature.Group{{ID: n.prefix + "g"}}, nil
 }
+func (n *stubNet) SetTimer(_ context.Context, chat feature.Chat, d time.Duration) bool {
+	n.log("timer " + chat.User + " " + d.String())
+	return true
+}
 func (n *stubNet) Redact(text string) string { return strings.ReplaceAll(text, n.prefix, "x") }
 
 // Several networks act as one: a chat's calls go to the network that owns
@@ -121,6 +125,31 @@ func TestJoin(t *testing.T) {
 	b := &Bot{net: j, cfg: &config.Config{}}
 	if n := b.Net(feature.Chat{User: "z9"}); n.Name != "z" || n.Bot != "zbot" || !n.Caps.Buttons || n.Intro != "I am zbot" {
 		t.Errorf("Net %+v", n)
+	}
+}
+
+// SetTimer reaches the DM's own network, never one that can't, a group's,
+// or any once the bot is stopping; what any can is offered.
+func TestSetTimer(t *testing.T) {
+	up := make(chan struct{})
+	close(up)
+	a := &stubNet{name: "a", prefix: "a", known: up, idv: "aid"}
+	z := &stubNet{name: "z", prefix: "z", known: up, idv: "zid", caps: feature.Caps{SetTimer: true}}
+	plain := struct{ Network }{&stubNet{name: "p", prefix: "p", known: up, idv: "pid"}}
+	b := &Bot{net: Join(plain, a, z), cfg: &config.Config{}, ctx: context.Background()}
+	if c := b.net.Caps(); !c.SetTimer {
+		t.Errorf("caps %+v", c)
+	}
+	set := func(chat feature.Chat) bool { return b.SetTimer(context.Background(), chat, time.Hour) }
+	if !set(feature.Chat{User: "z1"}) || set(feature.Chat{User: "z1", GroupID: "zg"}) || set(feature.Chat{User: "p1"}) {
+		t.Error("a DM not set, or a group or a network without timers")
+	}
+	b.closing.Store(true)
+	if set(feature.Chat{User: "z2"}) {
+		t.Error("set while stopping")
+	}
+	if got := z.got(); !slices.Equal(got, []string{"timer z1 1h0m0s"}) || len(a.got()) != 0 {
+		t.Errorf("z %q, a %q", got, a.got())
 	}
 }
 

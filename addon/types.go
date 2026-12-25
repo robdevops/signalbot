@@ -195,6 +195,13 @@ type Context struct {
 	// together: 10 on Telegram, Discord and Slack, 32 on Signal. 0 from an
 	// older bot, which takes 2. Server.Galleries splits a larger set.
 	MaxImages int `json:"maxImages,omitempty"`
+	// Timer is the chat's disappearing-messages timer in seconds, 0 while
+	// it is off. Nil where a timer op can't turn it on, for a press, and
+	// from an older bot.
+	Timer *int64 `json:"timer,omitempty"`
+	// SetTimer is whether a timer op can turn that timer on in a DM on
+	// this chat's network (Signal), such as this chat, or in a group, DM.
+	SetTimer bool `json:"setTimer,omitempty"`
 	// Styles are the text styles this chat's network shows from a post's
 	// Markdown, of StyleBold, StyleItalic, StyleStrike, StyleMono and
 	// StyleSpoiler, in that order; one it can't show goes as plain text
@@ -358,7 +365,7 @@ func Text(s string) Result { return Result{Content: []Content{{Type: "text", Tex
 // Op is one thing an addon's outbox asks the bot to do.
 type Op struct {
 	ID string `json:"id"`
-	// Op is "post", "react", "unwatch", "buttons", "edit" or "typing": the
+	// Op is "post", "react", "unwatch", "buttons", "edit", "timer" or "typing": the
 	// bot shown typing in Chat, once the addon's posts waiting there have
 	// gone, until its next post there or 10 seconds at most, such as before
 	// a line of a story; it needs what a post needs.
@@ -377,6 +384,12 @@ type Op struct {
 	// refused. A post with buttons is edited by a buttons op with Text
 	// instead. An edit that can't be done is dropped, never sent as a new
 	// message; with Report, its report says so.
+	//
+	// A timer op turns on the disappearing-messages timer of the DM Chat,
+	// for Timer seconds: only once the person asked for it, and only where
+	// the Context has SetTimer. It is dropped in a group, and where a timer
+	// is already on. It needs what a post needs, but isn't counted against
+	// the rate.
 	Op      string  `json:"op"`
 	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's, edit op's, typing op's or reaction-to-a-post's chat pseudonym
 	Text    string  `json:"text,omitempty"`    // a post's, with {u_…} placeholders the bot fills in with names; or a buttons op's: its answer's new text; or an edit op's: the post's new text
@@ -435,6 +448,8 @@ type Op struct {
 	// Or an edit op's: called once the edit has been made, or won't be,
 	// as a post's is (Sent is then whether the message was edited).
 	Report string `json:"report,omitempty"`
+	// Timer is a timer op's: the timer in seconds, from an hour to 4 weeks.
+	Timer int64 `json:"timer,omitempty"`
 	// Keyboard is a post's, in a DM on a network with a reply keyboard
 	// (Context.Keyboard, Capability.Keyboard): the DM's keyboard from this
 	// post on, a key a row, at most 5 keys, each a label as a button's.

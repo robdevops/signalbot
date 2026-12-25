@@ -35,6 +35,7 @@ type Host struct {
 	Unusable  bool                                                                                 // if set, OfferTools drops a group with tools, as the core does when the API can run none
 	Nets      func(feature.Chat) feature.Net                                                       // what Net returns; nil: Bot's network, name and caps, for every chat
 	Reach     func(feature.Chat) bool                                                              // what Reachable returns; nil: true
+	TimerSet  bool                                                                                 // what SetTimer returns
 	Closing   bool                                                                                 // what Stopping returns
 	PassOK    func(feature.Chat) bool                                                              // what Passable returns for a DM; nil: true
 	Nest      func(feature.Chat) string                                                            // what Within returns for a group; nil: ""
@@ -54,6 +55,7 @@ type Host struct {
 	delivered []feature.Message
 	posts     []feature.Post
 	reactions []Reaction
+	vanish    []Vanish
 	typing    []feature.Chat // Typing's chats, in order
 	typingOn  int            // how many are still on
 	stores    []string
@@ -456,6 +458,27 @@ func (h *Host) React(chat feature.Chat, msg feature.Message, emoji string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.reactions = append(h.reactions, Reaction{chat, msg, emoji})
+}
+
+// Vanish is a disappearing-messages timer passed to SetTimer.
+type Vanish struct {
+	Chat feature.Chat
+	D    time.Duration
+}
+
+// SetTimer records the timer, and returns TimerSet.
+func (h *Host) SetTimer(_ context.Context, chat feature.Chat, d time.Duration) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.vanish = append(h.vanish, Vanish{chat, d})
+	return h.TimerSet
+}
+
+// Vanishes is the timers passed to SetTimer, in order.
+func (h *Host) Vanishes() []Vanish {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.vanish)
 }
 
 // Typing records chat, and that it is on until stop.
