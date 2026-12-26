@@ -33,6 +33,11 @@ func TestMarkdown(t *testing.T) {
 		{"one `tick", "one `tick", nil},
 		{"****", "****", nil},
 		{"**bold**text", "**bold**text", nil},
+		{"слово**ещё**слово", "слово**ещё**слово", nil},
+		// Han, kana and Hangul have no word boundary to keep to.
+		{"我_真的_不知道", "我真的不知道", []string{"1:2:ITALIC"}},
+		{"コーヒー**とても**ー、好き", "コーヒーとてもー、好き", []string{"4:3:BOLD"}},
+		{"나는**정말**로", "나는정말로", []string{"2:2:BOLD"}},
 		// Nothing in code is converted.
 		{"`**raw** _x_`", "**raw** _x_", []string{"0:11:MONOSPACE"}},
 		{"*a `b*` c*", "a b* c", []string{"0:6:ITALIC", "2:2:MONOSPACE"}},

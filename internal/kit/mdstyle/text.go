@@ -13,6 +13,13 @@ import (
 // styles and @names sit on.
 func WordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' }
 
+// spaced reports whether r is part of a word of a script whose styled
+// words stand apart: not Han, kana (with its long mark) or Hangul, where
+// one sits right against the letters around it.
+func spaced(r rune) bool {
+	return WordRune(r) && r != 'ー' && r != 'ｰ' && !unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
 // UTF16At is the UTF-16 offset of each rune of rs, and then of its end.
 func UTF16At(rs []rune) []int {
 	u := make([]int, len(rs)+1)

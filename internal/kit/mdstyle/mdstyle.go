@@ -196,7 +196,7 @@ func link(rs []rune) (text, url []rune, n int) {
 // opens reports whether n of c at rs[i] open a styled span: at the start
 // of a word, followed by text.
 func opens(rs []rune, i int, c rune, n int) bool {
-	return rs[i] == c && repeats(rs, i) >= n && i+n < len(rs) && !unicode.IsSpace(rs[i+n]) && (i == 0 || !WordRune(rs[i-1]))
+	return rs[i] == c && repeats(rs, i) >= n && i+n < len(rs) && !unicode.IsSpace(rs[i+n]) && (i == 0 || !spaced(rs[i-1]))
 }
 
 // closes is where n of c close a span whose text starts at rs[from], at the
@@ -211,7 +211,7 @@ func closes(rs []rune, from int, c rune, n int) int {
 				l = end + l - j
 			}
 		case rs[j] == c && (l == n || n == 2 && l == 3 && c != '~' && c != '|') && j > from &&
-			!unicode.IsSpace(rs[j-1]) && (j+l == len(rs) || !WordRune(rs[j+l])):
+			!unicode.IsSpace(rs[j-1]) && (j+l == len(rs) || !spaced(rs[j+l])):
 			return j + l - n
 		}
 		j += l
