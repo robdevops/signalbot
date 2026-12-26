@@ -75,6 +75,10 @@ func (n *stubNet) SetTimer(_ context.Context, chat feature.Chat, d time.Duration
 	n.log("timer " + chat.User + " " + d.String())
 	return true
 }
+func (n *stubNet) Delete(_ context.Context, chat feature.Chat, sent int64) bool {
+	n.log(fmt.Sprint("delete ", chat.User, " ", sent))
+	return true
+}
 func (n *stubNet) Redact(text string) string { return strings.ReplaceAll(text, n.prefix, "x") }
 
 // Several networks act as one: a chat's calls go to the network that owns
@@ -150,6 +154,30 @@ func TestSetTimer(t *testing.T) {
 	}
 	if got := z.got(); !slices.Equal(got, []string{"timer z1 1h0m0s"}) || len(a.got()) != 0 {
 		t.Errorf("z %q, a %q", got, a.got())
+	}
+}
+
+// Delete reaches the chat's own network, never one that can't, or any once
+// the bot is stopping; what any can is offered.
+func TestDelete(t *testing.T) {
+	up := make(chan struct{})
+	close(up)
+	z := &stubNet{name: "z", prefix: "z", known: up, idv: "zid", caps: feature.Caps{Delete: true}}
+	plain := struct{ Network }{&stubNet{name: "p", prefix: "p", known: up, idv: "pid"}}
+	b := &Bot{net: Join(plain, z), cfg: &config.Config{}, ctx: context.Background()}
+	if c := b.net.Caps(); !c.Delete {
+		t.Errorf("caps %+v", c)
+	}
+	del := func(user string) bool { return b.Delete(context.Background(), feature.Chat{User: user}, 7) }
+	if !del("z1") || del("p1") {
+		t.Error("not deleted, or by a network that can't")
+	}
+	b.closing.Store(true)
+	if del("z2") {
+		t.Error("deleted while stopping")
+	}
+	if got := z.got(); !slices.Equal(got, []string{"delete z1 7"}) {
+		t.Errorf("z %q", got)
 	}
 }
 

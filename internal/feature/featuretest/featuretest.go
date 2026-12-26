@@ -56,6 +56,7 @@ type Host struct {
 	posts     []feature.Post
 	reactions []Reaction
 	vanish    []Vanish
+	deleted   []int64
 	typing    []feature.Chat // Typing's chats, in order
 	typingOn  int            // how many are still on
 	stores    []string
@@ -479,6 +480,21 @@ func (h *Host) Vanishes() []Vanish {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.vanish)
+}
+
+// Delete records the message, and says it is gone.
+func (h *Host) Delete(_ context.Context, _ feature.Chat, sent int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.deleted = append(h.deleted, sent)
+	return true
+}
+
+// Deleted is the messages passed to Delete, in order.
+func (h *Host) Deleted() []int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.deleted)
 }
 
 // Typing records chat, and that it is on until stop.

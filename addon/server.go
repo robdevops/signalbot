@@ -72,6 +72,7 @@ type Server struct {
 	noReasoning  bool // the bot takes SampleMeta.Reasoning
 	reports      bool // the bot takes Op.Report
 	edits        bool // the bot takes edit ops
+	deletes      bool // the bot takes delete ops
 	ogg          bool // the bot takes Ogg audio
 	video        int  // the largest video the bot takes, in bytes; 0 for none
 	editVideo    bool // a buttons op's video replaces the post's
@@ -307,6 +308,15 @@ func (s *Server) Edits() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.edits
+}
+
+// Deletes reports whether the bot said in initialize that it takes delete
+// ops (Op "delete"), which delete an earlier post, on a network of its. One
+// that didn't drops them.
+func (s *Server) Deletes() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deletes
 }
 
 // EditVideo reports whether the bot said in initialize that a buttons op
@@ -975,7 +985,7 @@ func (s *Server) methods() map[string]handler {
 			s.buttons = addon.Buttons
 			s.noReasoning = addon.NoReasoning
 			s.reports = addon.Reports
-			s.edits = addon.Edits
+			s.edits, s.deletes = addon.Edits, addon.Deletes
 			s.maxImages, s.imageBytes = addon.MaxImages, addon.ImageBytes
 			s.ogg, s.video, s.editVideo, s.editImages = addon.Ogg, addon.Video, addon.EditVideo, addon.EditImages
 			s.keyboard = addon.Keyboard

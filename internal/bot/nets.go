@@ -37,6 +37,12 @@ type TimerSetter interface {
 	SetTimer(ctx context.Context, chat feature.Chat, d time.Duration) bool
 }
 
+// Deleter is a Network that can delete the bot's own message sent in chat
+// (Host.Delete, Caps.Delete), and says whether it is gone.
+type Deleter interface {
+	Delete(ctx context.Context, chat feature.Chat, sent int64) bool
+}
+
 // Answerer is a Network that wants to know which message the bot is
 // answering in a chat, so the reply goes where that message expects one,
 // such as a Discord slash command's "thinking…". In the chat's slot,
@@ -166,7 +172,7 @@ func (j *joined) Caps() feature.Caps {
 		nc := n.Caps()
 		c.Buttons, c.Keyboard, c.Silent, c.EditMedia = c.Buttons || nc.Buttons, c.Keyboard || nc.Keyboard, c.Silent || nc.Silent, c.EditMedia || nc.EditMedia
 		c.EditLimit, c.EditWindow, c.Caption, c.Video = max(c.EditLimit, nc.EditLimit), max(c.EditWindow, nc.EditWindow), max(c.Caption, nc.Caption), max(c.Video, nc.Video)
-		c.SetTimer = c.SetTimer || nc.SetTimer
+		c.SetTimer, c.Delete = c.SetTimer || nc.SetTimer, c.Delete || nc.Delete
 		c.Pictures, c.Album = max(c.Pictures, nc.Pictures), c.Album || nc.Album
 		c.Edit, c.EditVideo, c.Stickers, c.StickerPacks = c.Edit || nc.Edit, c.EditVideo || nc.EditVideo, c.Stickers || nc.Stickers, c.StickerPacks || nc.StickerPacks
 		styles = append(styles, nc.Styles...)

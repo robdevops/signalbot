@@ -97,6 +97,11 @@ type Capability struct {
 	// bot without it (older) drops an edit op, so send one only to a bot
 	// that offers it (Server.Edits).
 	Edits bool `json:"edits,omitempty"`
+	// Deletes is the bot's: a network of its can delete an addon's post, by
+	// a delete op (Op "delete"), such as one that only set a reply keyboard
+	// (Telegram). A bot without it (older) drops the op, so send one only to
+	// a bot that offers it (Server.Deletes).
+	Deletes bool `json:"deletes,omitempty"`
 	// Ogg is the bot's: a post's Audio may be Ogg Vorbis, not only MP3. A
 	// bot without it (older) drops such a post, so send one only to a bot
 	// that offers it (Server.Ogg).
@@ -365,7 +370,7 @@ func Text(s string) Result { return Result{Content: []Content{{Type: "text", Tex
 // Op is one thing an addon's outbox asks the bot to do.
 type Op struct {
 	ID string `json:"id"`
-	// Op is "post", "react", "unwatch", "buttons", "edit", "timer" or "typing": the
+	// Op is "post", "react", "unwatch", "buttons", "edit", "delete", "timer" or "typing": the
 	// bot shown typing in Chat, once the addon's posts waiting there have
 	// gone, until its next post there or 10 seconds at most, such as before
 	// a line of a story; it needs what a post needs.
@@ -385,13 +390,22 @@ type Op struct {
 	// instead. An edit that can't be done is dropped, never sent as a new
 	// message; with Report, its report says so.
 	//
+	// A delete op deletes the message of the addon's earlier post op Post in
+	// Chat, once the addon's posts read before it have gone: offer it only
+	// to a bot whose Capability has Deletes. It needs what a post needs, but
+	// isn't counted against the rate. Only a post that went alone in one
+	// message is deleted, while the bot remembers it (a day); it is dropped
+	// where the chat's network can't. Telegram's apps take a reply keyboard
+	// away with the message that set it, so delete that one only after a
+	// later post has set the next.
+	//
 	// A timer op turns on the disappearing-messages timer of the DM Chat,
 	// for Timer seconds: only once the person asked for it, and only where
 	// the Context has SetTimer. It is dropped in a group, and where a timer
 	// is already on. It needs what a post needs, but isn't counted against
 	// the rate.
 	Op      string  `json:"op"`
-	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's, edit op's, typing op's or reaction-to-a-post's chat pseudonym
+	Chat    string  `json:"chat,omitempty"`    // a post's, unwatch's, buttons op's, edit op's, delete op's, typing op's or reaction-to-a-post's chat pseudonym
 	Text    string  `json:"text,omitempty"`    // a post's, with {u_…} placeholders the bot fills in with names; or a buttons op's: its answer's new text; or an edit op's: the post's new text
 	Images  []Image `json:"images,omitempty"`  // a post's, shown together: at most Context.MaxImages, of Capability.ImageBytes in all (an older bot: 2, of 2 MiB); see Server.Galleries. Or a buttons op's, in a chat whose Context has EditImages: images that replace what the answer or post shows, as Video does (on Telegram the first alone)
 	Ref     string  `json:"ref,omitempty"`     // a reaction's message: a context's ref; or else Post

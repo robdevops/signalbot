@@ -469,6 +469,7 @@ type botInfo struct {
 	buttons  bool     // a network of the bot's shows buttons under a post
 	keyboard bool     // a network of the bot's shows a DM's reply keyboard
 	edit     bool     // a network of the bot's edits a text post in place
+	deletes  bool     // a network of the bot's deletes a message of the bot's
 	video    int      // the largest video an addon's post may have; 0 for none
 	// editVideo is a network of the bot's replacing a post's video in place
 	editVideo bool
@@ -496,7 +497,7 @@ func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 	}
 	caps := map[string]any{"experimental": map[string]any{
 		ext.KeyAddon: ext.Capability{Version: ext.Version, Network: self.network, Networks: self.networks, WatchReplies: self.addon, WatchReactions: self.addon, Buttons: self.addon && self.buttons, Keyboard: self.addon && self.keyboard, NoReasoning: self.sample && self.openRouter, Reports: self.addon,
-			DMFromGroups: self.addon && self.dmFromGroups, Edits: self.addon && self.edit, Ogg: self.addon, Video: self.video, EditVideo: self.editVideo, EditImages: self.editImages, MaxImages: self.pictures, ImageBytes: imageBytes},
+			DMFromGroups: self.addon && self.dmFromGroups, Edits: self.addon && self.edit, Deletes: self.addon && self.deletes, Ogg: self.addon, Video: self.video, EditVideo: self.editVideo, EditImages: self.editImages, MaxImages: self.pictures, ImageBytes: imageBytes},
 	}}
 	if self.sample {
 		caps["sampling"] = map[string]any{}
@@ -579,7 +580,7 @@ func modelName(server, tool string) string {
 // run addons as plain servers; each addon started joins it.
 func start(ctx context.Context, h feature.Host, path string, servers map[string]server, k *keeper, again *reruns, fd *feeds) error {
 	info := h.Info()
-	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons, keyboard: info.Caps.Keyboard, edit: info.Caps.Edit, openRouter: info.Provider == "openrouter"}
+	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons, keyboard: info.Caps.Keyboard, edit: info.Caps.Edit, deletes: info.Caps.Delete, openRouter: info.Provider == "openrouter"}
 	if len(info.Networks) > 1 {
 		base.networks = info.Networks
 	}

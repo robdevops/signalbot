@@ -224,7 +224,7 @@ func (a *addon) apply(o ext.Op) (why string) {
 	case o.Op == "post" && a.waitsToPost(o.ReplyTo):
 		again, a.missed = true, true // after the post it replies to
 	case o.Op == "buttons" && o.Post != "" && (a.sending[o.Post] || a.waitsToPost(o.Post)),
-		o.Op == "edit" && a.waitsToPost(o.Post): // an edit of a post still being sent waits in line behind it
+		(o.Op == "edit" || o.Op == "delete") && a.waitsToPost(o.Post): // an edit or delete of a post still being sent waits in line behind it
 		again = true // after its post is sent, once
 		if !slices.ContainsFunc(a.held[o.Post], func(h ext.Op) bool { return h.ID == o.ID }) {
 			a.held[o.Post] = append(a.held[o.Post], o)
@@ -281,6 +281,8 @@ func (a *addon) apply(o ext.Op) (why string) {
 		return a.rebutton(o)
 	case "edit":
 		return a.edit(o)
+	case "delete":
+		return a.delete(o)
 	default:
 		return "of an unknown kind"
 	}
@@ -531,6 +533,8 @@ type outgoing struct {
 	// text it replaces with Text; editOp is the edit op itself.
 	edit   string
 	editOp ext.Op
+	// del is not a post but a delete op's: the ID of the post op it deletes.
+	del string
 }
 
 // fits reports whether p can join o in one post: their pictures, and
@@ -540,7 +544,7 @@ type outgoing struct {
 // with a report, which is one op's alone, one under a DM pass offered, and
 // a sticker, which has no caption to hold another's text.
 func (o *outgoing) fits(p *outgoing) bool {
-	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.Video != nil || p.Video != nil || o.tool != "" || p.tool != "" || o.typing || p.typing || o.edit != "" || p.edit != "" ||
+	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.Video != nil || p.Video != nil || o.tool != "" || p.tool != "" || o.typing || p.typing || o.edit != "" || p.edit != "" || o.del != "" || p.del != "" ||
 		o.report != "" || p.report != "" || o.offer != nil || p.offer != nil || o.keyboard || p.keyboard {
 		return false // a reply, a clip or video, buttons, a report or a DM pass offered make a message of its own
 	}
@@ -617,6 +621,10 @@ func (a *addon) mail(id string, out *outgoing) {
 	}
 	if out.edit != "" {
 		a.mailEdit(id, out)
+		return
+	}
+	if out.del != "" {
+		a.mailDelete(id, out)
 		return
 	}
 	p := out.Post
@@ -714,6 +722,9 @@ type posted struct {
 	Chat    string    `json:"chat"`
 	Sent    int64     `json:"sent"`
 	Expires time.Time `json:"expires"`
+	// Alone is that it went in one message with no other post, so a delete
+	// op may delete that.
+	Alone bool `json:"alone,omitempty"`
 }
 
 // How long a post op is remembered for a later post's replyTo, and how
@@ -732,7 +743,7 @@ func (a *addon) rememberPosted(chat string, ops []string, sent []int64) {
 	until := a.now().Add(postedLife)
 	a.mu.Lock()
 	for _, id := range ops {
-		a.posted[id] = posted{Chat: chat, Sent: sent[0], Expires: until}
+		a.posted[id] = posted{Chat: chat, Sent: sent[0], Expires: until, Alone: len(ops) == 1 && len(sent) == 1}
 	}
 	a.trimPosted()
 	a.mu.Unlock()
@@ -809,8 +820,11 @@ func (a *addon) sent(log logx.L, ops []string, ok, once bool) {
 	// are remembered.
 	for _, o := range held {
 		apply := a.rebutton
-		if o.Op == "edit" {
+		switch o.Op {
+		case "edit":
 			apply = a.edit
+		case "delete":
+			apply = a.delete
 		}
 		if why := apply(o); why != "" {
 			log.Warnf("addon %s: dropped 1 op: %s", a.server, why)
@@ -826,7 +840,7 @@ func (a *addon) sent(log logx.L, ops []string, ok, once bool) {
 		log.Warnf("addon %s: %d posts dropped: not sent after %d tries", a.server, given, maxPostTries)
 	}
 	if len(gone) > 0 {
-		log.Warnf("addon %s: dropped %d buttons or edit ops: their post was dropped", a.server, len(gone))
+		log.Warnf("addon %s: dropped %d buttons, edit or delete ops: their post was dropped", a.server, len(gone))
 	}
 	for retry := range retries {
 		time.AfterFunc(retry, a.poke)

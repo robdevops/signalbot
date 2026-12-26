@@ -124,6 +124,29 @@ func TestSendMarkup(t *testing.T) {
 	}
 }
 
+// A delete names the bot's message; one already gone counts as deleted,
+// and one Telegram refuses, such as one too old, doesn't.
+func TestDelete(t *testing.T) {
+	captureLogs(t)
+	f := newFake(t)
+	c := connected(f.client())
+	dm := feature.Chat{User: "1111111"}
+	if !c.Delete(t.Context(), dm, 500) {
+		t.Error("not deleted")
+	}
+	if d := f.callsTo("deleteMessage"); len(d) != 1 || d[0].Params["message_id"] != float64(500) || d[0].Params["chat_id"] != "1111111" {
+		t.Fatalf("deleteMessage %+v", d)
+	}
+	f.errs["deleteMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: message to delete not found"}`
+	if !c.Delete(t.Context(), dm, 500) {
+		t.Error("one already gone failed")
+	}
+	f.errs["deleteMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: message can't be deleted for everyone"}`
+	if c.Delete(t.Context(), dm, 500) {
+		t.Error("a refused delete passed")
+	}
+}
+
 // An edit replaces a message's text, a photo's caption when it has no
 // text, or its photo, with the buttons given, and with none only its
 // buttons; "not modified" is done, and a refusal fails it.

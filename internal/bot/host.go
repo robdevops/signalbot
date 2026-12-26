@@ -437,6 +437,13 @@ func (b *Bot) SetTimer(ctx context.Context, chat feature.Chat, d time.Duration) 
 	return ok && chat.GroupID == "" && b.Reachable(ctx, chat) && n.SetTimer(ctx, chat, d)
 }
 
+// Delete deletes the bot's own message in chat, where its network can and
+// the bot may post.
+func (b *Bot) Delete(ctx context.Context, chat feature.Chat, sent int64) bool {
+	n, ok := b.on(chat).(Deleter)
+	return ok && b.Reachable(ctx, chat) && n.Delete(ctx, chat, sent)
+}
+
 // Typing shows the bot typing in chat until stop is called.
 func (b *Bot) Typing(chat feature.Chat) (stop func()) {
 	if b.closing.Load() {
