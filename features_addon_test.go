@@ -29,7 +29,7 @@ func TestAddonCmd(t *testing.T) {
 	var tgz bytes.Buffer
 	zw := gzip.NewWriter(&tgz)
 	tw := tar.NewWriter(zw)
-	tw.WriteHeader(&tar.Header{Name: "g-" + platform + "/g", Mode: 0o755, Size: 3, Typeflag: tar.TypeReg})
+	tw.WriteHeader(&tar.Header{Name: "g-addon-" + platform + "/g", Mode: 0o755, Size: 3, Typeflag: tar.TypeReg})
 	tw.Write([]byte("BIN"))
 	tw.Close()
 	zw.Close()
@@ -42,8 +42,8 @@ func TestAddonCmd(t *testing.T) {
 		case "/index.json":
 			w.Write([]byte(index))
 		case "/r/G/releases/download/nightly/SHA256SUMS":
-			w.Write([]byte(hex.EncodeToString(sum[:]) + "  g-" + platform + ".tar.gz\n"))
-		case "/r/G/releases/download/nightly/g-" + platform + ".tar.gz":
+			w.Write([]byte(hex.EncodeToString(sum[:]) + "  g-addon-" + platform + ".tar.gz\n"))
+		case "/r/G/releases/download/nightly/g-addon-" + platform + ".tar.gz":
 			w.Write(tgz.Bytes())
 		default:
 			http.NotFound(w, r)
