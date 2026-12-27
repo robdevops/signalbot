@@ -156,15 +156,22 @@ func Download(ctx context.Context, a Addon, platform string) ([]byte, error) {
 	if !slices.Contains(Platforms, platform) {
 		return nil, fmt.Errorf("there are builds for %s only, not %s", strings.Join(Platforms, " and "), platform)
 	}
-	tarball := a.Binary + "-" + platform + ".tar.gz"
 	sums, err := get(ctx, ReleaseURL(a.Repo, "nightly", "SHA256SUMS"), maxSums)
 	if err != nil {
 		return nil, err
 	}
-	want, err := sumOf(sums, tarball)
+	dir := a.Binary + "-addon-" + platform // the folder inside, and the tarball's name
+	want, err := sumOf(sums, dir+".tar.gz")
 	if err != nil {
-		return nil, err
+		// Releases made before the names said "addon".
+		old := a.Binary + "-" + platform
+		sum, oldErr := sumOf(sums, old+".tar.gz")
+		if oldErr != nil {
+			return nil, err
+		}
+		dir, want = old, sum
 	}
+	tarball := dir + ".tar.gz"
 	data, err := get(ctx, ReleaseURL(a.Repo, "nightly", tarball), maxTarball)
 	if err != nil {
 		return nil, err
@@ -172,7 +179,7 @@ func Download(ctx context.Context, a Addon, platform string) ([]byte, error) {
 	if got := sha256.Sum256(data); hex.EncodeToString(got[:]) != want {
 		return nil, fmt.Errorf("%s doesn't match its SHA256SUMS, so it wasn't installed", tarball)
 	}
-	return binaryIn(data, a.Binary, a.Binary+"-"+platform)
+	return binaryIn(data, a.Binary, dir)
 }
 
 // sumOf finds file's sha256 in a SHA256SUMS file.

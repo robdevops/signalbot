@@ -130,8 +130,8 @@ func TestFetch(t *testing.T) {
 
 func TestDownload(t *testing.T) {
 	ctx := context.Background()
-	good := tarball(t, entry{name: "x-linux-amd64/", typ: tar.TypeDir}, entry{name: "x-linux-amd64/README.md", body: "r"}, entry{name: "x-linux-amd64/x", body: "BIN"})
-	files := map[string][]byte{"x-linux-amd64.tar.gz": good}
+	good := tarball(t, entry{name: "x-addon-linux-amd64/", typ: tar.TypeDir}, entry{name: "x-addon-linux-amd64/README.md", body: "r"}, entry{name: "x-addon-linux-amd64/x", body: "BIN"})
+	files := map[string][]byte{"x-addon-linux-amd64.tar.gz": good}
 	files["SHA256SUMS"] = sums(files)
 	release(t, "", files)
 	if bin, err := Download(ctx, testAddon, "linux-amd64"); err != nil || string(bin) != "BIN" {
@@ -140,25 +140,43 @@ func TestDownload(t *testing.T) {
 	if _, err := Download(ctx, testAddon, "darwin-arm64"); err == nil || !strings.Contains(err.Error(), "linux-amd64 and linux-arm64") {
 		t.Errorf("another platform: %v", err)
 	}
-	if _, err := Download(ctx, testAddon, "linux-arm64"); err == nil || !strings.Contains(err.Error(), "no sum for x-linux-arm64.tar.gz") {
+	if _, err := Download(ctx, testAddon, "linux-arm64"); err == nil || !strings.Contains(err.Error(), "no sum for x-addon-linux-arm64.tar.gz") {
 		t.Errorf("no sum: %v", err)
 	}
-	files["x-linux-amd64.tar.gz"] = tarball(t, entry{name: "x-linux-amd64/x", body: "EVIL"})
+	files["x-addon-linux-amd64.tar.gz"] = tarball(t, entry{name: "x-addon-linux-amd64/x", body: "EVIL"})
 	if _, err := Download(ctx, testAddon, "linux-amd64"); err == nil || !strings.Contains(err.Error(), "doesn't match its SHA256SUMS") {
 		t.Errorf("a changed tarball: %v", err)
 	}
 	for why, tgz := range map[string][]byte{
 		"unsafe path":          tarball(t, entry{name: "../x", body: "B"}),
 		"unsafe path ":         tarball(t, entry{name: "/x", body: "B"}),
-		"isn't a regular file": tarball(t, entry{name: "x-linux-amd64/x", typ: tar.TypeSymlink}),
-		"has no x":             tarball(t, entry{name: "x-linux-amd64/y", body: "B"}),
+		"isn't a regular file": tarball(t, entry{name: "x-addon-linux-amd64/x", typ: tar.TypeSymlink}),
+		"has no x":             tarball(t, entry{name: "x-addon-linux-amd64/y", body: "B"}),
 	} {
 		delete(files, "SHA256SUMS")
-		files["x-linux-amd64.tar.gz"] = tgz
-		files["SHA256SUMS"] = sums(map[string][]byte{"x-linux-amd64.tar.gz": tgz})
+		files["x-addon-linux-amd64.tar.gz"] = tgz
+		files["SHA256SUMS"] = sums(map[string][]byte{"x-addon-linux-amd64.tar.gz": tgz})
 		if _, err := Download(ctx, testAddon, "linux-amd64"); err == nil || !strings.Contains(err.Error(), strings.TrimSpace(why)) {
 			t.Errorf("%s: %v", why, err)
 		}
+	}
+}
+
+// TestDownloadOldName: a release whose names don't say "addon" still
+// installs, and the new name wins where a release has both.
+func TestDownloadOldName(t *testing.T) {
+	ctx := context.Background()
+	files := map[string][]byte{"x-linux-amd64.tar.gz": tarball(t, entry{name: "x-linux-amd64/x", body: "OLD"})}
+	files["SHA256SUMS"] = sums(files)
+	release(t, "", files)
+	if bin, err := Download(ctx, testAddon, "linux-amd64"); err != nil || string(bin) != "OLD" {
+		t.Fatalf("the old name: %q, %v", bin, err)
+	}
+	delete(files, "SHA256SUMS")
+	files["x-addon-linux-amd64.tar.gz"] = tarball(t, entry{name: "x-addon-linux-amd64/x", body: "NEW"})
+	files["SHA256SUMS"] = sums(files)
+	if bin, err := Download(ctx, testAddon, "linux-amd64"); err != nil || string(bin) != "NEW" {
+		t.Fatalf("both names: %q, %v", bin, err)
 	}
 }
 
