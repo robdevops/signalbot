@@ -163,13 +163,7 @@ func Download(ctx context.Context, a Addon, platform string) ([]byte, error) {
 	dir := a.Binary + "-addon-" + platform // the folder inside, and the tarball's name
 	want, err := sumOf(sums, dir+".tar.gz")
 	if err != nil {
-		// Releases made before the names said "addon".
-		old := a.Binary + "-" + platform
-		sum, oldErr := sumOf(sums, old+".tar.gz")
-		if oldErr != nil {
-			return nil, err
-		}
-		dir, want = old, sum
+		return nil, err
 	}
 	tarball := dir + ".tar.gz"
 	data, err := get(ctx, ReleaseURL(a.Repo, "nightly", tarball), maxTarball)

@@ -162,24 +162,6 @@ func TestDownload(t *testing.T) {
 	}
 }
 
-// TestDownloadOldName: a release whose names don't say "addon" still
-// installs, and the new name wins where a release has both.
-func TestDownloadOldName(t *testing.T) {
-	ctx := context.Background()
-	files := map[string][]byte{"x-linux-amd64.tar.gz": tarball(t, entry{name: "x-linux-amd64/x", body: "OLD"})}
-	files["SHA256SUMS"] = sums(files)
-	release(t, "", files)
-	if bin, err := Download(ctx, testAddon, "linux-amd64"); err != nil || string(bin) != "OLD" {
-		t.Fatalf("the old name: %q, %v", bin, err)
-	}
-	delete(files, "SHA256SUMS")
-	files["x-addon-linux-amd64.tar.gz"] = tarball(t, entry{name: "x-addon-linux-amd64/x", body: "NEW"})
-	files["SHA256SUMS"] = sums(files)
-	if bin, err := Download(ctx, testAddon, "linux-amd64"); err != nil || string(bin) != "NEW" {
-		t.Fatalf("both names: %q, %v", bin, err)
-	}
-}
-
 func TestPutBinary(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "bin")
 	for _, body := range []string{"one", "two"} {
