@@ -96,7 +96,9 @@ func (c *Client) addPack(pack feature.StickerPack, again bool) bool {
 		s.missed = map[string]time.Time{}
 	}
 	if err != nil {
-		s.missed[pack.ID] = time.Now()
+		if !errors.Is(err, errNotConnected) { // else it wasn't asked: it is once signal-cli is back
+			s.missed[pack.ID] = time.Now()
+		}
 		log.Warnf("a sticker pack couldn't be added to signal-cli, so its stickers go as pictures: %v", err)
 		return false
 	}
