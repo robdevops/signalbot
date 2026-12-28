@@ -516,7 +516,10 @@ func TestSampleCancelledCharges(t *testing.T) {
 func TestServeRequests(t *testing.T) {
 	r, w, _ := os.Pipe()
 	defer r.Close()
-	c := &stdioConn{name: "quiz", stdin: w, life: context.Background(), done: make(chan struct{})}
+	run, stop := context.WithCancel(context.Background())
+	defer stop()
+	c := &stdioConn{name: "quiz", stdin: newStdin(run), life: context.Background(), done: make(chan struct{})}
+	go c.stdin.send("quiz", w, stop)
 	started, ended, hold := make(chan json.RawMessage, 1), make(chan error, 1), make(chan struct{})
 	c.serveRequests(func(ctx context.Context, params json.RawMessage) (any, *rpcError) {
 		started <- params

@@ -122,6 +122,12 @@ func Register(h feature.Host) error {
 		return err
 	}
 	h.OnSetting("IMAGE_QUALITY", checkQuality)
+	h.OnSetting("IMAGE_MODEL", func(v string) error { // a bad quality was let be while pictures were off
+		if !txt.Bool(v, true) {
+			return nil
+		}
+		return checkQuality(h.Env("IMAGE_QUALITY", ""))
+	})
 	if h.OfferTools(feature.ToolGroup{
 		Names:    []string{label},
 		Listing:  "images (" + tool + ")",

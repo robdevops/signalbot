@@ -199,6 +199,40 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+// refusingNet is a network whose DM gate refuses every DM.
+type refusingNet struct{ *stubNet }
+
+func (refusingNet) Reachable(context.Context, feature.Chat) bool { return false }
+
+// A DM pass is enough for a timer and a delete, as for a post, until it ends
+// or the bot is stopping.
+func TestPassTimerAndDelete(t *testing.T) {
+	n := refusingNet{&stubNet{name: "z", caps: feature.Caps{SetTimer: true, Delete: true}}}
+	b := &Bot{net: n, cfg: &config.Config{}, ctx: context.Background()}
+	holding := true
+	b.pass.Passed = func(feature.Chat) bool { return holding }
+	try := func() (set, gone bool) {
+		chat := feature.Chat{User: "bob"}
+		gone, _ = b.Delete(context.Background(), chat, 7)
+		return b.SetTimer(context.Background(), chat, time.Hour), gone
+	}
+	if set, gone := try(); !set || !gone {
+		t.Errorf("under a pass: set %v, gone %v", set, gone)
+	}
+	holding = false
+	if set, gone := try(); set || gone {
+		t.Errorf("without a pass: set %v, gone %v", set, gone)
+	}
+	holding = true
+	b.closing.Store(true)
+	if set, gone := try(); set || gone {
+		t.Errorf("while stopping: set %v, gone %v", set, gone)
+	}
+	if got := n.got(); !slices.Equal(got, []string{"delete bob 7", "timer bob 1h0m0s"}) {
+		t.Errorf("calls %q", got)
+	}
+}
+
 // A reload reaches every network that takes one, then each feature's hook;
 // none does once the bot is stopping.
 func TestBotReload(t *testing.T) {
@@ -347,9 +381,48 @@ func TestJoinGivesUpOnADownNetwork(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("still waiting for a network that never came up")
 	}
-	if n := strings.Count(buf.String(), "a post dropped: its network isn't reachable"); n != 2 {
+	if n := strings.Count(buf.String(), "a post didn't go: its network isn't connected after"); n != 2 {
 		t.Fatalf("%d warnings: %q", n, buf.String())
 	}
+}
+
+// Once one post has waited in vain for a network, the next don't, each
+// holding a slot, but go as soon as it is up.
+func TestJoinWaitsOnceForADownNetwork(t *testing.T) {
+	defer func(d time.Duration) { upWait = d }(upWait)
+	upWait = 20 * time.Millisecond
+	a := &stubNet{name: "a", prefix: "a", known: make(chan struct{}), idv: "aid"}
+	z := &stubNet{name: "z", prefix: "z", known: make(chan struct{})}
+	j, ctx := Join(a, z), context.Background()
+	if j.Reachable(ctx, feature.Chat{User: "a1"}) {
+		t.Fatal("reachable while down")
+	}
+	upWait = time.Minute
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := j.Delivered(ctx, feature.Message{Chat: feature.Chat{User: "a1"}})
+		done <- ok || j.Reachable(ctx, feature.Chat{GroupID: "a2"})
+	}()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("reachable while down")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("waited again for a network that is down")
+	}
+	close(a.known)
+	if !j.Reachable(ctx, feature.Chat{User: "a1"}) {
+		t.Fatal("not reachable once up")
+	}
+	go func() { done <- j.Reachable(ctx, feature.Chat{User: "z1"}) }()
+	select {
+	case <-done:
+		t.Fatal("didn't wait for another network")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(z.known)
+	<-done
 }
 
 // groupNet is a stubNet that looks up one group directly, and knows a

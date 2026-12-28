@@ -248,3 +248,24 @@ func TestReloaded(t *testing.T) {
 		t.Errorf("made a picture while off: %v", err)
 	}
 }
+
+// A bad quality in place while pictures are off fails the reload that turns
+// them on; mended first, it turns them on.
+func TestReloadedOnWithBadQuality(t *testing.T) {
+	h := host(map[string]string{"IMAGE_MODEL": "off", "IMAGE_QUALITY": "ultra"})
+	if err := Register(h); err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range []string{"x/painter", ""} { // "" is the default model
+		if err := h.ReadSettings("IMAGE_MODEL", on); err == nil || !strings.Contains(err.Error(), "IMAGE_QUALITY") || len(h.ToolGroups()) != 0 {
+			t.Errorf("IMAGE_MODEL=%q: %v, %v", on, err, h.ToolGroups())
+		}
+	}
+	if err := h.ReadSettings("IMAGE_MODEL", "no"); err != nil {
+		t.Errorf("still off: %v", err)
+	}
+	h.ReadSettings("IMAGE_QUALITY", "high")
+	if err := h.ReadSettings("IMAGE_MODEL", "x/painter"); err != nil || len(h.ToolGroups()) != 1 {
+		t.Errorf("mended: %v, %v", err, h.ToolGroups())
+	}
+}

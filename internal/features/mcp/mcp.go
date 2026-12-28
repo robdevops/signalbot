@@ -632,6 +632,9 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 		if err != nil {
 			gt.open(nil)
 			logx.Errorf("MCP server %s unavailable, its tools are left out: %s", name, describe(err, cfg.Addon != nil))
+			if s, ok := c.(*stdioConn); ok {
+				s.halt() // nothing would use it, or restart it
+			}
 			delete(servers, name) // so no key of its keyboard sends a command it never registered
 			continue
 		}

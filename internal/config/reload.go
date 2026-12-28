@@ -20,7 +20,7 @@ var Reloadable = []string{
 	"SIGNAL_GROUP_IDS", "SIGNAL_DM_USERS", "TELEGRAM_DM_USERS", "DISCORD_DM_USERS", "SLACK_DM_USERS",
 	"GROUP_ADMINS", "SCHEDULE_ALLOWED_USERS",
 	"MODEL", "MODEL_REASONING", "MODEL_SYSTEM_PROMPT", "DAILY_BUDGET", "INTRO",
-	"DARKMODE", "IMAGE_MODEL", "IMAGE_QUALITY",
+	"DARKMODE", "IMAGE_QUALITY", "IMAGE_MODEL", // in this order: IMAGE_MODEL's check reads the quality
 }
 
 // Current is the Reloadable settings as the environment has them, "" for

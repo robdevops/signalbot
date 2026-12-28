@@ -33,6 +33,24 @@ func TestApply(t *testing.T) {
 	}
 }
 
+// IMAGE_QUALITY is applied before IMAGE_MODEL, whose check reads it, so one
+// reload can mend it and turn pictures on.
+func TestApplyQualityBeforeModel(t *testing.T) {
+	for _, k := range Reloadable {
+		t.Setenv(k, "")
+	}
+	t.Setenv("IMAGE_MODEL", "off")
+	t.Setenv("IMAGE_QUALITY", "ultra")
+	defer logx.SetOutput(&logx.Buffer{}, &logx.Buffer{}, true)()
+	var saw string
+	err := Apply(map[string]string{"IMAGE_MODEL": "x/painter", "IMAGE_QUALITY": "high"}, map[string]func(string) error{
+		"IMAGE_MODEL": func(string) error { saw = Env("IMAGE_QUALITY", ""); return nil },
+	})
+	if err != nil || saw != "high" {
+		t.Errorf("%v; IMAGE_MODEL's check saw the quality %q", err, saw)
+	}
+}
+
 // docs/CONFIGURATION.md lists just the settings a reload applies.
 func TestReloadableIsDocumented(t *testing.T) {
 	data, err := os.ReadFile("../../docs/CONFIGURATION.md")

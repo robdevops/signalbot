@@ -600,12 +600,13 @@ type Host interface {
 	React(chat Chat, msg Message, emoji string)
 	// SetTimer turns on the disappearing-messages timer of a DM, where the
 	// network can (Caps.SetTimer), for d, and reports whether it did: never
-	// in a group, nor over a timer already on. It asks the network, so a
-	// feature calls it only where it may block.
+	// in a group, nor over a timer already on. A DM pass is enough. It asks
+	// the network, so a feature calls it only where it may block.
 	SetTimer(ctx context.Context, chat Chat, d time.Duration) bool
 	// Delete deletes the bot's own message sent in chat, where the network
-	// can (Caps.Delete), and reports whether it is gone, or if not, why. It
-	// asks the network, so a feature calls it only where it may block.
+	// can (Caps.Delete), and reports whether it is gone, or if not, why. In
+	// a DM, a DM pass is enough. It asks the network, so a feature calls it
+	// only where it may block.
 	Delete(ctx context.Context, chat Chat, sent int64) (gone bool, why Failure)
 	// Typing shows the bot typing in chat until stop is called, which may
 	// be called more than once. It does nothing while the bot stops.
