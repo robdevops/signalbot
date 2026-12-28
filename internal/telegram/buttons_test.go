@@ -417,3 +417,44 @@ func TestPhotoIDs(t *testing.T) {
 	send(gate, pond)
 	want("sendMediaGroup", 4, "photo attach://p0;photo attach://p1;", "the gatethe pond")
 }
+
+// A clip Telegram refuses leaves the buttons to a message of their own,
+// where the text went as the caption of what came before it.
+func TestButtonsOutliveRefusedClip(t *testing.T) {
+	mk := feature.Markup{Buttons: [][]feature.Button{{{Label: "Next", Data: "next"}}}}
+	for name, text := range map[string]string{"a caption": "Look", "no text": ""} {
+		for _, video := range []*feature.Video{nil, {Data: []byte("an mp4")}} {
+			captureLogs(t)
+			f := newFake(t)
+			f.results["sendPhoto"], f.results["sendVideo"] = `{"message_id":601}`, `{"message_id":601}`
+			f.errs["sendVoice"] = `{"ok":false,"error_code":400,"description":"Bad Request: wrong file"}`
+			var pics []feature.Picture
+			if video == nil {
+				pics = []feature.Picture{{Data: []byte("\x89PNG\r\n\x1a\n")}}
+			}
+			ids := connected(f.client()).Send(feature.Chat{GroupID: groupS}, text, pics, nil, 0, &feature.Clips{Audio: []byte("ID3 clip"), Video: video}, mk)
+			m := f.callsTo("sendMessage")
+			if !reflect.DeepEqual(ids, []int64{601, 500}) || len(m) != 1 || m[0].Params["text"] != "·" || m[0].Params["reply_markup"] == nil {
+				t.Errorf("%s, video %v: ids %v, sendMessage %+v", name, video != nil, ids, m)
+			}
+		}
+	}
+}
+
+// A silent post whose edit goes as a new message is silent there too.
+func TestEditAnewSilent(t *testing.T) {
+	captureLogs(t)
+	f := newFake(t)
+	c := connected(f.client())
+	ch, mk := feature.Chat{GroupID: groupS}, feature.Markup{Silent: true}
+	no := `{"ok":false,"error_code":400,"description":"Bad Request: there is no media in the message to edit"}`
+	f.errs["editMessageMedia"] = no
+	c.Edit(ch, 504, "Rain", []feature.Picture{{Data: []byte("\x89PNG\r\n\x1a\n")}}, nil, nil, mk)
+	f.errs["editMessageMedia"] = no
+	c.EditVideo(ch, 504, "Rain", &feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}}, nil, mk)
+	for _, method := range []string{"sendPhoto", "sendVideo"} {
+		if s := f.callsTo(method); len(s) != 1 || s[0].Params["disable_notification"] != "true" {
+			t.Errorf("%s %+v", method, s)
+		}
+	}
+}

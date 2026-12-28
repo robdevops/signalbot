@@ -160,13 +160,13 @@ func (c *Client) edit(ch feature.Chat, sent int64, text string, pics []feature.P
 		if refused(err) && !notModified(err) {
 			cancel()
 			log.Warnf("a video goes in a new message: %v", err)
-			return c.Send(ch, text, nil, known, 0, clips, feature.Markup{Buttons: mk.Buttons})
+			return c.Send(ch, text, nil, known, 0, clips, feature.Markup{Buttons: mk.Buttons, Silent: mk.Silent})
 		}
 	case len(pics) > 0:
 		err = c.editMedia(ctx, d.chat, sent, "photo", pics[0].Data, cut(maxCaption), known, rm)
 		if refused(err) && !notModified(err) {
 			cancel()
-			return c.Send(ch, text, pics[:1], known, 0, clips.Asking(), feature.Markup{Buttons: mk.Buttons})
+			return c.Send(ch, text, pics[:1], known, 0, clips.Asking(), feature.Markup{Buttons: mk.Buttons, Silent: mk.Silent})
 		}
 	case len(t.Runes) > 0:
 		params := map[string]any{"chat_id": d.chat, "message_id": sent, "text": string(cut(maxChars).Runes), "entities": entities(cut(maxChars), known), "link_preview_options": c.previews()}
