@@ -170,3 +170,22 @@ func TestEditFailure(t *testing.T) {
 		}
 	}
 }
+
+// An edit whose new picture is refused, one of several too, fails and
+// leaves the message as it was, rather than take the old picture away.
+func TestEditPictureRefused(t *testing.T) {
+	captureLogs(t)
+	pics := []feature.Picture{{Data: []byte("p0")}, {Data: []byte("p1")}}
+	for _, text := range []string{"", "Hi, Bob."} {
+		for n := 1; n <= 2; n++ {
+			f := newFake(t)
+			f.fail("files.getUploadURLExternal", "file_uploads_disabled")
+			c := connected(f.client(t))
+			why := feature.Down
+			ids := c.Edit(feature.Chat{GroupID: "slack:" + channel}, 1700000000000001, text, pics[:n], nil, &feature.Clips{Why: &why}, feature.Markup{Buttons: [][]feature.Button{{{Label: "Next", Data: "next"}}}})
+			if len(ids) != 0 || why != feature.Refused || len(f.callsTo("chat.update")) != 0 {
+				t.Errorf("%q, %d pictures: ids %v, why %v, updates %v", text, n, ids, why, f.callsTo("chat.update"))
+			}
+		}
+	}
+}

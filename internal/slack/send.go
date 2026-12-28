@@ -172,7 +172,7 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 			log.Warnf("a gallery goes as image blocks: %v", err)
 		}
 	}
-	images, reused, waits := c.pictureBlocks(pics, clips)
+	images, reused, _, waits := c.pictureBlocks(pics, clips)
 	if waits {
 		return nil
 	}
@@ -627,9 +627,9 @@ const (
 
 // pictureBlocks is pics, at most maxPictures, as image blocks: each by its
 // file ID if it was uploaded lately, and in reused by it, else uploaded now;
-// one that fails is logged and left out, unless the post waits for that
-// (Clips.Later).
-func (c *Client) pictureBlocks(pics []feature.Picture, clips *feature.Clips) (blocks []any, reused map[string]feature.Picture, waits bool) {
+// one that fails is logged and left out, missed the first one's error,
+// unless the post waits for that (Clips.Later).
+func (c *Client) pictureBlocks(pics []feature.Picture, clips *feature.Clips) (blocks []any, reused map[string]feature.Picture, missed error, waits bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), picturesWait)
 	defer cancel()
 	reused = map[string]feature.Picture{}
@@ -639,19 +639,21 @@ func (c *Client) pictureBlocks(pics []feature.Picture, clips *feature.Clips) (bl
 			reused[id] = p
 		} else {
 			if ctx.Err() != nil {
+				missed = cmp.Or(missed, ctx.Err())
 				continue // one before it used up the time; a picture uploaded earlier still shows
 			}
 			var err error
 			if id, err = c.uploadPicture(ctx, p); err != nil {
 				if clips.Later(kind(err), true, c.Up) {
-					return nil, nil, true
+					return nil, nil, nil, true
 				}
+				missed = cmp.Or(missed, err)
 				continue
 			}
 		}
 		blocks = append(blocks, map[string]any{"type": "image", "slack_file": map[string]string{"id": id}, "alt_text": txt.Clamp(cmp.Or(p.Name, "image"), 2000)})
 	}
-	return blocks, reused, false
+	return blocks, reused, missed, false
 }
 
 // uploadPicture uploads p for an image block, with the extension and type
@@ -747,7 +749,8 @@ func (c *Client) keepBlocks(channel, ts string, blocks []any) {
 // that, as after a restart, it reads the message back from Slack first
 // (if that fails, so does the edit). It returns sent, or none if the edit
 // failed, which is logged, and clips say why (Why); one whose picture
-// can't be uploaded now waits, rather than go without it.
+// can't be uploaded now waits, and one whose picture is refused fails, so
+// the message keeps the one it had.
 func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64 {
 	failed := func(err error) []int64 {
 		log.Errorf("edit failed: %v", err)
@@ -779,8 +782,12 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 		blocks = append(blocks, kept...)
 	} else {
 		var waits bool
-		if blocks, reused, waits = c.pictureBlocks(pics, clips); waits {
+		var missed error
+		if blocks, reused, missed, waits = c.pictureBlocks(pics, clips); waits {
 			return nil
+		}
+		if missed != nil { // going on without it would take the old picture away
+			return failed(missed)
 		}
 		secs := sections(t, known)
 		blocks = append(blocks, secs[:min(len(secs), maxBlocks-len(blocks)-len(mk.Buttons))]...)
