@@ -346,7 +346,7 @@ func Find(config, name string) (string, State, error) {
 
 // SetDisabled turns the server name in config on or off, by changing or
 // adding its "disabled" in place, so the rest of its file stays as the
-// owner wrote it. It reports whether anything changed.
+// owner wrote it, and stays theirs. It reports whether anything changed.
 func SetDisabled(config, name string, disabled bool) (bool, error) {
 	file, state, err := Find(config, name)
 	switch {
@@ -356,10 +356,6 @@ func SetDisabled(config, name string, disabled bool) (bool, error) {
 		return false, fmt.Errorf("no MCP server %q in %s", name, config)
 	case (state == Disabled) == disabled:
 		return false, nil
-	}
-	fi, err := os.Stat(file)
-	if err != nil {
-		return false, err
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -386,7 +382,7 @@ func SetDisabled(config, name string, disabled bool) (bool, error) {
 		}
 		out = slices.Concat(data[:s.open], []byte(`"disabled": `+value+sep), data[s.open:])
 	}
-	return true, writeFile(file, out, fi.Mode().Perm())
+	return true, fsx.Rewrite(file, out)
 }
 
 // spot is where a server is in a file of MCP_CONFIG.

@@ -13,6 +13,31 @@ func WriteAtomic(path string, data []byte) error { return WriteAtomicMode(path, 
 
 // WriteAtomicMode is WriteAtomic, with the file's permissions mode.
 func WriteAtomicMode(path string, data []byte, mode fs.FileMode) error {
+	return write(path, data, func(f *os.File) error { return f.Chmod(mode) })
+}
+
+// Rewrite is WriteAtomic for a file that exists, which keeps its owner,
+// group and permissions. A link stays one: the file it names is replaced.
+func Rewrite(path string, data []byte) error {
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	return write(path, data, func(f *os.File) error {
+		if err := keepOwner(f, fi); err != nil {
+			return err
+		}
+		return f.Chmod(fi.Mode().Perm())
+	})
+}
+
+// write replaces the file at path with data, by way of a temporary file
+// that access gives its owner and permissions.
+func write(path string, data []byte, access func(*os.File) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*.tmp")
 	if err != nil {
 		return err
@@ -20,7 +45,7 @@ func WriteAtomicMode(path string, data []byte, mode fs.FileMode) error {
 	defer os.Remove(f.Name()) // does nothing once renamed
 	_, err = f.Write(data)
 	if err == nil {
-		err = f.Chmod(mode)
+		err = access(f)
 	}
 	if err == nil {
 		err = f.Sync()
