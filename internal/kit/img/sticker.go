@@ -36,7 +36,11 @@ func Flatten(data []byte) []byte {
 	if o, ok := m.(interface{ Opaque() bool }); ok && o.Opaque() {
 		return data
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, m.Bounds().Dx(), m.Bounds().Dy()))
+	w, h := m.Bounds().Dx(), m.Bounds().Dy()
+	if int64(w)*int64(h)*4 > decodeLimit { // a palette picture, a byte a pixel until now
+		return data
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	draw.Draw(dst, dst.Rect, image.NewUniform(Backdrop), image.Point{}, draw.Src)
 	draw.Draw(dst, dst.Rect, m, m.Bounds().Min, draw.Over)
 	var b bytes.Buffer
