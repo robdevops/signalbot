@@ -518,6 +518,47 @@ func TestSwapVideo(t *testing.T) {
 	}
 }
 
+// After a buttons op's picture went in a new message, the post is that one
+// to later replies and deletes, too, unless the post's first message, such
+// as an album before its text, still stands.
+func TestSwapSentAnew(t *testing.T) {
+	next := [][]ext.Button{{{Label: "Next", Data: "3"}}}
+	for _, tc := range []struct {
+		alone   bool
+		anew    []int64
+		sent    int64
+		deletes bool
+	}{
+		{true, []int64{502}, 502, true},
+		{true, []int64{502, 503}, 502, false},
+		{false, []int64{502}, 500, false},
+	} {
+		a, h := buttonAddon(&pressConn{result: `{"content":[]}`}, true)
+		h.Bot.Caps = feature.Caps{Buttons: true, EditMedia: true, Delete: true}
+		a.cfg.Post = true
+		a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+		a.lease(inA)
+		chat := a.chatID(inA)
+		a.apply(ext.Op{ID: "1", Op: "post", Chat: chat, Text: "The map", Buttons: next, OnPress: "press"})
+		h.Posts()[0].OnSent([]int64{501}, false)
+		if !tc.alone {
+			a.rememberPosted(chat, []string{"1"}, []int64{500, 501})
+		}
+		a.apply(ext.Op{ID: "2", Op: "buttons", Chat: chat, Post: "1", Images: []ext.Image{{Data: tinyPNG(), MimeType: "image/png"}}, Buttons: next})
+		h.Posts()[1].OnSent(tc.anew, false)
+		a.apply(ext.Op{ID: "3", Op: "post", Chat: chat, Text: "Here", ReplyTo: "1"})
+		if p := h.Posts()[2]; p.ReplyTo != tc.sent {
+			t.Errorf("%+v: reply to %d", tc, p.ReplyTo)
+		}
+		h.Posts()[2].OnSent([]int64{510}, false)
+		a.apply(ext.Op{ID: "4", Op: "delete", Chat: chat, Post: "1"})
+		eventually(t, "the delete", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.done["4"] })
+		if got := h.Deleted(); (len(got) == 1 && got[0] == tc.sent) != tc.deletes {
+			t.Errorf("%+v: deleted %v", tc, got)
+		}
+	}
+}
+
 // The context says how the chat's disappearing-messages timer is, where its
 // network has them, but not for a press, which doesn't tell.
 func TestContextTimer(t *testing.T) {

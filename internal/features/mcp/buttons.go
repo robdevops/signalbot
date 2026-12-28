@@ -282,6 +282,12 @@ func (a *addon) rebutton(o ext.Op, made func(done bool)) (post *feature.Post, wh
 			}
 			if last := sent[len(sent)-1]; last != x.Sent || len(sent) > 1 { // sent anew
 				x.Sent, x.Single, x.At, x.Edits = last, len(sent) == 1, a.now(), 0
+				// and so it is to later replies, reactions and deletes; a
+				// post that wasn't alone still has its first message
+				if op, ok := a.posted[x.Post]; ok && op.Chat == x.ChatID && op.Alone {
+					op.Sent, op.Alone = sent[0], len(sent) == 1
+					a.posted[x.Post] = op
+				}
 			} else {
 				x.Edits++
 			}
