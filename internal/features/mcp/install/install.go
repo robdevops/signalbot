@@ -232,10 +232,23 @@ func binaryIn(tgz []byte, name, dir string) ([]byte, error) {
 }
 
 // PutBinary writes bin as dir/name, executable, by a rename, so a copy
-// that is running is left whole.
+// that is running is left whole. The folders it makes can be entered by
+// the bot's user, whatever the umask.
 func PutBinary(dir, name string, bin []byte) error {
+	var made []string
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Stat(d); !errors.Is(err, fs.ErrNotExist) || d == filepath.Dir(d) {
+			break
+		}
+		made = append(made, d)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
+	}
+	for _, d := range made {
+		if err := os.Chmod(d, 0o755); err != nil {
+			return err
+		}
 	}
 	return writeFile(filepath.Join(dir, name), bin, 0o755)
 }
