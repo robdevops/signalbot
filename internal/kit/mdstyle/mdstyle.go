@@ -57,8 +57,8 @@ func (s *Text) Add(rs []rune, st Style) {
 // and [text](url) its text kept as a Link if keepLinks, for a network that
 // shows a link under its own text, else "text (url)"; lists, tables and
 // quotes stay as written. Inline markers open and close only at word
-// boundaries, an unmatched one stays literal, and nothing in code is
-// converted.
+// boundaries, an unmatched one stays literal, and nothing in code or a
+// bare URL is converted.
 func Parse(md string, keepLinks bool) Text {
 	s := Text{}
 	s.keepLinks = keepLinks
@@ -200,8 +200,9 @@ func link(rs []rune) (text, url []rune, n int) {
 
 // bareURL is the length of the http(s) URL at the start of rs, or 0. It
 // ends at white space, a bracket it doesn't open, a character no URL has,
-// full-width punctuation, or a * or ~ after a letter that isn't ASCII,
-// which styles the text after a URL with no space between.
+// full-width punctuation, a long dash or ellipsis, or a * or ~ after a
+// letter that isn't ASCII, which styles the text after a URL with no space
+// between.
 func bareURL(rs []rune) int {
 	if len(rs) == 0 || rs[0] != 'h' && rs[0] != 'H' {
 		return 0
@@ -212,7 +213,7 @@ func bareURL(rs []rune) int {
 	depth := 0
 	for i, r := range rs {
 		switch {
-		case unicode.IsSpace(r), strings.ContainsRune("<>\"`|，、。；：！？（）「」『』【】《》“”", r),
+		case unicode.IsSpace(r), strings.ContainsRune("<>\"`|，、。；：！？（）「」『』【】《》“”—…", r),
 			(r == '*' || r == '~') && rs[i-1] > unicode.MaxASCII:
 			return i
 		case r == '(' || r == '[':

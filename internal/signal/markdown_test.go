@@ -67,6 +67,7 @@ func TestMarkdown(t *testing.T) {
 		{"(https://x.org/a)_真_ |https://x.org/a|**b**|", "(https://x.org/a)真 |https://x.org/a|b|", []string{"36:1:BOLD", "17:1:ITALIC"}},
 		{"||https://x.org/中_文_字|| ~~https://x.org~~", "https://x.org/中_文_字 https://x.org", []string{"20:13:STRIKETHROUGH", "0:19:SPOILER"}},
 		{"_see [中](https://x.org/中_文_字)_吧", "see 中 (https://x.org/中_文_字)吧", []string{"0:27:ITALIC"}},
+		{"_https://x.org/a_—see https://x.org/b…_真_", "https://x.org/a—see https://x.org/b…真", []string{"0:15:ITALIC", "36:1:ITALIC"}},
 		{"**[https://x.org](https://x.org)**", "https://x.org", []string{"0:13:BOLD"}},
 		// UTF-16 offsets.
 		{"\U0001F389 **yay** \U0001F389", "\U0001F389 yay \U0001F389", []string{"3:3:BOLD"}},
