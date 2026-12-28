@@ -44,3 +44,9 @@ jobs:
           else
             go run ./internal/arch/sizes >> "$GITHUB_STEP_SUMMARY"
           fi
+  docker: # the image builds from what .dockerignore lets through, and runs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t signalbot .
+      - run: docker run --rm signalbot --version

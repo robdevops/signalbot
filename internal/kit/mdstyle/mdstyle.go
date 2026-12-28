@@ -57,8 +57,8 @@ func (s *Text) Add(rs []rune, st Style) {
 // and [text](url) its text kept as a Link if keepLinks, for a network that
 // shows a link under its own text, else "text (url)"; lists, tables and
 // quotes stay as written. Inline markers open and close only at word
-// boundaries, an unmatched one stays literal, and nothing in code is
-// converted.
+// boundaries, an unmatched one stays literal, and nothing in code or a
+// bare URL is converted.
 func Parse(md string, keepLinks bool) Text {
 	s := Text{}
 	s.keepLinks = keepLinks
@@ -130,6 +130,11 @@ func (s *Text) span(rs []rune, i int, st Style) int {
 			}
 			return n
 		}
+	case 'h', 'H':
+		if n := bareURL(rs[i:]); n > 0 { // as it is, with any marker in it
+			s.Add(rs[i:i+n], st)
+			return n
+		}
 	}
 	for _, d := range delims {
 		c, n := rune(d.marker[0]), len(d.marker)
@@ -193,6 +198,35 @@ func link(rs []rune) (text, url []rune, n int) {
 	return nil, nil, 0
 }
 
+// bareURL is the length of the http(s) URL at the start of rs, or 0. It
+// ends at white space, a bracket it doesn't open, a character no URL has,
+// full-width punctuation, a long dash or ellipsis, or a * or ~ after a
+// letter that isn't ASCII, which styles the text after a URL with no space
+// between.
+func bareURL(rs []rune) int {
+	if len(rs) == 0 || rs[0] != 'h' && rs[0] != 'H' {
+		return 0
+	}
+	if head := strings.ToLower(string(rs[:min(len(rs), len("https://"))])); !strings.HasPrefix(head, "http://") && head != "https://" {
+		return 0
+	}
+	depth := 0
+	for i, r := range rs {
+		switch {
+		case unicode.IsSpace(r), strings.ContainsRune("<>\"`|，、。；：！？（）「」『』【】《》“”—…", r),
+			(r == '*' || r == '~') && rs[i-1] > unicode.MaxASCII:
+			return i
+		case r == '(' || r == '[':
+			depth++
+		case (r == ')' || r == ']') && depth == 0:
+			return i
+		case r == ')' || r == ']':
+			depth--
+		}
+	}
+	return len(rs)
+}
+
 // opens reports whether n of c at rs[i] open a styled span: at the start
 // of a word, followed by text.
 func opens(rs []rune, i int, c rune, n int) bool {
@@ -201,9 +235,16 @@ func opens(rs []rune, i int, c rune, n int) bool {
 
 // closes is where n of c close a span whose text starts at rs[from], at the
 // end of a word, skipping code spans; -1 if nowhere. In a run of three,
-// "**" closes at its end, so "***x***" is bold and italic.
+// "**" closes at its end, so "***x***" is bold and italic. In a bare URL
+// "_" is the URL's, and so is another marker if the URL goes on after it.
 func closes(rs []rune, from int, c rune, n int) int {
+	url := 0 // where the last bare URL ends, less the punctuation after it
 	for j := from; j < len(rs); {
+		if u := bareURL(rs[j:]); u > 0 && j >= url {
+			for url = j + u; strings.ContainsRune(".,:;!?'*_~", rs[url-1]); {
+				url--
+			}
+		}
 		l := repeats(rs, j)
 		switch {
 		case rs[j] == '`':
@@ -211,7 +252,8 @@ func closes(rs []rune, from int, c rune, n int) int {
 				l = end + l - j
 			}
 		case rs[j] == c && (l == n || n == 2 && l == 3 && c != '~' && c != '|') && j > from &&
-			!unicode.IsSpace(rs[j-1]) && (j+l == len(rs) || !spaced(rs[j+l])):
+			!unicode.IsSpace(rs[j-1]) && (j+l == len(rs) || !spaced(rs[j+l])) &&
+			(j >= url || c != '_' && !strings.ContainsRune("/.?&=", rs[j+l])):
 			return j + l - n
 		}
 		j += l

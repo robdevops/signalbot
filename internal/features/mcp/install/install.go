@@ -232,10 +232,23 @@ func binaryIn(tgz []byte, name, dir string) ([]byte, error) {
 }
 
 // PutBinary writes bin as dir/name, executable, by a rename, so a copy
-// that is running is left whole.
+// that is running is left whole. The folders it makes can be entered by
+// the bot's user, whatever the umask.
 func PutBinary(dir, name string, bin []byte) error {
+	var made []string
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Stat(d); !errors.Is(err, fs.ErrNotExist) || d == filepath.Dir(d) {
+			break
+		}
+		made = append(made, d)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
+	}
+	for _, d := range made {
+		if err := os.Chmod(d, 0o755); err != nil {
+			return err
+		}
 	}
 	return writeFile(filepath.Join(dir, name), bin, 0o755)
 }
@@ -333,7 +346,7 @@ func Find(config, name string) (string, State, error) {
 
 // SetDisabled turns the server name in config on or off, by changing or
 // adding its "disabled" in place, so the rest of its file stays as the
-// owner wrote it. It reports whether anything changed.
+// owner wrote it, and stays theirs. It reports whether anything changed.
 func SetDisabled(config, name string, disabled bool) (bool, error) {
 	file, state, err := Find(config, name)
 	switch {
@@ -343,10 +356,6 @@ func SetDisabled(config, name string, disabled bool) (bool, error) {
 		return false, fmt.Errorf("no MCP server %q in %s", name, config)
 	case (state == Disabled) == disabled:
 		return false, nil
-	}
-	fi, err := os.Stat(file)
-	if err != nil {
-		return false, err
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -373,7 +382,7 @@ func SetDisabled(config, name string, disabled bool) (bool, error) {
 		}
 		out = slices.Concat(data[:s.open], []byte(`"disabled": `+value+sep), data[s.open:])
 	}
-	return true, writeFile(file, out, fi.Mode().Perm())
+	return true, fsx.Rewrite(file, out)
 }
 
 // spot is where a server is in a file of MCP_CONFIG.

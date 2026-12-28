@@ -16,6 +16,7 @@ RUN go mod download
 ENV GOPROXY=off
 COPY *.go ./
 COPY internal ./internal
+COPY addon ./addon
 COPY cmd ./cmd
 RUN go build -trimpath -tags "${TAGS}" -ldflags "-s -w -X main.version=${VERSION}" -o /signalbot .
 # signalctl, for one-off signal-cli chores: docker exec signalbot /signalctl blocked

@@ -136,6 +136,11 @@ func TestFlatten(t *testing.T) {
 	if data := pngOf(t, disc(90, 60)); !bytes.Equal(Flatten(data), data) {
 		t.Error("a picture over the limit was decoded")
 	}
+	// A palette picture takes a byte a pixel decoded, but four laid out.
+	decodeLimit = 90 * 60
+	if data := pngOf(t, image.NewPaletted(image.Rect(0, 0, 90, 60), color.Palette{color.NRGBA{}})); !bytes.Equal(Flatten(data), data) {
+		t.Error("a palette picture was laid on a canvas over the limit")
+	}
 }
 
 // Sticker's longer side is 512 pixels, whatever the picture's, and what

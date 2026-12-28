@@ -24,7 +24,7 @@ By default the bot reaches signal-cli over TCP on `127.0.0.1:7583`. That is the 
 4. Set `SIGNALCLI_SOCKET=/run/signal-cli/socket` in `/etc/signalbot.env`.
 5. Add the bot’s service user to the `signal-cli` Linux system group.
    - **systemd:** uncomment `SupplementaryGroups=signal-cli` in `signalbot.service` (or add it in a drop-in, `sudo systemctl edit signalbot`), then `sudo systemctl daemon-reload` and `sudo systemctl restart signalbot`.
-   - **Docker:** in `compose.yaml`, remove `network_mode: host`, add `- /run/signal-cli:/run/signal-cli` under `volumes:`, and add `group_add: ["<GID>"]` with the group's number from `getent group signal-cli | cut -d: -f3` (the image has no `signal-cli` group to look the name up in). Then `sudo docker compose up -d`. The container mounts only the socket's directory, so the data directory isn't there to read, and keeps its own network.
+   - **Docker:** in `compose.yaml`, remove `network_mode: host`, add `- /run/signal-cli:/run/signal-cli` under `volumes:`, and add `group_add: ["<GID>"]` with the group's number from `getent group signal-cli | cut -d: -f3` (the image has no `signal-cli` group to look the name up in). Then run the [start command](../README.md#install-as-a-docker-container) again. The container mounts only the socket's directory, so the data directory isn't there to read, and keeps its own network.
 
 ## How access works
 
