@@ -501,9 +501,25 @@ func TestSwapVideo(t *testing.T) {
 	}
 	p.OnSent([]int64{502}, false)
 
+	// Once the chat's lease has ended, what it shows can't be replaced, but
+	// its buttons can.
+	now := a.now()
+	a.now = func() time.Time { return now.Add(leaseLife) }
+	for id, o := range map[string]ext.Op{"v": {Video: clip("pond")}, "i": {Images: []ext.Image{{Data: tinyPNG(), MimeType: "image/png"}}}} {
+		o.ID, o.Op, o.Chat, o.Post, o.Buttons = id, "buttons", chat, "1", next
+		if why := a.apply(o); why != "for a chat without a lease" || len(h.Posts()) != 3 {
+			t.Errorf("%s without a lease: %q, %d posts", id, why, len(h.Posts()))
+		}
+	}
+	if why := a.apply(ext.Op{ID: "b", Op: "buttons", Chat: chat, Post: "1", Buttons: next}); why != "" || len(h.Posts()) != 4 {
+		t.Errorf("buttons alone: %q, %d posts", why, len(h.Posts()))
+	}
+	h.Posts()[3].OnSent([]int64{502}, false)
+	a.now = func() time.Time { return now }
+
 	refused := func(id string, v *ext.Video) {
 		t.Helper()
-		if why := a.apply(ext.Op{ID: id, Op: "buttons", Chat: chat, Post: "1", Video: v, Buttons: next}); !strings.HasPrefix(why, "buttons ops with a video") || len(h.Posts()) != 3 {
+		if why := a.apply(ext.Op{ID: id, Op: "buttons", Chat: chat, Post: "1", Video: v, Buttons: next}); !strings.HasPrefix(why, "buttons ops with a video") || len(h.Posts()) != 4 {
 			t.Errorf("%s: %q, %d posts", id, why, len(h.Posts()))
 		}
 	}

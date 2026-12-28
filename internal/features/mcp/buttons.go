@@ -193,7 +193,8 @@ func (a *addon) mailButtons(id string, out *outgoing) (why string) {
 // o.Post, in the chat o.Chat names, keeping its onPress, by an edit, within the network's edit
 // limits. For a text-only post, o.Text can also replace the text.
 // Pictures and their captions are kept, unless o.Video or o.Images replaces
-// them, with o.Text the caption, where the network can. Once it is made or
+// them, with o.Text the caption, where the network can and the addon holds a
+// lease on the chat. Once it is made or
 // failed, made is called. With no post it returns why the op was dropped, if
 // it was; one for an answer it doesn't remember, or can't edit now, is done
 // with nothing changed.
@@ -207,9 +208,14 @@ func (a *addon) rebutton(o ext.Op, made func(done bool)) (post *feature.Post, wh
 	if i >= 0 {
 		p = a.presses[i]
 	}
+	l, leased := a.leases[o.Chat]
+	leased = leased && now.Before(l.Expires)
 	a.mu.Unlock()
 	if i < 0 || a.host == nil || !a.allows(p.Chat) {
 		return nil, ""
+	}
+	if !leased && (o.Video != nil || len(o.Images) > 0) { // new content, as a post is
+		return nil, "for a chat without a lease"
 	}
 	mk, why := a.addonRows(p.Chat, o.Buttons)
 	if why != "" {

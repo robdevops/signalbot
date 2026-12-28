@@ -422,7 +422,7 @@ type Op struct {
 	// that replaces what the answer or post shows, by an edit of its message
 	// in place, such as the next of a row of clips when its Next is pressed.
 	// Text is then its whole caption (none if empty), cut to what one takes
-	// (1024 characters). It needs the post permission, and isn't
+	// (1024 characters). It needs what a post needs, and isn't
 	// counted against the rate. Send the bytes each time: the bot uploads
 	// to the network only what it hasn't lately. An op whose video can't go
 	// is dropped, its buttons too. Images replace a post's by the same rules;
