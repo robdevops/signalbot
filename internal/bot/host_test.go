@@ -987,9 +987,10 @@ func TestPostDropped(t *testing.T) {
 		h.receive(dm(s))
 	}
 	dropped := make(chan bool, 1)
-	h.b.Post(feature.Post{Chat: feature.Chat{User: aliceID}, Text: "never sent", OnSent: func(_ []int64, d bool) { dropped <- d }})
-	if !<-dropped {
-		t.Fatal("OnSent said it was sent")
+	var why feature.Failure
+	h.b.Post(feature.Post{Chat: feature.Chat{User: aliceID}, Text: "never sent", Clips: feature.Clips{Why: &why}, OnSent: func(_ []int64, d bool) { dropped <- d }})
+	if !<-dropped || why != feature.Down {
+		t.Fatal("OnSent said it was sent, or that it isn't one to send later")
 	}
 	if !strings.Contains(h.logs.String(), "<4>Fake: dropped a post: 4 messages are already waiting in this chat\n") {
 		t.Fatalf("logs:\n%s", h.logs)
@@ -1196,5 +1197,46 @@ func TestCallAPIChargedNoBudget(t *testing.T) {
 	}
 	if h.b.spending() != nil || len(h.requests()) != 3 {
 		t.Fatalf("budget %v, %d requests", h.b.spending(), len(h.requests()))
+	}
+}
+
+// A post that didn't go is said to wait (Clips.Why) only if its network
+// doesn't answer the bot now either, before its OnSent.
+func TestPostUnreached(t *testing.T) {
+	h := start(t, options{buttons: true})
+	h.net.fail.Store(true)
+	for _, away := range []bool{true, false} {
+		h.net.down.Store(away)
+		for _, edit := range []int64{0, 5000} {
+			var why feature.Failure
+			got := make(chan bool, 1)
+			h.b.Post(feature.Post{Chat: feature.Chat{User: aliceID}, Text: "Hi.", Edit: edit, Clips: feature.Clips{Why: &why}, OnSent: func([]int64, bool) { got <- why == feature.Down }})
+			select {
+			case d := <-got:
+				if d != away {
+					t.Errorf("away %v, edit %d: down %v", away, edit, d)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("OnSent never called")
+			}
+		}
+	}
+}
+
+// An edit in a chat that isn't reachable now, while its network
+// answers, is Unsure: the lookup that says so may have failed alone.
+func TestEditUnreachable(t *testing.T) {
+	h := start(t, options{buttons: true})
+	h.net.gated = aliceID
+	why := feature.Refused
+	got := make(chan feature.Failure, 1)
+	h.b.Post(feature.Post{Chat: feature.Chat{User: aliceID}, Text: "Hi.", Edit: 5000, Clips: feature.Clips{Why: &why}, OnSent: func([]int64, bool) { got <- why }})
+	select {
+	case w := <-got:
+		if w != feature.Unsure {
+			t.Errorf("an edit: %v", w)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnSent never called")
 	}
 }

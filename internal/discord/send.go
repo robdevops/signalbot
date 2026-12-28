@@ -202,7 +202,8 @@ type part struct {
 // 5xx, a 429 still waiting, a dropped connection) may have gone, so the
 // text and pictures go on without the clip. The pictures go next, and
 // the video, with the reply when it fits in one message; one that fails
-// goes again without the video. The first message replies to the
+// while Discord answers goes again without the video, then without any
+// files. The first message replies to the
 // bot's own message replyTo if it isn't 0 (sent anyway if that message is
 // gone). mk's buttons go on the
 // last message, and with Silent every message is sent without a
@@ -267,10 +268,8 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 	}
 	msgsOf := c.reply(text, known, true)
 	files := pictures(pics)
-	timeout := time.Minute
 	if video != nil && len(files) < maxFiles {
 		files = append(files, upload{name: fileName(cmp.Or(video.Name, "video")) + ".mp4", mime: videoMime, data: video.Data})
-		timeout = feature.VideoTimeout
 	} else if video != nil {
 		log.Warnf("a post goes without its video: it has %d other files", len(files))
 	}
@@ -290,11 +289,18 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 		log.Warnf("empty reply, nothing sent")
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	// later is a send that failed as Discord can't be reached or says to
+	// wait, or a text it didn't answer: the whole post is one to send again,
+	// whatever went before it (Clips.Later).
+	later := func(err error, upload bool) bool {
+		return err != nil && clips.Later(kind(err), upload, c.Up)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // for the channel and the voice message; each message after has its own
 	defer cancel()
 	chID, err := c.channel(ctx, ch)
 	if err != nil {
 		log.Errorf("send failed: %v", err)
+		later(err, false)
 		return nil
 	}
 	if voice > 0 && !c.mayVoice(chID) {
@@ -319,6 +325,8 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 			if len(files) < maxFiles {
 				files = append(files, clip)
 			}
+		case later(err, true):
+			return nil
 		case err != nil: // it may have been sent: the rest goes without it
 			log.Errorf("the audio clip's voice message failed, so the post goes on without it: %v", err)
 		default:
@@ -362,7 +370,7 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 		}
 		if ix != nil {
 			ix.acknowledged()
-			err = c.send(ctx, http.MethodPatch, "/webhooks/"+ix.app+"/"+ix.token+"/messages/@original", payload, m.files, &out)
+			err = c.sendMessage(http.MethodPatch, "/webhooks/"+ix.app+"/"+ix.token+"/messages/@original", payload, m.files, &out)
 			if err == nil {
 				c.noteHook(snowflake(out.ID), ix)
 			} else {
@@ -378,18 +386,37 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 			if mk.Silent {
 				payload["flags"] = suppressNotifications
 			}
-			err = c.send(ctx, http.MethodPost, "/channels/"+chID+"/messages", payload, m.files, &out)
-			if rest := slices.DeleteFunc(slices.Clone(m.files), isVideo); err != nil && len(rest) < len(m.files) &&
-				(m.text != "" || len(rest) > 0 || payload["components"] != nil) {
-				log.Warnf("a post goes without its video: %v", err)
-				payload["attachments"] = attachments(rest)
-				again, cancel := context.WithTimeout(context.Background(), time.Minute) // the video may have used up the first
-				defer cancel()
-				ctx = again
-				err = c.send(ctx, http.MethodPost, "/channels/"+chID+"/messages", payload, rest, &out)
+			alone := m.text == "" && len(m.embeds) == 0 && payload["components"] == nil // nothing but its files
+			for files := m.files; ; {
+				err = c.sendMessage(http.MethodPost, "/channels/"+chID+"/messages", payload, files, &out)
+				if err == nil || len(files) == 0 {
+					break
+				}
+				if later(err, true) {
+					return nil
+				}
+				rest := slices.DeleteFunc(slices.Clone(files), isVideo)
+				if len(rest) == len(files) {
+					rest = nil
+				}
+				if alone && len(rest) == 0 {
+					break
+				}
+				what := "files"
+				if slices.ContainsFunc(files, isVideo) {
+					what = "video"
+				}
+				log.Warnf("a post goes without its %s: %v", what, err)
+				files, payload["attachments"] = rest, attachments(rest)
 			}
 			if err != nil {
 				log.Errorf("send failed: %v", err)
+				if alone && len(m.files) > 0 {
+					continue // the text after it still goes
+				}
+				if later(err, false) {
+					return nil
+				}
 				return sent
 			}
 		}
@@ -400,6 +427,22 @@ func (c *Client) post(ch feature.Chat, text string, pics []feature.Picture, know
 		c.mu.Unlock()
 	}
 	return sent
+}
+
+// messageTimeout is how long one message has to go, but one with a video,
+// which has feature.VideoTimeout. Tests shorten it.
+var messageTimeout = time.Minute
+
+// sendMessage is send with a time of its own, so an upload that used up its
+// own takes none of what goes after it.
+func (c *Client) sendMessage(method, path string, payload map[string]any, files []upload, out any) error {
+	timeout := messageTimeout
+	if slices.ContainsFunc(files, isVideo) {
+		timeout = feature.VideoTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return c.send(ctx, method, path, payload, files, out)
 }
 
 // voiceRetry is how long a channel that refused a voice message as
@@ -871,14 +914,18 @@ func (c *Client) channel(ctx context.Context, ch feature.Chat) (string, error) {
 // edit without them takes them away. Text left empty with no pictures
 // keeps the message's text. A slash command's reply is edited with its
 // interaction's token while that works. It returns sent, or none if the
-// edit failed, which is logged.
-func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
+// edit failed, which is logged, and clips say why (Why).
+func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64 {
+	failed := func(err error) []int64 {
+		log.Errorf("edit failed: %v", err)
+		clips.Failed(kind(err).Settled(c.Up))
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	chID, err := c.channel(ctx, ch)
 	if err != nil {
-		log.Errorf("edit failed: %v", err)
-		return nil
+		return failed(err)
 	}
 	payload := map[string]any{"components": components(mk.Buttons)}
 	if packs := c.reply(text, known, false); len(packs) > 0 || len(pics) > 0 {
@@ -901,8 +948,7 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 		path = "/webhooks/" + ix.app + "/" + ix.token + "/messages/" + id(sent)
 	}
 	if err := c.send(ctx, http.MethodPatch, path, payload, files, nil); err != nil {
-		log.Errorf("edit failed: %v", err)
-		return nil
+		return failed(err)
 	}
 	return []int64{sent}
 }

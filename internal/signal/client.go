@@ -55,12 +55,35 @@ type rpcMsg struct {
 	Params json.RawMessage `json:"params"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
+		Code    int             `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"` // of a send, {"response": results}
 	} `json:"error"`
 	Envelope *envelope `json:"envelope"` // in a receive's params
 	Account  string    `json:"account"`  // in a receive's params: the account it came to
 	tooLong  bool      // the response was skipped, being over maxLine
+}
+
+// results are how a send went for each recipient.
+type results struct {
+	Results []struct {
+		Type string `json:"type"` // such as SUCCESS or NETWORK_FAILURE
+	} `json:"results"`
+}
+
+// away reports whether a send that reached nobody was one Signal couldn't
+// be reached for, or told to wait, for some.
+func (r results) away() bool {
+	away := false
+	for _, res := range r.Results {
+		switch res.Type {
+		case "SUCCESS":
+			return false
+		case "NETWORK_FAILURE", "RATE_LIMIT_FAILURE":
+			away = true
+		}
+	}
+	return away
 }
 
 // Client is a JSON-RPC client for a signal-cli daemon socket.
@@ -78,8 +101,9 @@ type Client struct {
 	writeTimeout time.Duration // writeTimeout; a test's shorter
 	backoff      time.Duration // the first wait before reconnecting; a test's shorter
 	nextID       atomic.Int64
-	mu           sync.Mutex // guards conn and pending, never held over a write
-	wmu          sync.Mutex // serialises writes
+	awayAt       atomic.Int64 // when a send last failed as Signal couldn't be reached, in Unix ns (Up)
+	mu           sync.Mutex   // guards conn and pending, never held over a write
+	wmu          sync.Mutex   // serialises writes
 	conn         net.Conn
 	pending      map[string]chan *rpcMsg
 	id           atomic.Value  // string: the account's ACI, else its number
@@ -325,11 +349,7 @@ func unmatched(m *rpcMsg) {
 		log.Errorf("signal-cli request %s failed: %s", m.ID, txt.Clamp(m.Error.Message, 200))
 		return
 	}
-	var r struct {
-		Results []struct {
-			Type string `json:"type"`
-		} `json:"results"`
-	}
+	var r results
 	if json.Unmarshal(m.Result, &r) != nil {
 		return
 	}
@@ -374,9 +394,73 @@ var errNotConnected = errors.New("not connected")
 type refusal struct {
 	code    int
 	message string
+	away    bool // Signal couldn't be reached, or said to wait
+	conn    bool // away, as a connection failed: maybe only an upload's, which goes elsewhere
 }
 
 func (r *refusal) Error() string { return fmt.Sprintf("rpc error %d: %s", r.code, r.message) }
+
+// signal-cli's codes for a request that failed on the way to Signal, for one
+// Signal's rate limit refused, and for one that failed in a way of its own,
+// which is what a send that couldn't reach Signal gives, the Java exception's
+// name in its message (ioFailure). A send that reached Signal's server but
+// no recipient is a user error, with each one's result (results).
+const (
+	ioError       = -3
+	rateLimited   = -5
+	internalError = -32603
+)
+
+// ioFailure is an internal error's message where the connection failed,
+// rather than something in the request, such as an attachment it can't read.
+var ioFailure = regexp.MustCompile(`(?i)\((IOException|\w*Timeout\w*|UnknownHost\w*|UnresolvedAddress\w*|Connect\w*|NoRouteToHost\w*|Socket\w*|SSL\w*|PushNetwork\w*|EOF\w*|InterruptedIO\w*)\)|timed? ?out|unable to resolve host|connection (reset|refused|closed)|network is unreachable`)
+
+// refused is signal-cli's error in answer to a request.
+func refused(m *rpcMsg) *refusal {
+	e := m.Error
+	var data struct {
+		Response results `json:"response"`
+	}
+	_ = json.Unmarshal(e.Data, &data) // other errors' data may be anything
+	conn := e.Code == ioError ||
+		e.Code == internalError && !strings.Contains(e.Message, "AttachmentInvalid") && ioFailure.MatchString(e.Message)
+	return &refusal{e.Code, txt.Clamp(e.Message, 200), conn || e.Code == rateLimited || data.Response.away(), conn}
+}
+
+// unreadable is an answer that can't be read, to a request that was
+// probably done.
+type unreadable string
+
+func (e unreadable) Error() string { return string(e) }
+
+// kind is what err says of a request: signal-cli refused it, or answered it
+// in a way that can't be read; it never got it, or Signal wasn't reached or
+// said to wait; or signal-cli didn't answer (feature.Failure).
+func kind(err error) feature.Failure {
+	r, ok := errors.AsType[*refusal](err)
+	_, answered := errors.AsType[unreadable](err)
+	switch {
+	case err == nil, ok && !r.away, answered:
+		return feature.Refused
+	case ok, errors.Is(err, errNotConnected):
+		return feature.Down
+	}
+	return feature.Unsure
+}
+
+// awayFor is how long after a send that couldn't reach Signal it counts as
+// down: long enough for who made it to ask.
+const awayFor = 5 * time.Second
+
+// Up reports whether signal-cli answers now, and no send has just failed to
+// reach Signal: signal-cli answers without it, so only a send tells.
+func (c *Client) Up(ctx context.Context) bool {
+	if time.Since(time.Unix(0, c.awayAt.Load())) < awayFor {
+		return false
+	}
+	var out json.RawMessage
+	return kind(c.call(ctx, "listAccounts", nil, &out)) == feature.Refused
+}
 
 // call sends a request and decodes its result into out.
 func (c *Client) call(ctx context.Context, method string, params, out any) error {
@@ -396,13 +480,13 @@ func (c *Client) call(ctx context.Context, method string, params, out any) error
 			return errors.New("connection closed")
 		}
 		if resp.tooLong {
-			return errors.New(method + " result too large")
+			return unreadable(method + " result too large")
 		}
 		if resp.Error != nil {
-			return &refusal{resp.Error.Code, txt.Clamp(resp.Error.Message, 200)}
+			return refused(resp)
 		}
 		if json.Unmarshal(resp.Result, out) != nil {
-			return errors.New("malformed " + method + " result") // not the error: it can quote the result
+			return unreadable("malformed " + method + " result") // not the error: it can quote the result
 		}
 		return nil
 	case <-ctx.Done():

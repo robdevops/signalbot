@@ -131,18 +131,18 @@ func TestDelete(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
 	dm := feature.Chat{User: "1111111"}
-	if !c.Delete(t.Context(), dm, 500) {
+	if gone, _ := c.Delete(t.Context(), dm, 500); !gone {
 		t.Error("not deleted")
 	}
 	if d := f.callsTo("deleteMessage"); len(d) != 1 || d[0].Params["message_id"] != float64(500) || d[0].Params["chat_id"] != "1111111" {
 		t.Fatalf("deleteMessage %+v", d)
 	}
 	f.errs["deleteMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: message to delete not found"}`
-	if !c.Delete(t.Context(), dm, 500) {
+	if gone, _ := c.Delete(t.Context(), dm, 500); !gone {
 		t.Error("one already gone failed")
 	}
 	f.errs["deleteMessage"] = `{"ok":false,"error_code":400,"description":"Bad Request: message can't be deleted for everyone"}`
-	if c.Delete(t.Context(), dm, 500) {
+	if gone, why := c.Delete(t.Context(), dm, 500); gone || why != feature.Refused {
 		t.Error("a refused delete passed")
 	}
 }
@@ -158,7 +158,7 @@ func TestEdit(t *testing.T) {
 	buttons := feature.Markup{Buttons: [][]feature.Button{{{Label: "7d", Data: "rain 7d"}}}}
 	inline := map[string]any{"inline_keyboard": []any{[]any{map[string]any{"text": "7d", "callback_data": "rain 7d"}}}}
 
-	if got := c.Edit(dm, 500, "**Rain**, 7 days", nil, nil, buttons); !reflect.DeepEqual(got, []int64{500}) {
+	if got := c.Edit(dm, 500, "**Rain**, 7 days", nil, nil, nil, buttons); !reflect.DeepEqual(got, []int64{500}) {
 		t.Fatalf("edit %v", got)
 	}
 	e := f.callsTo("editMessageText")
@@ -169,7 +169,7 @@ func TestEdit(t *testing.T) {
 
 	// A photo's message has no text: its caption, without buttons now.
 	f.errs["editMessageText"] = `{"ok":false,"error_code":400,"description":"Bad Request: there is no text in the message to edit"}`
-	if got := c.Edit(dm, 501, "Rain", nil, nil, feature.Markup{}); !reflect.DeepEqual(got, []int64{501}) {
+	if got := c.Edit(dm, 501, "Rain", nil, nil, nil, feature.Markup{}); !reflect.DeepEqual(got, []int64{501}) {
 		t.Fatalf("caption edit %v", got)
 	}
 	if e := f.callsTo("editMessageCaption"); len(e) != 1 || e[0].Params["caption"] != "Rain" || e[0].Params["reply_markup"] != nil || e[0].Params["text"] != nil {
@@ -178,7 +178,7 @@ func TestEdit(t *testing.T) {
 
 	// A new photo.
 	png := []byte("\x89PNG\r\n\x1a\n")
-	c.Edit(dm, 502, "Rain", []feature.Picture{{Data: png}}, nil, buttons)
+	c.Edit(dm, 502, "Rain", []feature.Picture{{Data: png}}, nil, nil, buttons)
 	m := f.callsTo("editMessageMedia")
 	if len(m) != 1 || string(m[0].Files["photo"]) != string(png) || m[0].Params["message_id"] != "502" ||
 		!strings.Contains(m[0].Params["media"].(string), `"caption":"Rain"`) || !strings.Contains(m[0].Params["reply_markup"].(string), "rain 7d") {
@@ -186,18 +186,18 @@ func TestEdit(t *testing.T) {
 	}
 
 	// No text, no photo: only the buttons.
-	c.Edit(dm, 503, "", nil, nil, buttons)
+	c.Edit(dm, 503, "", nil, nil, nil, buttons)
 	if r := f.callsTo("editMessageReplyMarkup"); len(r) != 1 || !reflect.DeepEqual(r[0].Params["reply_markup"], inline) {
 		t.Fatalf("editMessageReplyMarkup %+v", r)
 	}
 
 	// Not modified is done; another refusal fails.
 	f.errs["editMessageText"] = `{"ok":false,"error_code":400,"description":"Bad Request: message is not modified"}`
-	if got := c.Edit(dm, 500, "same", nil, nil, feature.Markup{}); !reflect.DeepEqual(got, []int64{500}) {
+	if got := c.Edit(dm, 500, "same", nil, nil, nil, feature.Markup{}); !reflect.DeepEqual(got, []int64{500}) {
 		t.Fatalf("not modified %v", got)
 	}
 	f.errs["editMessageText"] = `{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}`
-	if got := c.Edit(dm, 499, "gone", nil, nil, feature.Markup{}); got != nil {
+	if got := c.Edit(dm, 499, "gone", nil, nil, nil, feature.Markup{}); got != nil {
 		t.Fatalf("a refused edit %v", got)
 	}
 
@@ -205,7 +205,7 @@ func TestEdit(t *testing.T) {
 	// the buttons.
 	f.errs["editMessageMedia"] = `{"ok":false,"error_code":400,"description":"Bad Request: there is no media in the message to edit"}`
 	f.results["sendPhoto"] = `{"message_id":601}`
-	if got := c.Edit(dm, 504, "Rain", []feature.Picture{{Data: png}}, nil, buttons); !reflect.DeepEqual(got, []int64{601}) {
+	if got := c.Edit(dm, 504, "Rain", []feature.Picture{{Data: png}}, nil, nil, buttons); !reflect.DeepEqual(got, []int64{601}) {
 		t.Fatalf("a photo sent anew %v", got)
 	}
 	if ph := f.callsTo("sendPhoto"); len(ph) != 1 || !strings.Contains(ph[0].Params["reply_markup"].(string), "rain 7d") || ph[0].Params["disable_notification"] != nil {
@@ -264,7 +264,7 @@ func TestEditStrikethrough(t *testing.T) {
 	if caps := c.Caps(); !caps.Edit || caps.EditLimit != 0 || caps.EditWindow != 0 || !slices.Contains(caps.Styles, feature.StyleStrike) {
 		t.Fatalf("caps %+v", caps)
 	}
-	if got := c.Edit(feature.Chat{User: "1111111"}, 500, "**Draft:** I like ~~tea~~ coffee", nil, nil, feature.Markup{}); !reflect.DeepEqual(got, []int64{500}) {
+	if got := c.Edit(feature.Chat{User: "1111111"}, 500, "**Draft:** I like ~~tea~~ coffee", nil, nil, nil, feature.Markup{}); !reflect.DeepEqual(got, []int64{500}) {
 		t.Fatalf("edit %v", got)
 	}
 	e := f.callsTo("editMessageText")
@@ -294,7 +294,7 @@ func TestEditVideo(t *testing.T) {
 	// edit puts v on message 500 and returns the last edit's media and file.
 	edit := func(v *feature.Video, want int64) (map[string]any, string) {
 		t.Helper()
-		if got := c.EditVideo(dm, 500, "**Look**", v, nil, mk); !reflect.DeepEqual(got, []int64{want}) {
+		if got := c.EditVideo(dm, 500, "**Look**", &feature.Clips{Video: v}, nil, mk); !reflect.DeepEqual(got, []int64{want}) {
 			t.Fatalf("edit %v, want %d", got, want)
 		}
 		m := f.callsTo("editMessageMedia")
@@ -400,13 +400,13 @@ func TestPhotoIDs(t *testing.T) {
 	want("sendMediaGroup", 1, "photo gate-id;photo attach://p1;", "the pond")
 	send(gate, pond)
 	want("sendMediaGroup", 2, "photo gate-id;photo pond-id;", "")
-	c.Edit(dm, 500, "Pond", []feature.Picture{pond}, nil, mk)
+	c.Edit(dm, 500, "Pond", []feature.Picture{pond}, nil, nil, mk)
 	want("editMessageMedia", 1, "photo pond-id;", "")
 
 	const bad = `{"ok":false,"error_code":400,"description":"Bad Request: wrong file identifier/HTTP URL specified"}`
 	f.errs["editMessageMedia"] = bad
 	f.results["editMessageMedia"] = `{"message_id":500,"photo":[{"file_id":"pond-id-2"}]}`
-	if got := c.Edit(dm, 500, "Pond", []feature.Picture{pond}, nil, mk); !reflect.DeepEqual(got, []int64{500}) {
+	if got := c.Edit(dm, 500, "Pond", []feature.Picture{pond}, nil, nil, mk); !reflect.DeepEqual(got, []int64{500}) {
 		t.Fatalf("edit %v", got)
 	}
 	want("editMessageMedia", 3, "photo attach://photo;", "the pond")

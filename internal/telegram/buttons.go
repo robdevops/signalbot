@@ -101,38 +101,40 @@ func (c *Client) answerPress(queryID, text string) {
 // Telegram's "not modified" counts as done. A picture Telegram won't put
 // on the message, such as one with none, goes in a new message, as on
 // Signal. It returns sent, the new message's IDs, or none if the edit
-// failed, which is logged.
-func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
-	return c.edit(ch, sent, text, pics, nil, known, mk)
+// failed, which is logged, and clips say why (Why).
+func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64 {
+	return c.edit(ch, sent, text, pics, nil, known, clips, mk)
 }
 
 // Delete deletes the bot's own message sent, which Telegram allows for 48
-// hours, and reports whether it is gone; one not found is.
-func (c *Client) Delete(ctx context.Context, ch feature.Chat, sent int64) bool {
+// hours, and reports whether it is gone, or why not; one
+// not found is.
+func (c *Client) Delete(ctx context.Context, ch feature.Chat, sent int64) (gone bool, why feature.Failure) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	params := map[string]any{"chat_id": c.dest(ch).chat, "message_id": sent}
-	err := c.retrying(ctx, c.dest(ch).chat, func(to string) { params["chat_id"] = to }, func() error {
+	err := c.sending(ctx, c.dest(ch).chat, func(to string) { params["chat_id"] = to }, func() error {
 		return c.call(ctx, "deleteMessage", params, nil)
 	})
 	var ae *apiError
 	if errors.As(err, &ae) && strings.Contains(ae.Error(), "message to delete not found") {
-		return true
+		return true, feature.Refused
 	}
 	if err != nil {
 		log.Warnf("deleting a message failed: %v", err)
 	}
-	return err == nil
+	return err == nil, kind(err).Settled(c.Up)
 }
 
-// EditVideo is Edit with a video in place of the pictures: it replaces what
+// EditVideo is Edit with the clips' video in place of the pictures: it replaces what
 // the message shows, a text alone too, and text is its whole caption.
-func (c *Client) EditVideo(ch feature.Chat, sent int64, text string, video *feature.Video, known map[string]string, mk feature.Markup) []int64 {
-	return c.edit(ch, sent, text, nil, video, known, mk)
+func (c *Client) EditVideo(ch feature.Chat, sent int64, text string, clips *feature.Clips, known map[string]string, mk feature.Markup) []int64 {
+	_, video := clips.Both()
+	return c.edit(ch, sent, text, nil, video, known, clips, mk)
 }
 
 // edit is Edit, or with a video EditVideo.
-func (c *Client) edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, video *feature.Video, known map[string]string, mk feature.Markup) []int64 {
+func (c *Client) edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, video *feature.Video, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64 {
 	t := mdstyle.Parse(text, true).Trim()
 	timeout := time.Minute
 	if video != nil {
@@ -158,13 +160,13 @@ func (c *Client) edit(ch feature.Chat, sent int64, text string, pics []feature.P
 		if refused(err) && !notModified(err) {
 			cancel()
 			log.Warnf("a video goes in a new message: %v", err)
-			return c.Send(ch, text, nil, known, 0, &feature.Clips{Video: video}, feature.Markup{Buttons: mk.Buttons})
+			return c.Send(ch, text, nil, known, 0, clips, feature.Markup{Buttons: mk.Buttons})
 		}
 	case len(pics) > 0:
 		err = c.editMedia(ctx, d.chat, sent, "photo", pics[0].Data, cut(maxCaption), known, rm)
 		if refused(err) && !notModified(err) {
 			cancel()
-			return c.Send(ch, text, pics[:1], known, 0, nil, feature.Markup{Buttons: mk.Buttons})
+			return c.Send(ch, text, pics[:1], known, 0, clips.Asking(), feature.Markup{Buttons: mk.Buttons})
 		}
 	case len(t.Runes) > 0:
 		params := map[string]any{"chat_id": d.chat, "message_id": sent, "text": string(cut(maxChars).Runes), "entities": entities(cut(maxChars), known), "link_preview_options": c.previews()}
@@ -188,6 +190,7 @@ func (c *Client) edit(ch feature.Chat, sent int64, text string, pics []feature.P
 	}
 	if err != nil && !notModified(err) {
 		log.Errorf("edit failed: %v", err)
+		clips.Failed(kind(err).Settled(c.Up))
 		return nil
 	}
 	return []int64{sent}
@@ -198,10 +201,10 @@ func (c *Client) edit(ch feature.Chat, sent int64, text string, pics []feature.P
 func (c *Client) editCall(ctx context.Context, chat, method string, params map[string]any, ents string) error {
 	send := func() error { return c.call(ctx, method, params, nil) }
 	move := func(to string) { params["chat_id"] = to }
-	err := c.retrying(ctx, chat, move, send)
+	err := c.sending(ctx, chat, move, send)
 	if ents != "" && refusedEntities(err) {
 		delete(params, ents)
-		err = c.retrying(ctx, chat, move, send)
+		err = c.sending(ctx, chat, move, send)
 	}
 	return err
 }
@@ -227,7 +230,7 @@ func (c *Client) editMedia(ctx context.Context, chat string, sent int64, kind st
 		media["media"] = ref
 		mj, _ := json.Marshal(media)
 		fields["media"] = string(mj)
-		return c.retrying(ctx, chat, func(to string) { fields["chat_id"] = to }, func() error {
+		return c.uploading(ctx, chat, func(to string) { fields["chat_id"] = to }, func() error {
 			return c.upload(ctx, "editMessageMedia", fields, files, out)
 		})
 	}

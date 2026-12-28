@@ -38,9 +38,10 @@ type TimerSetter interface {
 }
 
 // Deleter is a Network that can delete the bot's own message sent in chat
-// (Host.Delete, Caps.Delete), and says whether it is gone.
+// (Host.Delete, Caps.Delete), and says whether it is gone,
+// or if not, why.
 type Deleter interface {
-	Delete(ctx context.Context, chat feature.Chat, sent int64) bool
+	Delete(ctx context.Context, chat feature.Chat, sent int64) (gone bool, why feature.Failure)
 }
 
 // Answerer is a Network that wants to know which message the bot is
@@ -159,8 +160,8 @@ func (j *joined) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 	return j.on(chat).Send(chat, text, pics, known, replyTo, clips, mk)
 }
 
-func (j *joined) Edit(chat feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
-	return j.on(chat).Edit(chat, sent, text, pics, known, mk)
+func (j *joined) Edit(chat feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64 {
+	return j.on(chat).Edit(chat, sent, text, pics, known, clips, mk)
 }
 
 // Caps is what any of the networks can do: whether a feature needs to
@@ -212,6 +213,11 @@ func (j *joined) Delivered(ctx context.Context, msg feature.Message) (Ready, boo
 func (j *joined) Reachable(ctx context.Context, chat feature.Chat) bool {
 	n := j.on(chat)
 	return up(ctx, n) && n.Reachable(ctx, chat)
+}
+
+// Up asks every network; the bot asks the chat's own (unreached).
+func (j *joined) Up(ctx context.Context) bool {
+	return !slices.ContainsFunc(j.all, func(n Network) bool { return !n.Up(ctx) })
 }
 
 // up waits up to upWait for n to know the bot's ID, and reports whether it

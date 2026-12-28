@@ -152,14 +152,14 @@ func TestEdit(t *testing.T) {
 	if c.Caps().Buttons {
 		t.Error("Signal shows buttons")
 	}
-	if ts := c.Edit(group, 900, "**Rain**, 7 days", nil, nil, mk); len(ts) != 1 || ts[0] != 900 {
+	if ts := c.Edit(group, 900, "**Rain**, 7 days", nil, nil, nil, mk); len(ts) != 1 || ts[0] != 900 {
 		t.Fatalf("edit %v", ts)
 	}
 	eventually(t, "the edit", func() bool { return len(f.calls("send")) == 1 })
 	if s := f.calls("send")[0]; s["editTimestamp"] != float64(900) || s["message"] != "Rain, 7 days" || s["groupId"] != groupID || s["textStyle"] == nil {
 		t.Errorf("edit %v", s)
 	}
-	if ts := c.Edit(group, 900, "Rain", []feature.Picture{{Data: []byte("PNG")}}, nil, mk); len(ts) != 1 || ts[0] == 900 {
+	if ts := c.Edit(group, 900, "Rain", []feature.Picture{{Data: []byte("PNG")}}, nil, nil, mk); len(ts) != 1 || ts[0] == 900 {
 		t.Fatalf("an edit with a picture %v", ts)
 	}
 	eventually(t, "the new message", func() bool { return len(f.calls("send")) == 2 })
@@ -179,7 +179,7 @@ func TestEditStrikethrough(t *testing.T) {
 	if !caps.Edit || caps.EditLimit != 10 || caps.EditWindow != 24*time.Hour || !slices.Contains(caps.Styles, feature.StyleStrike) {
 		t.Fatalf("caps %+v", caps)
 	}
-	if ts := c.Edit(feature.Chat{GroupID: groupID}, 900, "**Draft:** I like ~~tea~~ coffee", nil, nil, feature.Markup{}); len(ts) != 1 || ts[0] != 900 {
+	if ts := c.Edit(feature.Chat{GroupID: groupID}, 900, "**Draft:** I like ~~tea~~ coffee", nil, nil, nil, feature.Markup{}); len(ts) != 1 || ts[0] != 900 {
 		t.Fatalf("edit %v", ts)
 	}
 	eventually(t, "the edit", func() bool { return len(f.calls("send")) == 1 })

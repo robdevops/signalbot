@@ -38,7 +38,8 @@ type Network interface {
 	WaitID(ctx context.Context) string
 	// Send posts a reply, split as the network needs, and returns the
 	// timestamps of the messages sent, which name them for a later delete;
-	// a send that fails returns no timestamps. If replyTo isn't 0, the
+	// a send that fails returns no timestamps, and says why (clips' Why):
+	// also one of which a part went, where the rest couldn't. If replyTo isn't 0, the
 	// first message sent replies to the bot's own message in chat that an
 	// earlier Send returned it for; one the network can't find is sent
 	// without it. clips, if not nil, go with the text: audio to play, with
@@ -49,8 +50,9 @@ type Network interface {
 	// Edit replaces the bot's own message in chat that Send returned sent
 	// for with text, pics and mk's buttons, and returns the timestamps that
 	// now stand for it: sent, or a new message's where the network can't
-	// edit it in place; none if it failed, which is logged.
-	Edit(chat feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64
+	// edit it in place; none if it failed, which is logged, and clips, if
+	// not nil, say why (Why); nothing else of them is used.
+	Edit(chat feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64
 	// Caps is what the network can show and do beyond plain messages; it
 	// never blocks.
 	Caps() feature.Caps
@@ -67,6 +69,9 @@ type Network interface {
 	// in chat on its own: a group it is still in and answers in, or the DM
 	// of a user still allowed to DM it.
 	Reachable(ctx context.Context, chat feature.Chat) bool
+	// Up asks the network whether it answers the bot at all, so a send that
+	// failed is known to be worth making again later.
+	Up(ctx context.Context) bool
 	// Name is the network's own short lowercase name, such as the one its
 	// package is named for; it never blocks.
 	Name() string
@@ -392,12 +397,13 @@ func (b *Bot) chatCtx(chat feature.Chat) context.Context {
 func (b *Bot) log(chat feature.Chat) logx.L { return logx.For(b.on(chat).Name()) }
 
 // dropped logs that r was dropped for err, saying what it was, and tells a
-// post's feature.
+// post's feature, for which it is one to send again later.
 func (b *Bot) dropped(r Received, err error) {
 	what := "a message"
 	switch r := r.(type) {
 	case Outgoing:
 		what = "a post"
+		r.Post.Failed(feature.Down)
 		r.Post.OnSent(nil, true)
 	case Reacted:
 		what = "a reaction"

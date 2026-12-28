@@ -18,6 +18,7 @@ import (
 
 	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/feature"
+	"github.com/robdevops/signalbot/internal/kit/httpx"
 )
 
 // scrub is err with the token taken out of its text, should any error
@@ -44,6 +45,29 @@ func (e *apiError) Error() string {
 func status(err error, code int) bool {
 	var ae *apiError
 	return errors.As(err, &ae) && ae.Status == code
+}
+
+// errAnswered is an answer that can't be read, to a request that was done.
+var errAnswered = errors.New("malformed answer")
+
+// kind is what err says of a request: Discord refused it, or answered it in
+// a way that can't be read; it wasn't reached, or said to wait; or it didn't
+// answer, or failed itself (feature.Failure).
+func kind(err error) feature.Failure {
+	ae, ok := errors.AsType[*apiError](err)
+	switch {
+	case ok && ae.Status == http.StatusTooManyRequests, httpx.NoConn(err):
+		return feature.Down
+	case err == nil, ok && ae.Status < 500, errors.Is(err, errAnswered):
+		return feature.Refused
+	}
+	return feature.Unsure
+}
+
+// Up reports whether Discord answers the bot now.
+func (c *Client) Up(ctx context.Context) bool {
+	err := c.call(ctx, http.MethodGet, "/users/@me", nil, nil)
+	return kind(err) != feature.Unsure && !httpx.NoConn(err)
 }
 
 // call sends body, if not nil, as JSON to path by method, and decodes the
@@ -136,13 +160,15 @@ func (c *Client) attempt(ctx context.Context, method, path, ctype string, body [
 	if body != nil {
 		req.Header.Set("Content-Type", ctype)
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
+	resp, err := httpx.Do(c.http, req, func(err error) error {
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return 0, c.scrub(fmt.Errorf("%s: %w", method, err))
+		return c.scrub(fmt.Errorf("%s: %w", method, err))
+	})
+	if err != nil {
+		return 0, err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -166,7 +192,7 @@ func (c *Client) attempt(ctx context.Context, method, path, ctype string, body [
 	}
 	if out != nil && len(data) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
-			return 0, fmt.Errorf("%s: malformed answer", method)
+			return 0, fmt.Errorf("%s: %w", method, errAnswered)
 		}
 	}
 	return 0, nil

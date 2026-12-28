@@ -17,6 +17,7 @@ import (
 
 	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/fileids"
+	"github.com/robdevops/signalbot/internal/kit/httpx"
 	"github.com/robdevops/signalbot/internal/kit/img"
 	"github.com/robdevops/signalbot/internal/kit/mdstyle"
 	"github.com/robdevops/signalbot/internal/kit/txt"
@@ -74,7 +75,7 @@ func (c *Client) dest(ctx context.Context, chat feature.Chat) (channel, thread s
 		return "", "", err
 	}
 	if r.Channel.ID == "" {
-		return "", "", errors.New("conversations.open: no channel")
+		return "", "", fmt.Errorf("conversations.open: no channel: %w", errAnswered)
 	}
 	c.mu.Lock()
 	c.noteIM(user, r.Channel.ID)
@@ -142,19 +143,28 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		t = t.Slice(0, maxReply-utf8.RuneCountInString(truncated))
 		t.Add([]rune(truncated), 0)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	// later is a send that failed as Slack can't be reached or says to wait,
+	// or a text it didn't answer: the whole post is one to send again,
+	// whatever went before it (Clips.Later).
+	later := func(err error, upload bool) bool {
+		return err != nil && clips.Later(kind(err), upload, c.Up)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), callWait)
 	defer cancel()
 	channel, thread, err := c.dest(ctx, ch)
 	if err != nil {
 		log.Errorf("send failed: %v", err)
+		later(err, false)
 		return nil
 	}
 	sections := sections(t, known)
 	if len(pics) >= minGallery && len(mk.Buttons) == 0 && len(sections) <= 1 {
-		ts, err := c.shareGallery(ctx, channel, thread, pics, sections)
+		ts, err := c.shareGallery(channel, thread, pics, sections, clips)
 		switch {
 		case err == nil:
 			sent, pics, sections = append(sent, tsInt(ts)), nil, nil
+		case errors.Is(err, errWaits):
+			return nil
 		case code(err) == "" && !errors.Is(err, errNoPictures):
 			log.Errorf("send failed: pictures: %v", err) // it may have gone, so nothing follows
 			return nil
@@ -162,7 +172,10 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 			log.Warnf("a gallery goes as image blocks: %v", err)
 		}
 	}
-	images, reused := c.pictureBlocks(ctx, pics)
+	images, reused, waits := c.pictureBlocks(pics, clips)
+	if waits {
+		return nil
+	}
 	if len(sections) == 0 && len(images) == 0 && len(audio) == 0 && video == nil && len(sent) == 0 {
 		log.Warnf("empty reply, nothing sent")
 		return nil
@@ -181,20 +194,31 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		msgs = append(msgs, append([]any{section("·")}, buttons...))
 	}
 	for _, blocks := range msgs {
-		ts, err := c.postBlocks(ctx, channel, thread, blocks, reused)
+		ts, err := c.postBlocks(channel, thread, blocks, reused, clips)
 		if err != nil {
 			log.Errorf("send failed: %v", err)
+			if later(err, false) {
+				return nil
+			}
 			return sent
 		}
 		sent = append(sent, tsInt(ts))
 	}
 	if len(audio) > 0 {
-		if err := c.shareAudio(ctx, channel, thread, audio); err != nil {
+		if err := c.shareAudio(channel, thread, audio); err != nil {
 			log.Errorf("send failed: audio: %v", err)
+			if later(err, true) {
+				return nil
+			}
+		} else if len(sent) == 0 {
+			sent = append(sent, time.Now().UnixMicro()) // as for a video
 		}
 	}
 	if video != nil {
 		if err := c.shareVideo(channel, thread, video); err != nil {
+			if later(err, true) {
+				return nil
+			}
 			log.Warnf("a post goes without its video: %v", err)
 		} else if len(sent) == 0 {
 			// Slack doesn't say which message a shared file is in: now
@@ -217,8 +241,9 @@ func (c *Client) trim(t mdstyle.Text) mdstyle.Text {
 // postBlocks posts blocks to channel, in thread if not "", by chat.postMessage,
 // and returns the message's ts. A picture Slack is still processing makes
 // it refuse the blocks: it is tried again after a moment, twice, then sent
-// without its pictures. reused is as callSettled takes it.
-func (c *Client) postBlocks(ctx context.Context, channel, thread string, blocks []any, reused map[string]feature.Picture) (string, error) {
+// without its pictures. reused and
+// clips are as callSettled takes them.
+func (c *Client) postBlocks(channel, thread string, blocks []any, reused map[string]feature.Picture, clips *feature.Clips) (string, error) {
 	params := map[string]any{"channel": channel, "text": fallback(blocks), "blocks": blocks, "unfurl_links": c.previews, "unfurl_media": c.previews} // LINK_PREVIEWS
 	if thread != "" {
 		params["thread_ts"] = thread
@@ -226,7 +251,7 @@ func (c *Client) postBlocks(ctx context.Context, channel, thread string, blocks 
 	var r struct {
 		TS string `json:"ts"`
 	}
-	err := c.callSettled(ctx, "chat.postMessage", params, blocks, reused, &r)
+	err := c.callSettled(callWait, "chat.postMessage", params, blocks, reused, clips, &r)
 	if code(err) == "invalid_blocks" && slices.ContainsFunc(blocks, isImage) {
 		log.Errorf("send failed: pictures: Slack refused them") // the text still goes
 		blocks = slices.DeleteFunc(slices.Clone(blocks), isImage)
@@ -234,7 +259,7 @@ func (c *Client) postBlocks(ctx context.Context, channel, thread string, blocks 
 			return "", err
 		}
 		params["blocks"], params["text"] = blocks, fallback(blocks)
-		err = c.call(ctx, "chat.postMessage", params, &r)
+		err = c.callWithin(callWait, "chat.postMessage", params, &r)
 	}
 	if err != nil {
 		return "", err
@@ -266,19 +291,33 @@ func fallback(blocks []any) string {
 // callSettled calls method, and again after a moment, twice at most, while
 // Slack refuses blocks with a picture it is still processing. First, if some
 // show pictures uploaded earlier, reused by their file IDs, one may be gone:
-// they are uploaded again, and blocks changed to show the new files.
-func (c *Client) callSettled(ctx context.Context, method string, params map[string]any, blocks []any, reused map[string]feature.Picture, out any) error {
-	err := c.call(ctx, method, params, out)
-	if code(err) == "invalid_blocks" && c.uploadAgain(ctx, blocks, reused) {
-		err = c.call(ctx, method, params, out)
+// they are uploaded again, and blocks changed to show the new files; where that can't
+// be done now, and clips ask, that is its error. Each call has wait for its
+// own.
+func (c *Client) callSettled(wait time.Duration, method string, params map[string]any, blocks []any, reused map[string]feature.Picture, clips *feature.Clips, out any) error {
+	err := c.callWithin(wait, method, params, out)
+	if code(err) == "invalid_blocks" {
+		changed, failed := c.uploadAgain(blocks, reused, clips)
+		if failed != nil {
+			return failed
+		}
+		if changed {
+			err = c.callWithin(wait, method, params, out)
+		}
 	}
 	for i := 0; i < 2 && code(err) == "invalid_blocks" && slices.ContainsFunc(blocks, isImage); i++ {
-		if !sleep(ctx, c.settle) {
-			break
-		}
-		err = c.call(ctx, method, params, out)
+		time.Sleep(c.settle)
+		err = c.callWithin(wait, method, params, out)
 	}
 	return err
+}
+
+// callWithin is call with wait for its own, so what went before it takes
+// none of its time.
+func (c *Client) callWithin(wait time.Duration, method string, params, out any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	return c.call(ctx, method, params, out)
 }
 
 // blockType is a block's "type", or nil if it is not a map.
@@ -449,13 +488,17 @@ func (c *Client) put(ctx context.Context, name, mime string, data []byte) (strin
 		return "", errors.New("upload: bad URL")
 	}
 	req.Header.Set("Content-Type", mime)
-	resp, err := c.http.Do(req)
+	resp, err := httpx.Do(c.http, req, func(error) error { return errors.New("upload failed") }) // the error quotes the URL
 	if err != nil {
-		return "", errors.New("upload failed") // the error quotes the URL
+		return "", err
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("upload: status %d", resp.StatusCode)
+		ae := &apiError{Method: "upload", Code: "status " + strconv.Itoa(resp.StatusCode), Status: resp.StatusCode}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			ae.Code = "ratelimited"
+		}
+		return "", ae
 	}
 	return u.FileID, nil
 }
@@ -479,19 +522,51 @@ func (c *Client) complete(ctx context.Context, files []map[string]string, channe
 
 var errNoPictures = errors.New("none of its pictures were uploaded")
 
+// errWaits is a post that is to be sent again whole, as its clips now say.
+var errWaits = errors.New("the post waits")
+
+// callWait is how long a message has to go, and picturesWait the upload of a
+// post's pictures, or its sound clip; each its own. Tests shorten them.
+var (
+	callWait     = time.Minute
+	picturesWait = 2 * time.Minute
+)
+
+// again is do, done once more where Slack wasn't reached, didn't answer it, or failed itself.
+func again(ctx context.Context, do func() error) error {
+	err := do()
+	if (kind(err) == feature.Unsure || httpx.NoConn(err)) && ctx.Err() == nil {
+		err = do()
+	}
+	return err
+}
+
 // shareGallery shares pics, at most maxPictures, as the files of one
 // message, which Slack shows as a grid, with text, at most one section, as
 // its comment; it can have no buttons. It returns the message's ts, or now's
 // if Slack doesn't say in time which message it is. One that can't be
-// uploaded is logged and left out.
-func (c *Client) shareGallery(ctx context.Context, channel, thread string, pics []feature.Picture, text []any) (string, error) {
+// uploaded is logged and left out, unless the post waits for that
+// (errWaits, Clips.Later).
+func (c *Client) shareGallery(channel, thread string, pics []feature.Picture, text []any, clips *feature.Clips) (string, error) {
+	uploads, cancel := context.WithTimeout(context.Background(), picturesWait)
+	defer cancel()
 	var files []map[string]string
 	for _, p := range pics[:min(len(pics), maxPictures)] {
 		name := cmp.Or(p.Name, "image")
 		mime, ext := img.Type(p.Data)
-		id, err := c.put(ctx, name+"."+ext, mime, p.Data)
+		var id string
+		err := again(uploads, func() (err error) {
+			id, err = c.put(uploads, name+"."+ext, mime, p.Data)
+			return err
+		})
 		if err != nil {
 			log.Errorf("send failed: picture: %v", err)
+			if clips.Later(kind(err), true, c.Up) {
+				return "", errWaits
+			}
+			if uploads.Err() != nil {
+				break
+			}
 			continue
 		}
 		files = append(files, map[string]string{"id": id, "title": name})
@@ -503,7 +578,15 @@ func (c *Client) shareGallery(ctx context.Context, channel, thread string, pics 
 	if len(text) > 0 {
 		comment = fallback(text)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), callWait)
+	defer cancel()
 	if err := c.complete(ctx, files, channel, thread, comment); err != nil {
+		// Where Slack said it failed, it goes as image blocks instead; where
+		// it said nothing, it may have gone.
+		if clips.Later(kind(err), code(err) != "", c.Up) {
+			log.Errorf("send failed: pictures: %v", err)
+			return "", errWaits
+		}
 		return "", err
 	}
 	for range 5 { // it is shared a moment after
@@ -544,39 +627,58 @@ const (
 
 // pictureBlocks is pics, at most maxPictures, as image blocks: each by its
 // file ID if it was uploaded lately, and in reused by it, else uploaded now;
-// one that fails is logged and left out.
-func (c *Client) pictureBlocks(ctx context.Context, pics []feature.Picture) (blocks []any, reused map[string]feature.Picture) {
+// one that fails is logged and left out, unless the post waits for that
+// (Clips.Later).
+func (c *Client) pictureBlocks(pics []feature.Picture, clips *feature.Clips) (blocks []any, reused map[string]feature.Picture, waits bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), picturesWait)
+	defer cancel()
 	reused = map[string]feature.Picture{}
 	for _, p := range pics[:min(len(pics), maxPictures)] {
 		id := c.files.Get(fileids.KeyOf(p.Data))
 		if id != "" {
 			reused[id] = p
-		} else if id = c.uploadPicture(ctx, p); id == "" {
-			continue
+		} else {
+			if ctx.Err() != nil {
+				continue // one before it used up the time; a picture uploaded earlier still shows
+			}
+			var err error
+			if id, err = c.uploadPicture(ctx, p); err != nil {
+				if clips.Later(kind(err), true, c.Up) {
+					return nil, nil, true
+				}
+				continue
+			}
 		}
 		blocks = append(blocks, map[string]any{"type": "image", "slack_file": map[string]string{"id": id}, "alt_text": txt.Clamp(cmp.Or(p.Name, "image"), 2000)})
 	}
-	return blocks, reused
+	return blocks, reused, false
 }
 
 // uploadPicture uploads p for an image block, with the extension and type
-// its data has, and returns its file ID, which is remembered, or "" if that
-// failed, which is logged.
-func (c *Client) uploadPicture(ctx context.Context, p feature.Picture) string {
+// its data has, twice if need be, and returns its file ID, which is
+// remembered. A failure is logged.
+func (c *Client) uploadPicture(ctx context.Context, p feature.Picture) (id string, err error) {
 	name := cmp.Or(p.Name, "image")
 	mime, ext := img.Type(p.Data)
-	id, err := c.upload(ctx, name+"."+ext, name, mime, p.Data, "", "")
+	err = again(ctx, func() (err error) {
+		id, err = c.upload(ctx, name+"."+ext, name, mime, p.Data, "", "")
+		return err
+	})
 	if err != nil {
 		log.Errorf("send failed: picture: %v", err)
-		return ""
+		return "", err
 	}
 	c.files.Put(fileids.KeyOf(p.Data), id)
-	return id
+	return id, nil
 }
 
 // uploadAgain uploads the pictures of reused, by file ID, that blocks show,
-// and has blocks show the new files. It reports whether it changed any.
-func (c *Client) uploadAgain(ctx context.Context, blocks []any, reused map[string]feature.Picture) (changed bool) {
+// and has blocks show the new files. It reports whether it changed any,
+// or the error of one that the post, or edit, of clips waits for
+// (Clips.Later).
+func (c *Client) uploadAgain(blocks []any, reused map[string]feature.Picture, clips *feature.Clips) (changed bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), picturesWait)
+	defer cancel()
 	for _, b := range blocks {
 		m, _ := b.(map[string]any)
 		file, _ := m["slack_file"].(map[string]string)
@@ -584,16 +686,23 @@ func (c *Client) uploadAgain(ctx context.Context, blocks []any, reused map[strin
 		if !ok {
 			continue
 		}
-		if id := c.uploadPicture(ctx, p); id != "" {
+		id, err := c.uploadPicture(ctx, p)
+		if err == nil {
 			file["id"], changed = id, true
+		} else if clips.Later(kind(err), true, c.Up) {
+			return changed, err
+		} else if ctx.Err() != nil {
+			break
 		}
 	}
-	return changed
+	return changed, nil
 }
 
 // shareAudio shares audio, a sound clip, in channel as a file: Ogg Vorbis as
 // WAV, or as it is if it can't be made one.
-func (c *Client) shareAudio(ctx context.Context, channel, thread string, audio []byte) error {
+func (c *Client) shareAudio(channel, thread string, audio []byte) error {
+	ctx, cancel := context.WithTimeout(context.Background(), picturesWait)
+	defer cancel()
 	ext, mime := feature.AudioType(audio)
 	if ext == "ogg" {
 		if w, err := wav(audio); err != nil {
@@ -637,14 +746,19 @@ func (c *Client) keepBlocks(channel, ts string, blocks []any) {
 // buttons, keeping what the bot last put in it. If it doesn't remember
 // that, as after a restart, it reads the message back from Slack first
 // (if that fails, so does the edit). It returns sent, or none if the edit
-// failed, which is logged.
-func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
+// failed, which is logged, and clips say why (Why); one whose picture
+// can't be uploaded now waits, rather than go without it.
+func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64 {
+	failed := func(err error) []int64 {
+		log.Errorf("edit failed: %v", err)
+		clips.Failed(kind(err).Settled(c.Up))
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), editWait)
 	defer cancel()
 	channel, thread, err := c.dest(ctx, ch)
 	if err != nil {
-		log.Errorf("edit failed: %v", err)
-		return nil
+		return failed(err)
 	}
 	ts := tsString(sent)
 	t := c.trim(mdstyle.Parse(text, true))
@@ -659,25 +773,22 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 			kept, err = c.readBlocks(rctx, channel, cmp.Or(thread, c.threadOf(channel, ts)), ts)
 			rcancel()
 			if err != nil {
-				log.Errorf("edit failed: the message's content is not known: %v", err)
-				return nil
+				return failed(fmt.Errorf("the message's content is not known: %w", err))
 			}
-			var ucancel context.CancelFunc
-			ctx, ucancel = context.WithTimeout(context.Background(), editWait) // the wait to read it back isn't the edit's
-			defer ucancel()
 		}
 		blocks = append(blocks, kept...)
 	} else {
-		blocks, reused = c.pictureBlocks(ctx, pics)
+		var waits bool
+		if blocks, reused, waits = c.pictureBlocks(pics, clips); waits {
+			return nil
+		}
 		secs := sections(t, known)
 		blocks = append(blocks, secs[:min(len(secs), maxBlocks-len(blocks)-len(mk.Buttons))]...)
 	}
 	blocks = append(blocks, actions(mk.Buttons)...)
 	params := map[string]any{"channel": channel, "ts": ts, "text": fallback(blocks), "blocks": blocks}
-	err = c.callSettled(ctx, "chat.update", params, blocks, reused, nil)
-	if err != nil {
-		log.Errorf("edit failed: %v", err)
-		return nil
+	if err = c.callSettled(editWait, "chat.update", params, blocks, reused, clips, nil); err != nil {
+		return failed(err)
 	}
 	c.keepBlocks(channel, ts, blocks)
 	return []int64{sent}
@@ -706,7 +817,7 @@ func (c *Client) readBlocks(ctx context.Context, channel, thread, ts string) ([]
 	}
 	i := slices.IndexFunc(r.Messages, func(m message) bool { return m.TS == ts })
 	if i < 0 {
-		return nil, errors.New("not found")
+		return nil, fmt.Errorf("not found: %w", errAnswered)
 	}
 	var out []any
 	for _, b := range r.Messages[i].Blocks {

@@ -159,15 +159,45 @@ func (a *addon) keepPress(p pressPost) {
 	a.changed()
 }
 
-// rebutton does a buttons op: it replaces the buttons under the addon's
+// mailButtons makes the buttons op out, in its turn in the chat whose
+// pseudonym is id (rebutton). One the network couldn't be reached for is
+// made later, as a post is (again). The chat's next post is mailed after
+// it.
+func (a *addon) mailButtons(id string, out *outgoing) (why string) {
+	finish := func() {
+		a.sent(a.logFor(out.Chat), out, true)
+		a.mailNext(id)
+	}
+	var failed feature.Failure
+	p, why := a.rebutton(out.editOp, func(done bool) {
+		if !done && a.untaken(id, out, failed) {
+			return
+		}
+		a.answered(id, done)
+		if !done {
+			a.logFor(out.Chat).Warnf("addon %s: a buttons op failed", a.server)
+		}
+		finish()
+	})
+	if p == nil {
+		finish()
+		return why
+	}
+	out.Chat, p.Why = p.Chat, &failed
+	a.host.Post(*p)
+	return ""
+}
+
+// rebutton is the post that does a buttons op: it replaces the buttons under the addon's
 // remembered direct answer whose result started o.Watch, or its post op
 // o.Post, in the chat o.Chat names, keeping its onPress, by an edit, within the network's edit
 // limits. For a text-only post, o.Text can also replace the text.
 // Pictures and their captions are kept, unless o.Video or o.Images replaces
-// them, with o.Text the caption, where the network can. It returns why the op was dropped, if it was; one
-// for an answer it doesn't remember, or can't edit now, is done with
-// nothing changed.
-func (a *addon) rebutton(o ext.Op) (why string) {
+// them, with o.Text the caption, where the network can. Once it is made or
+// failed, made is called. With no post it returns why the op was dropped, if
+// it was; one for an answer it doesn't remember, or can't edit now, is done
+// with nothing changed.
+func (a *addon) rebutton(o ext.Op, made func(done bool)) (post *feature.Post, why string) {
 	now := a.now()
 	a.mu.Lock()
 	i := slices.IndexFunc(a.presses, func(x pressPost) bool {
@@ -179,24 +209,24 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 	}
 	a.mu.Unlock()
 	if i < 0 || a.host == nil || !a.allows(p.Chat) {
-		return ""
+		return nil, ""
 	}
 	mk, why := a.addonRows(p.Chat, o.Buttons)
 	if why != "" {
-		return "buttons ops with " + why
+		return nil, "buttons ops with " + why
 	}
 	log, caps := a.logFor(p.Chat), a.host.Net(p.Chat).Caps
 	switch {
 	case p.Pics && !caps.EditMedia:
-		return "buttons ops for an answer with pictures"
+		return nil, "buttons ops for an answer with pictures"
 	case !caps.Buttons:
-		return ""
+		return nil, ""
 	case !p.Single:
 		log.Debugf("MCP server %s: buttons left as they are: the answer went in several messages", a.server)
-		return ""
+		return nil, ""
 	case caps.EditLimit > 0 && p.Edits >= caps.EditLimit, caps.EditWindow > 0 && now.Sub(p.At) >= caps.EditWindow:
 		log.Debugf("MCP server %s: buttons left as they are: past the network's edit limits", a.server)
-		return ""
+		return nil, ""
 	}
 	var text string
 	var video *feature.Video
@@ -207,22 +237,22 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 	if o.Video != nil {
 		switch {
 		case !a.cfg.Post:
-			return "buttons ops with a video: they need post"
+			return nil, "buttons ops with a video: they need post"
 		case !caps.EditVideo:
-			return "buttons ops with a video, which the chat's network can't replace"
+			return nil, "buttons ops with a video, which the chat's network can't replace"
 		}
 		if video, why = a.video(p.Chat, o.Video); why != "" {
-			return "buttons ops with a video: " + why
+			return nil, "buttons ops with a video: " + why
 		}
 	} else if len(o.Images) > 0 {
 		switch {
 		case !a.cfg.Post:
-			return "buttons ops with images: they need post"
+			return nil, "buttons ops with images: they need post"
 		case !caps.EditMedia:
-			return "buttons ops with images, which the chat's network can't replace"
+			return nil, "buttons ops with images, which the chat's network can't replace"
 		}
 		if pics = a.pictures(log, p.Chat, o.Images); len(pics) == 0 {
-			return "buttons ops with images: none can be shown"
+			return nil, "buttons ops with images: none can be shown"
 		}
 		for i := range pics { // a sticker can't take a picture's place
 			pics[i].Sticker, pics[i].Pack = nil, nil
@@ -234,15 +264,15 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 		}
 		if text == "" { // its text isn't saved: after a restart, only an op with text can edit it
 			log.Debugf("MCP server %s: buttons left as they are: the answer's text was lost in a restart, and the op has none", a.server)
-			return ""
+			return nil, ""
 		}
 	}
-	a.host.Post(a.passOn(feature.Post{Chat: p.Chat, Text: text, Pictures: pics, Clips: feature.Clips{Video: video}, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
+	edit := a.passOn(feature.Post{Chat: p.Chat, Text: text, Pictures: pics, Clips: feature.Clips{Video: video}, Edit: p.Sent, Markup: mk, OnSent: func(sent []int64, dropped bool) {
 		if dropped || len(sent) == 0 {
+			made(false)
 			return
 		}
 		a.mu.Lock()
-		defer a.mu.Unlock()
 		if j := slices.IndexFunc(a.presses, func(x pressPost) bool { return x.Chat == p.Chat && x.Sent == p.Sent }); j >= 0 {
 			x := &a.presses[j]
 			if video != nil || pics != nil {
@@ -256,9 +286,11 @@ func (a *addon) rebutton(o ext.Op) (why string) {
 				x.Edits++
 			}
 		}
+		a.mu.Unlock()
 		a.changed()
-	}}))
-	return ""
+		made(true)
+	}})
+	return &edit, ""
 }
 
 // press calls the onPress tool of the addon's answer or post whose buttons p was

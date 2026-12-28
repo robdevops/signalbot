@@ -43,6 +43,10 @@ type Config struct {
 	// Outbox(). It isn't called for Queue: Queue's caller knows to save. It
 	// can run on several goroutines at once, so saving must allow that.
 	Changed func()
+	// Keep is how long an op the bot hasn't read past is held, such as
+	// while its network is down; 0 is an hour. The bot tries a post for up
+	// to a day, but forgets one it no longer reads when it restarts.
+	Keep time.Duration
 	// Reload, if set, reads again what the addon keeps, such as its data
 	// files, when the bot is told to reload (systemctl reload); the addon
 	// then says so to the bot. It runs one at a time, beside calls. ctx
@@ -1102,7 +1106,7 @@ func (s *Server) read(cursor string) Page {
 	now := s.cfg.Now()
 	n := len(s.outbox)
 	s.outbox = slices.DeleteFunc(s.outbox, func(h held) bool {
-		return known && h.seq <= after || now.Sub(h.Queued) > keepOps
+		return known && h.seq <= after || now.Sub(h.Queued) > cmp.Or(s.cfg.Keep, keepOps)
 	})
 	changed := len(s.outbox) != n
 	last := s.seq

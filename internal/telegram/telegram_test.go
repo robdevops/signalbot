@@ -610,6 +610,8 @@ func TestTokenNeverLogged(t *testing.T) {
 	f := newFake(t)
 	c := f.client()
 	f.srv.Close() // every call now fails with a URL error, which quotes the URL
+	defer func(d []time.Duration) { blips = d }(blips)
+	blips = nil
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	c.Run(ctx, func(bot.Received) {})

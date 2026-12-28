@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -41,12 +42,30 @@ func (c *Client) Prompt() string {
 // says it could not deliver. A lone picture whose sticker pack is known
 // goes as its sticker, the text a message of its own after
 // it (see stickers). A video goes in the message with the text and the
-// images; if that fails, they go again without it. Signal shows none of mk: no buttons, no
+// images; if that fails, they go again without it, and then the text without them. Signal shows none of mk: no buttons, no
 // keyboard, and no silent send.
 func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup) (sent []int64) {
 	audio, video := clips.Both()
 	if n := utf8.RuneCountInString(text); n > maxReply {
 		log.Warnf("reply truncated from %d chars", n)
+	}
+	// later is a send that failed as Signal couldn't be reached, or a text
+	// signal-cli didn't answer: the whole post is one to send again
+	// (Clips.Later). Something bigger that signal-cli was too slow with may
+	// have gone, and may always be too slow, so it is left off, and so is a
+	// text once something went before it, unless signal-cli is gone. An upload
+	// whose connection failed may be all that fails, as Signal takes those
+	// at another host: what is left of the post (more) goes without it, and
+	// says whether Signal is reached, as what already went did. With neither
+	// the post waits, as there is no telling.
+	later := func(err error, upload, more bool) bool {
+		if err == nil || upload && errors.Is(err, context.DeadlineExceeded) {
+			return false
+		}
+		if r, ok := errors.AsType[*refusal](err); ok && r.conn && upload && (more || len(sent) > 0) {
+			return false
+		}
+		return clips.Later(kind(err), upload || len(sent) > 0, c.Up)
 	}
 	var attachments []string
 	var kept []attachment // for a reply that quotes them: signal-cli would give it thumbnails
@@ -67,7 +86,11 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 	msg, ok := prepare(text, c.BotName(), mk.LinkTexts)
 	known = c.withSelf(chat, known)
 	if len(pics) == 1 && pics[0].Sticker != nil && pics[0].Pack != nil && len(audio) == 0 {
-		if ts, went := c.sendSticker(chat, *pics[0].Pack, replyTo); went { // a sticker has no caption: the text follows
+		ts, went, err := c.sendSticker(chat, *pics[0].Pack, replyTo)
+		if later(err, true, true) { // (it goes as a picture then)
+			return nil
+		}
+		if went { // a sticker has no caption: the text follows
 			if ts != 0 {
 				sent = append(sent, ts)
 				c.keepSent(chat, ts, kept)
@@ -87,13 +110,16 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 		clip := []string{"data:" + mime + ";filename=clip." + ext + ";base64," + base64.StdEncoding.EncodeToString(audio)}
 		ts, err := c.postVoice(chat, clip, replyTo)
 		if err != nil {
-			log.Errorf("send failed: %v", err)
-			return nil
+			log.Errorf("send failed: a sound clip: %v", err)
+			if later(err, true, ok || len(attachments) > 0 || video != nil) {
+				return nil
+			}
+		} else {
+			if ts != 0 {
+				sent = append(sent, ts)
+			}
+			replyTo = 0
 		}
-		if ts != 0 {
-			sent = append(sent, ts)
-		}
-		replyTo = 0
 		if !ok && len(attachments) == 0 && video == nil {
 			return sent
 		}
@@ -102,20 +128,40 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 	post := func(attachments []string) (int64, error) {
 		return c.send(chat, body, mentions(body, known), textStyles(msg), attachments, replyTo)
 	}
+	// What fails goes again without its video, then without its pictures.
+	var with [][]string
+	if video != nil {
+		with = append(with, append(slices.Clip(attachments), videoURI(video)))
+	}
+	if len(attachments) > 0 {
+		with = append(with, attachments)
+	}
+	if ok {
+		with = append(with, nil)
+	}
 	var ts int64
 	var err error
-	if video != nil {
-		ts, err = post(append(slices.Clip(attachments), videoURI(video)))
-		if err != nil && (ok || len(attachments) > 0) {
-			log.Warnf("a post goes without its video: %v", err)
+	for i, files := range with {
+		if ts, err = post(files); err == nil {
+			if len(files) < len(attachments) {
+				kept = nil
+			}
+			break
 		}
-	}
-	if video == nil || err != nil && (ok || len(attachments) > 0) {
-		ts, err = post(attachments)
-	}
-	if err != nil {
-		log.Errorf("send failed: %v", err)
-		return sent
+		if i == len(with)-1 {
+			log.Errorf("send failed: %v", err)
+		}
+		if later(err, len(files) > 0, i < len(with)-1) {
+			return nil
+		}
+		if i == len(with)-1 {
+			return sent
+		}
+		what := "pictures"
+		if i == 0 && video != nil {
+			what = "video"
+		}
+		log.Warnf("a post goes without its %s: %v", what, err)
 	}
 	if ts != 0 {
 		sent = append(sent, ts)
@@ -171,12 +217,13 @@ const (
 )
 
 // Edit replaces the text of the bot's own message sent at sent, as Signal's
-// apps edit one, keeping its timestamp; with pics, which an edit can't
+// apps edit one, keeping its timestamp; one that fails says why
+// (clips' Why); with pics, which an edit can't
 // change, they and the text are sent as a new message instead. mk is left
 // off, as Send leaves it.
-func (c *Client) Edit(chat feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
+func (c *Client) Edit(chat feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64 {
 	if len(pics) > 0 {
-		return c.Send(chat, text, pics, known, 0, nil, mk)
+		return c.Send(chat, text, pics, known, 0, clips.Asking(), mk)
 	}
 	msg, ok := prepare(text, c.BotName(), mk.LinkTexts)
 	if !ok {
@@ -187,6 +234,7 @@ func (c *Client) Edit(chat feature.Chat, sent int64, text string, pics []feature
 	body := string(msg.Runes)
 	if _, err := c.post(chat, body, mentions(body, known), textStyles(msg), nil, 0, sent); err != nil {
 		log.Errorf("edit failed: %v", err)
+		clips.Failed(kind(err).Settled(c.Up))
 		return nil
 	}
 	return []int64{sent}
@@ -288,13 +336,17 @@ func (c *Client) postParams(p map[string]any, quote int64, wait time.Duration) (
 	defer cancel()
 	var r struct {
 		Timestamp int64 `json:"timestamp"`
-		Results   []struct {
-			Type string `json:"type"`
-		} `json:"results"`
+		results
 	}
 	if err := c.call(ctx, "send", p, &r); err != nil {
+		if kind(err) == feature.Down {
+			c.awayAt.Store(time.Now().UnixNano())
+		} else if kind(err) == feature.Refused { // whatever an upload before it said
+			c.awayAt.Store(0)
+		}
 		return 0, err
 	}
+	c.awayAt.Store(0)
 	for _, res := range r.Results {
 		if res.Type != "" && res.Type != "SUCCESS" {
 			log.Warnf("signal-cli send not delivered: %s", txt.SafeName(res.Type))

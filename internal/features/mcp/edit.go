@@ -116,7 +116,7 @@ func (a *addon) edit(o ext.Op) (why string) {
 	l, leased := a.leases[o.Chat]
 	leased = leased && now.Before(l.Expires)
 	_, known := a.editables[o.Post]
-	pending := o.Post != "" && (a.sending[o.Post] || a.waitsToPost(o.Post))
+	pending := o.Post != "" && a.sending[o.Post]
 	a.mu.Unlock()
 	text := ""
 	if leased {
@@ -144,7 +144,7 @@ func (a *addon) edit(o ext.Op) (why string) {
 		}
 		return why
 	}
-	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat, Text: text}, edit: o.Post, editOp: o, report: o.Report})
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat, Text: text}, ops: []string{o.ID}, edit: o.Post, editOp: o, report: o.Report})
 	return ""
 }
 
@@ -152,23 +152,13 @@ func (a *addon) edit(o ext.Op) (why string) {
 // id: the post's message edited in place, with its new text, if the
 // network can, within its limits, and the text fits in one message;
 // otherwise it is dropped, never sent anew. Its report, if any, says
-// which. An edit of a post that was dropped after the edit was queued,
-// and waits to be posted again, is held until that post goes out (sent
-// applies it then, or reports it refused if the post is given up). The
-// chat's next post is mailed after it.
+// which. One the network couldn't be reached for is made later, as a post
+// is (again). The chat's next post is mailed after it.
 func (a *addon) mailEdit(id string, out *outgoing) {
 	now := a.now()
 	log := a.logFor(out.Chat)
 	a.mu.Lock()
 	r, ok := a.editables[out.edit]
-	if !ok && a.waitsToPost(out.edit) {
-		if !slices.ContainsFunc(a.held[out.edit], func(h ext.Op) bool { return h.ID == out.editOp.ID }) {
-			a.held[out.edit] = append(a.held[out.edit], out.editOp)
-		}
-		a.mu.Unlock()
-		a.mailNext(id)
-		return
-	}
 	var text string
 	var e editable
 	if ok {
@@ -195,6 +185,9 @@ func (a *addon) mailEdit(id string, out *outgoing) {
 		why = "an edit too long for one message"
 	}
 	finish := func(edited, failed bool) {
+		if edited || failed {
+			a.answered(id, edited)
+		}
 		if out.report != "" {
 			rep := ext.Report{Op: out.editOp.ID, Chat: id, Sent: edited}
 			switch {
@@ -205,6 +198,7 @@ func (a *addon) mailEdit(id string, out *outgoing) {
 			}
 			a.report(rep, out.Chat, out.report, nil)
 		}
+		a.sent(log, out, true)
 		a.mailNext(id)
 	}
 	if why != "" {
@@ -212,8 +206,12 @@ func (a *addon) mailEdit(id string, out *outgoing) {
 		finish(false, false)
 		return
 	}
-	a.host.Post(a.passOn(feature.Post{Chat: out.Chat, Text: text, Edit: e.sent, OnSent: func(sent []int64, dropped bool) {
+	var failed feature.Failure
+	a.host.Post(a.passOn(feature.Post{Chat: out.Chat, Text: text, Edit: e.sent, Clips: feature.Clips{Why: &failed}, OnSent: func(sent []int64, dropped bool) {
 		edited := !dropped && len(sent) == 1 && sent[0] == e.sent
+		if !edited && a.untaken(id, out, failed) {
+			return
+		}
 		if edited {
 			a.mu.Lock()
 			if r, ok := a.editables[out.edit]; ok && r.msg.sent == e.sent {

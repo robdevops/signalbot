@@ -186,15 +186,19 @@ func (c *Client) upload(ctx context.Context, method string, fields map[string]st
 	return c.post(ctx, method, w.FormDataContentType(), &b, out)
 }
 
+// errGarbled is an answer that can't be read, to a request that may have
+// been done.
+var errGarbled = errors.New("bad response")
+
 func (c *Client) post(ctx context.Context, method, ctype string, body io.Reader, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/bot"+c.token+"/"+method, body)
 	if err != nil {
 		return c.scrub(err)
 	}
 	req.Header.Set("Content-Type", ctype)
-	resp, err := c.http.Do(req)
+	resp, err := httpx.Do(c.http, req, c.scrub)
 	if err != nil {
-		return c.scrub(err)
+		return err
 	}
 	defer resp.Body.Close()
 	var r struct {
@@ -208,7 +212,10 @@ func (c *Client) post(ctx context.Context, method, ctype string, body io.Reader,
 		} `json:"parameters"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&r); err != nil {
-		return fmt.Errorf("%s: bad response (status %d)", method, resp.StatusCode)
+		if resp.StatusCode >= 500 {
+			return &apiError{Code: resp.StatusCode, Desc: "bad response"}
+		}
+		return fmt.Errorf("%s: %w (status %d)", method, errGarbled, resp.StatusCode)
 	}
 	if !r.OK {
 		return &apiError{Code: r.ErrorCode, Desc: r.Description, RetryAfter: r.Parameters.RetryAfter, MigrateTo: r.Parameters.MigrateTo}
@@ -217,7 +224,7 @@ func (c *Client) post(ctx context.Context, method, ctype string, body io.Reader,
 		return nil
 	}
 	if err := json.Unmarshal(r.Result, out); err != nil {
-		return fmt.Errorf("%s: malformed result", method)
+		return fmt.Errorf("%s: %w: malformed result", method, errGarbled)
 	}
 	return nil
 }
@@ -408,6 +415,69 @@ func (c *Client) poll(ctx context.Context, offset int64) ([]update, error) {
 	return ups, err
 }
 
+// blips is how long after each try a send that never got to Telegram is made
+// again, for a connection that dropped. One that got there and wasn't
+// answered may have gone, so it isn't made again here: an addon's outbox
+// tries that a few times. Tests shorten it.
+var blips = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
+
+// uploadBlips is how many of blips an upload is given: it may have taken
+// long already, and be one the connection never lasts for.
+const uploadBlips = 1
+
+// Up reports whether Telegram answers the bot now.
+func (c *Client) Up(ctx context.Context) bool {
+	err := c.call(ctx, "getMe", struct{}{}, nil)
+	return err == nil || !unanswered(err)
+}
+
+// kind is what err says of a request: Telegram refused it, or answered it in
+// a way that can't be read; it wasn't reached, or said to wait; or it didn't
+// answer, or failed itself (feature.Failure).
+func kind(err error) feature.Failure {
+	if ae, ok := errors.AsType[*apiError](err); ok && (ae.RetryAfter > 0 || ae.Code == http.StatusTooManyRequests) {
+		return feature.Down
+	}
+	if httpx.NoConn(err) {
+		return feature.Down
+	}
+	if unanswered(err) {
+		return feature.Unsure
+	}
+	return feature.Refused
+}
+
+// unanswered reports whether err is Telegram not answering, or failing
+// itself, rather than refusing what was asked.
+func unanswered(err error) bool {
+	ae, ok := errors.AsType[*apiError](err)
+	return err != nil && !errors.Is(err, errGarbled) && (!ok || ae.Code >= 500)
+}
+
+// sending is retrying for what the bot sends, made again after blips'
+// waits too while it doesn't get to Telegram, if they end before ctx does.
+func (c *Client) sending(ctx context.Context, from string, move func(chatID string), send func() error) error {
+	return c.sendingAgain(ctx, blips, from, move, send)
+}
+
+// uploading is sending for an upload, made again fewer times (uploadBlips).
+func (c *Client) uploading(ctx context.Context, from string, move func(chatID string), send func() error) error {
+	return c.sendingAgain(ctx, blips[:min(len(blips), uploadBlips)], from, move, send)
+}
+
+func (c *Client) sendingAgain(ctx context.Context, waits []time.Duration, from string, move func(chatID string), send func() error) error {
+	return c.retrying(ctx, from, move, func() error {
+		err := send()
+		for _, wait := range waits {
+			if !httpx.Unsent(err) || !fits(ctx, wait) || !sleep(ctx, wait) {
+				break
+			}
+			err = send()
+		}
+		return err
+	})
+}
+
 // retrying runs a send, again after a 429's wait if it ends before ctx
 // does, and again at a group's new ID if it became a supergroup, at most
 // three times in all. move is given the new chat ID. A group that refuses
@@ -434,7 +504,7 @@ func (c *Client) retrying(ctx context.Context, from string, move func(chatID str
 			cur = to
 		case ae.RetryAfter > 0:
 			wait := time.Duration(ae.RetryAfter) * time.Second
-			if d, ok := ctx.Deadline(); ok && time.Until(d) < wait {
+			if !fits(ctx, wait) {
 				return err
 			}
 			if !sleep(ctx, wait) {
@@ -453,6 +523,12 @@ func (c *Client) retrying(ctx context.Context, from string, move func(chatID str
 // notIn reports whether a refusal says the bot is no longer in the chat.
 func notIn(ae *apiError) bool {
 	return ae.Code == 403 && (strings.Contains(ae.Desc, "bot was kicked") || strings.Contains(ae.Desc, "bot is not a member"))
+}
+
+// fits reports whether a wait of d ends before ctx does.
+func fits(ctx context.Context, d time.Duration) bool {
+	end, ok := ctx.Deadline()
+	return !ok || time.Until(end) >= d
 }
 
 // sleep waits d, and reports false if ctx ended first.

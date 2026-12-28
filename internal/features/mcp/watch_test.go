@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -557,14 +558,15 @@ func TestOutbox(t *testing.T) {
 		t.Fatalf("held %q", p.Text)
 	}
 
-	// Dropped before it was sent, as while the bot stops: posted again,
-	// one by one, as nothing waits.
+	// Dropped before it was sent: posted again, as it was, with one read
+	// meanwhile after it.
 	h.Posts()[1].OnSent(nil, true)
+	queue(t, h, 1, post("3b", "three and a half"))
 	eventually(t, "the post again", func() bool { return len(h.Posts()) == 3 })
 	h.Posts()[2].OnSent([]int64{2}, false)
-	eventually(t, "the next post again", func() bool { return len(h.Posts()) == 4 })
+	eventually(t, "the next post", func() bool { return len(h.Posts()) == 4 })
 	h.Posts()[3].OnSent([]int64{3}, false)
-	if p := h.Posts(); p[2].Text != "two" || p[3].Text != "three" {
+	if p := h.Posts(); p[2].Text != "two\n\nthree" || p[3].Text != "three and a half" {
 		t.Fatalf("again %q, %q", p[2].Text, p[3].Text)
 	}
 
@@ -607,16 +609,11 @@ func TestOutbox(t *testing.T) {
 }
 
 // A post goes as a merged post only while their pictures fit in one; the
-// cursor moves past a post only once it is sent; one never sent is given up
-// after maxPostTries.
+// cursor moves past a post only once it is sent.
 func TestOutboxDelivery(t *testing.T) {
-	defer func(d time.Duration) { retryDelay = d }(retryDelay)
-	retryDelay = time.Hour // retried only when the test says
-	var log logx.Buffer
-	t.Cleanup(logx.SetOutput(&log, &log, true))
 	cfg := everything
 	cfg.Rate = rateConfig{600, 100}
-	a, now := unitAddon(cfg)
+	a, _ := unitAddon(cfg)
 	h := featuretest.New()
 	h.Bot.Network = "slack"
 	a.host = h
@@ -646,26 +643,6 @@ func TestOutboxDelivery(t *testing.T) {
 	}
 	if a.cursor != "c.5" || len(a.applied) != 5 {
 		t.Fatalf("cursor %q, applied %q", a.cursor, a.applied)
-	}
-
-	// Never sent: posted again on each read once due, then given up.
-	for try := range maxPostTries {
-		a.next = "c.6"
-		if why := a.apply(postOp("6", nil)); why != "" {
-			t.Fatal(why)
-		}
-		p := h.Posts()[len(h.Posts())-1]
-		if p.Text != "post 6" {
-			t.Fatalf("try %d: %q", try, p.Text)
-		}
-		p.OnSent(nil, true)
-		if a.apply(postOp("6", nil)); len(h.Posts()) != 4+try {
-			t.Fatalf("try %d: posted again before it was due", try)
-		}
-		*now = now.Add(maxRetryDelay)
-	}
-	if !a.done["6"] || a.cursor != "c.5" || !strings.Contains(log.String(), "<4>Slack: addon game: 1 posts dropped: not sent after 6 tries\n") {
-		t.Fatalf("cursor %q, log %q", a.cursor, log.String())
 	}
 }
 
@@ -886,50 +863,446 @@ func TestOutboxReactToPost(t *testing.T) {
 	}
 }
 
-// A reply whose post was dropped before it was sent waits for it, without
-// counting a try, and is sent after it, as a reply to it.
-func TestOutboxReplyWaitsForDropped(t *testing.T) {
-	a, now := unitAddon(everything)
-	h := featuretest.New()
-	a.host = h
-	a.lease(inA)
-	id := a.chatID(inA)
-	waiting := ext.Op{ID: "w", Op: "post", Chat: id, Text: "Waiting"}
-	question := ext.Op{ID: "q", Op: "post", Chat: id, Text: "Question"}
-	answer := ext.Op{ID: "r", Op: "post", Chat: id, Text: "Answer", ReplyTo: "q"}
-	read := func() {
-		t.Helper()
-		for _, o := range []ext.Op{waiting, question, answer} {
-			if why := a.apply(o); why != "" {
-				t.Fatalf("%s: %s", o.ID, why)
+// outboxTest is an addon that may post in inA and inB, for an outbox test
+// in fake time (testing/synctest): drops says how the next tries of a post
+// go, by its text: "" sent, "no" refused, "unsure" not answered, "down" the
+// network unreachable.
+type outboxTest struct {
+	*addon
+	h      *featuretest.Host
+	chat   string
+	n      int
+	log    *logx.Buffer
+	answer func(p feature.Post) string
+}
+
+func newOutboxTest(t *testing.T, cfg addonConfig) *outboxTest {
+	o := &outboxTest{h: featuretest.New(), log: &logx.Buffer{}}
+	t.Cleanup(logx.SetOutput(o.log, o.log, true))
+	cfg.watchMax = 72 * time.Hour
+	o.addon, _ = unitAddon(cfg)
+	o.now = time.Now
+	o.host = o.h
+	o.lease(inA)
+	o.lease(inB)
+	o.chat = o.chatID(inA)
+	return o
+}
+
+// run answers posts as they are made for d, by o.answer.
+func (o *outboxTest) run(d time.Duration) (texts []string) {
+	for end := time.Now().Add(d); ; {
+		synctest.Wait()
+		for ; o.n < len(o.h.Posts()); o.n++ {
+			p := o.h.Posts()[o.n]
+			how := ""
+			if o.answer != nil {
+				how = o.answer(p)
+			}
+			texts = append(texts, strings.TrimSpace(p.Text+" "+how))
+			switch how {
+			case "":
+				p.OnSent([]int64{int64(100 + o.n)}, false)
+			case "down":
+				p.Failed(feature.Down)
+				p.OnSent(nil, true)
+			case "unsure":
+				p.Failed(feature.Unsure)
+				p.OnSent(nil, true)
+			default:
+				p.OnSent(nil, true)
 			}
 		}
+		if !time.Now().Before(end) {
+			return texts
+		}
+		time.Sleep(max(time.Second, d/1000))
 	}
-	read()
-	h.Posts()[0].OnSent([]int64{100}, false)
-	h.Posts()[1].OnSent(nil, true)
-	if len(h.Posts()) != 2 {
-		t.Fatalf("reply sent before its post: %q", h.Posts()[2].Text)
+}
+
+// keyed is a post that is never merged, as it sets the reply keyboard.
+func (o *outboxTest) keyed(id string) ext.Op {
+	return ext.Op{ID: id, Op: "post", Chat: o.chat, Text: id, Keyboard: []string{"key"}}
+}
+
+func (o *outboxTest) read(t *testing.T, ops ...ext.Op) {
+	t.Helper()
+	for _, op := range ops {
+		if why := o.apply(op); why != "" {
+			t.Fatalf("%s: %s", op.ID, why)
+		}
 	}
-	read() // too soon: neither is posted
-	if len(h.Posts()) != 2 {
-		t.Fatalf("%d posts", len(h.Posts()))
+}
+
+// A post dropped before it was sent keeps its place: all that is read
+// after it in its chat, a reply to it and a delete of an earlier one too,
+// goes once it has gone, in order, and past the rate's burst; another
+// chat's go on. Read again meanwhile, none is made twice.
+func TestOutboxKeepsOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := everything
+		cfg.Rate = rateConfig{20, 5}
+		o := newOutboxTest(t, cfg)
+		o.h.Bot.Caps = feature.Caps{Keyboard: true, Delete: true}
+		o.read(t, o.keyed("0"))
+		o.run(0)
+		down := true
+		o.answer = func(p feature.Post) string {
+			if down && p.Chat == inA {
+				return "down"
+			}
+			return ""
+		}
+		ops := []ext.Op{o.keyed("1"), o.keyed("2"), {ID: "x", Op: "post", Chat: o.chatID(inB), Text: "x"},
+			{ID: "d", Op: "delete", Chat: o.chat, Post: "0"},
+			{ID: "3", Op: "post", Chat: o.chat, Text: "3", ReplyTo: "1"}, o.keyed("4")}
+		o.read(t, ops...)
+		if got := o.run(0); !slices.Equal(got, []string{"1 down", "x"}) {
+			t.Fatalf("first %q", got)
+		}
+		o.read(t, ops...)
+		for _, s := range o.run(3 * time.Hour) {
+			if s != "1 down" {
+				t.Fatalf("while down %q", s)
+			}
+		}
+		if len(o.h.Deleted()) != 0 {
+			t.Fatal("deleted before the posts read before it were sent")
+		}
+		o.lease(inA) // renewed, as a message there does
+		down = false
+		if got := o.run(2 * time.Minute); !slices.Equal(got, []string{"1", "2", "3", "4"}) {
+			t.Fatalf("after %q", got)
+		}
+		posts := o.h.Posts()
+		if len(o.h.Deleted()) != 1 || posts[len(posts)-2].ReplyTo == 0 {
+			t.Fatalf("deleted %v, reply to %d", o.h.Deleted(), posts[len(posts)-2].ReplyTo)
+		}
+		if len(o.sending) != 0 || len(o.waiting) != 0 || len(o.trouble) != 0 {
+			t.Fatalf("sending %v, waiting %v, trouble %v", o.sending, o.waiting, o.trouble)
+		}
+	})
+}
+
+// A post the network refuses is given up after about a minute, and the
+// chat's next goes; where it refuses them all, those after the first are
+// tried once each. The cursor moves past them.
+func TestOutboxRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, everything)
+		o.answer = func(p feature.Post) string {
+			if p.Text == "1" {
+				return "no"
+			}
+			return ""
+		}
+		o.read(t, o.keyed("1"), o.keyed("2"))
+		o.next = "c.2"
+		got := o.run(61 * time.Second)
+		if len(got) != maxPostTries-1 {
+			t.Fatalf("within a minute %q", got)
+		}
+		if got = o.run(5 * time.Second); !slices.Equal(got, []string{"1 no", "2"}) || o.cursor != "c.2" {
+			t.Fatalf("then %q, cursor %q", got, o.cursor)
+		}
+		if !strings.Contains(o.log.String(), "addon game: 1 posts dropped: not sent after 6 tries\n") {
+			t.Fatalf("log %q", o.log.String())
+		}
+
+		o.answer = func(feature.Post) string { return "no" }
+		o.read(t, o.keyed("3"), o.keyed("4"), o.keyed("5"))
+		if got := o.run(63 * time.Second); len(got) != maxPostTries+2 || got[len(got)-1] != "5 no" {
+			t.Fatalf("a dead chat %q", got)
+		}
+		if len(o.sending) != 0 {
+			t.Fatalf("sending %v", o.sending)
+		}
+	})
+}
+
+// While the network can't be reached a post is tried for a day, then given
+// up, those after it tried once each until it is back.
+func TestOutboxDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, everything)
+		o.leases[o.chat] = lease{Chat: inA, Expires: time.Now().Add(72 * time.Hour)}
+		o.answer = func(feature.Post) string { return "down" }
+		o.read(t, o.keyed("1"), o.keyed("2"))
+		for _, s := range o.run(maxDown - time.Minute) {
+			if s != "1 down" {
+				t.Fatalf("within a day %q", s)
+			}
+		}
+		got := o.run(3 * time.Minute)
+		if got[len(got)-1] != "2 down" || len(o.sending) != 0 {
+			t.Fatalf("after a day %q, sending %v", got, o.sending)
+		}
+		o.answer = nil
+		o.read(t, o.keyed("3"))
+		if got := o.run(0); !slices.Equal(got, []string{"3"}) || len(o.trouble) != 0 {
+			t.Fatalf("back %q", got)
+		}
+	})
+}
+
+// An edit, a delete and a buttons op the network can't be reached for are
+// made once it is back, in order: a buttons op never overtakes a post read
+// before it, nor a reaction the post it is for.
+func TestOutboxDownOps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, everything)
+		o.only = map[string]bool{"press": true}
+		o.h.Bot.Caps = feature.Caps{Keyboard: true, Delete: true, Edit: true, Buttons: true}
+		row := func(s string) [][]ext.Button { return [][]ext.Button{{{Label: s, Data: "1"}}} }
+		o.read(t, ext.Op{ID: "q", Op: "post", Chat: o.chat, Text: "q", Buttons: row("Go"), OnPress: "press"}, o.keyed("1"))
+		o.run(0)
+		down := true
+		o.answer = func(feature.Post) string {
+			if down {
+				return "down"
+			}
+			return ""
+		}
+		o.h.SetFailing(feature.Down)
+		o.read(t, o.keyed("2"),
+			ext.Op{ID: "r", Op: "react", Chat: o.chat, Post: "2", Emoji: "👍"},
+			ext.Op{ID: "b", Op: "buttons", Chat: o.chat, Post: "q", Buttons: row("Gone")},
+			ext.Op{ID: "d", Op: "delete", Chat: o.chat, Post: "1"},
+			o.keyed("3"))
+		for _, s := range o.run(time.Hour) {
+			if s != "2 down" {
+				t.Fatalf("while down %q", s)
+			}
+		}
+		if n := len(o.h.Reactions()); n != 0 || o.done["b"] || o.done["r"] {
+			t.Fatalf("%d reactions, done %v", n, o.done)
+		}
+		n := len(o.h.Posts())
+		o.answer = func(p feature.Post) string { // only the post goes at first
+			if p.Edit != 0 && down {
+				return "down"
+			}
+			return ""
+		}
+		o.run(2 * time.Minute)
+		if n := len(o.h.Reactions()); n != 1 || o.done["b"] || o.done["d"] {
+			t.Fatalf("after the post: %d reactions, done %v", n, o.done)
+		}
+		down = false
+		o.run(2 * time.Minute)
+		if len(o.h.Deleted()) != 0 || !o.done["b"] || o.done["d"] || o.done["3"] {
+			t.Fatalf("after the buttons: deleted %v, done %v", o.h.Deleted(), o.done)
+		}
+		o.h.SetFailing(feature.Refused)
+		o.run(2 * time.Minute)
+		posts := o.h.Posts()[n:]
+		if len(o.h.Deleted()) != 1 || posts[len(posts)-1].Text != "3" || len(o.sending) != 0 || len(o.waiting) != 0 || len(o.trouble) != 0 {
+			t.Fatalf("back: deleted %v, last %q, sending %v, waiting %v, trouble %v", o.h.Deleted(), posts[len(posts)-1].Text, o.sending, o.waiting, o.trouble)
+		}
+	})
+}
+
+// An edit, a delete and a buttons op the network didn't answer are made a
+// few times more, as a post is, and one it refused only once.
+func TestOutboxUnsureOps(t *testing.T) {
+	for how, tries := range map[string]int{"unsure": maxPostTries, "no": 1} {
+		synctest.Test(t, func(t *testing.T) {
+			o := newOutboxTest(t, everything)
+			o.only = map[string]bool{"press": true}
+			o.h.Bot.Caps = feature.Caps{Keyboard: true, Delete: true, Edit: true, Buttons: true}
+			row := func(s string) [][]ext.Button { return [][]ext.Button{{{Label: s, Data: "1"}}} }
+			o.read(t, ext.Op{ID: "q", Op: "post", Chat: o.chat, Text: "q", Buttons: row("Go"), OnPress: "press"}, o.keyed("1"),
+				ext.Op{ID: "p", Op: "post", Chat: o.chat, Text: "p"})
+			o.run(0)
+			o.answer = func(feature.Post) string { return how }
+			for _, op := range []ext.Op{{ID: "e", Op: "edit", Chat: o.chat, Post: "p", Text: "new"}, {ID: "b", Op: "buttons", Chat: o.chat, Post: "q", Buttons: row("Gone")}} {
+				o.read(t, op)
+				if got := o.run(2 * time.Minute); len(got) != tries || !o.done[op.ID] {
+					t.Fatalf("%s, %s: tried %q, done %v", how, op.ID, got, o.done)
+				}
+			}
+			if how == "unsure" {
+				o.h.SetFailing(feature.Unsure)
+				o.read(t, ext.Op{ID: "d", Op: "delete", Chat: o.chat, Post: "1"})
+				o.run(5 * time.Second)
+				o.h.SetFailing(feature.Refused)
+				o.run(time.Minute)
+				if len(o.h.Deleted()) != 1 || !o.done["d"] {
+					t.Fatalf("deleted %v, done %v", o.h.Deleted(), o.done)
+				}
+			}
+			if len(o.waiting) != 0 || len(o.trouble) != 0 {
+				t.Fatalf("waiting %v, trouble %v", o.waiting, o.trouble)
+			}
+		})
 	}
-	*now = now.Add(retryDelay)
-	read()
-	if len(h.Posts()) != 3 || h.Posts()[2].Text != "Question" {
-		t.Fatalf("%d posts", len(h.Posts()))
+}
+
+// Once a post is given up with none behind it, the chat's trouble is over:
+// a later post gets all its own tries, whether the last was refused or the
+// network was down.
+func TestOutboxTroubleForgotten(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, everything)
+		o.leases[o.chat] = lease{Chat: inA, Expires: time.Now().Add(72 * time.Hour)}
+		how := "no"
+		o.answer = func(feature.Post) string { return how }
+		for _, id := range []string{"1", "2"} {
+			o.read(t, o.keyed(id))
+			if got := o.run(2 * time.Minute); len(got) != maxPostTries || len(o.trouble) != 0 {
+				t.Fatalf("%s: tried %q, trouble %v", id, got, o.trouble)
+			}
+		}
+		how = "down"
+		o.read(t, o.keyed("3"))
+		o.run(maxDown + 2*time.Minute)
+		if !o.done["3"] || len(o.trouble) != 0 {
+			t.Fatalf("done %v, trouble %v", o.done, o.trouble)
+		}
+		o.read(t, o.keyed("4"))
+		if got := o.run(time.Hour); len(got) < 50 || o.done["4"] {
+			t.Fatalf("a later outage: %d tries, done %v", len(got), o.done["4"])
+		}
+	})
+}
+
+// A post under a DM pass offered is tried again as any is, its offer kept
+// meanwhile, and gives the pass once it goes; when the offer ends, it is
+// given up. One with a report is tried once.
+func TestOutboxOffered(t *testing.T) {
+	for _, tc := range []struct {
+		name, report string
+		how          string
+		back         bool
+	}{
+		{"back in time", "", "down", true},
+		{"unsure, back in time", "", "unsure", true},
+		{"down too long", "", "down", false},
+		{"reported", "press", "down", false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			cfg := everything
+			cfg.DMs, cfg.DMFromGroups = true, true
+			o := newOutboxTest(t, cfg)
+			o.only = map[string]bool{"press": true}
+			o.h.Bot.Caps = feature.Caps{Keyboard: true}
+			o.offerPass(o.logFor(inA), aliceDM, o.chatID(inA))()
+			how := tc.how
+			o.answer = func(feature.Post) string { return how }
+			dm := o.chatID(aliceDM)
+			o.read(t, ext.Op{ID: "1", Op: "post", Chat: dm, Text: "1", Report: tc.report})
+			got := o.run(45 * time.Second)
+			if tc.report != "" {
+				if len(got) != 1 || !o.done["1"] {
+					t.Fatalf("%s: tried %q, done %v", tc.name, got, o.done)
+				}
+				return
+			}
+			if len(got) < 4 || !o.offering(aliceDM) || o.passHeld(aliceDM) {
+				t.Fatalf("%s: tried %q, offered %v", tc.name, got, o.offering(aliceDM))
+			}
+			if tc.back {
+				how = ""
+			}
+			o.run(offerLife + 2*maxDownRetry)
+			if !o.done["1"] || o.passHeld(aliceDM) != tc.back || o.offering(aliceDM) || len(o.waiting) != 0 || len(o.trouble) != 0 {
+				t.Fatalf("%s: done %v, pass %v, offered %v, waiting %v, trouble %v", tc.name, o.done, o.passHeld(aliceDM), o.offering(aliceDM), o.waiting, o.trouble)
+			}
+		})
 	}
-	h.Posts()[2].OnSent([]int64{200}, false)
-	if len(h.Posts()) != 4 || h.Posts()[3].Text != "Answer" || h.Posts()[3].ReplyTo != 200 {
-		t.Fatalf("%d posts", len(h.Posts()))
+}
+
+// An outage that ended with an edit, or with a post given up for want of a
+// lease, is over: a later one is waited out from its own start.
+func TestOutboxTroubleEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, everything)
+		o.h.Bot.Caps = editCaps
+		o.leases[o.chat] = lease{Chat: inA, Expires: time.Now().Add(72 * time.Hour)}
+		o.read(t, ext.Op{ID: "1", Op: "post", Chat: o.chat, Text: "1"})
+		o.run(0)
+		how := "down"
+		o.answer = func(feature.Post) string { return how }
+		o.read(t, ext.Op{ID: "e", Op: "edit", Chat: o.chat, Post: "1", Text: "new"})
+		o.run(0)
+		how = ""
+		o.run(time.Minute)
+		if !o.done["e"] || len(o.trouble) != 0 {
+			t.Fatalf("after the edit: done %v, trouble %v", o.done, o.trouble)
+		}
+
+		how = "down"
+		o.read(t, ext.Op{ID: "2", Op: "post", Chat: o.chat, Text: "2"})
+		o.run(0)
+		o.mu.Lock()
+		delete(o.leases, o.chat)
+		o.mu.Unlock()
+		o.run(time.Minute)
+		if !o.done["2"] || len(o.trouble) != 0 {
+			t.Fatalf("without a lease: done %v, trouble %v", o.done, o.trouble)
+		}
+	})
+}
+
+// Posts read but not sent when the bot restarts are read and sent again,
+// within the rate they were already counted against; where the addon's
+// lease has ended meanwhile, one waiting is given up.
+func TestOutboxRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := everything
+		cfg.Rate = rateConfig{1, 3}
+		o := newOutboxTest(t, cfg)
+		o.answer = func(feature.Post) string { return "down" }
+		ops := []ext.Op{o.keyed("1"), o.keyed("2"), o.keyed("3")}
+		o.read(t, ops...)
+		o.run(0)
+		for i := range 4 {
+			time.Sleep(time.Minute)
+			ops = append(ops, o.keyed(fmt.Sprint("m", i)))
+			o.read(t, ops[len(ops)-1])
+		}
+		o.h.Closing = true
+		o.run(2 * time.Minute)
+		s := o.state()
+
+		n := newOutboxTest(t, cfg)
+		n.restore(s)
+		n.read(t, ops...)
+		if got := n.run(0); len(got) != len(ops) {
+			t.Fatalf("after the restart %q", got)
+		}
+		if why := n.apply(n.keyed("new")); why != "" {
+			t.Fatal(why)
+		}
+		n.run(0)
+
+		n.answer = func(feature.Post) string { return "no" }
+		time.Sleep(time.Minute)
+		n.read(t, n.keyed("last"))
+		n.run(0)
+		n.mu.Lock()
+		delete(n.leases, n.chat)
+		n.mu.Unlock()
+		if got := n.run(time.Minute); len(got) != 0 || len(n.sending) != 0 {
+			t.Fatalf("without a lease %q, sending %v", got, n.sending)
+		}
+	})
+}
+
+// Every op is remembered while the cursor waits for a post, as each is
+// read again until it moves; then only the last maxApplied.
+func TestAppliedKept(t *testing.T) {
+	a, _ := unitAddon(everything)
+	a.sending["p"], a.next = true, "c.1"
+	for i := range maxApplied + 10 {
+		a.remember(strconv.Itoa(i))
 	}
-	if f := a.failed["r"]; f.tries != 0 {
-		t.Fatalf("reply tried %d times", f.tries)
+	if a.settle(); !a.done["0"] {
+		t.Fatal("forgotten while it may be read again")
 	}
-	h.Posts()[3].OnSent([]int64{201}, false)
-	if len(a.failed) != 0 || len(a.sending) != 0 {
-		t.Fatalf("failed %v, sending %v", a.failed, a.sending)
+	delete(a.sending, "p")
+	if a.settle(); a.done["0"] || !a.done["10"] || len(a.applied) != maxApplied || a.cursor != "c.1" {
+		t.Fatalf("%d kept, cursor %q", len(a.applied), a.cursor)
 	}
 }
 

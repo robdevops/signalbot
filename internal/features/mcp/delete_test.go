@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	ext "github.com/robdevops/signalbot/addon"
@@ -83,29 +84,28 @@ func TestDeleteOpRefused(t *testing.T) {
 // whether read before or after it was dropped.
 func TestDeleteOpHeld(t *testing.T) {
 	for _, early := range []bool{true, false} {
-		a, h, chat := editAddon(deleteCaps)
-		retryDelay = time.Hour
-		t.Cleanup(func() { retryDelay = 10 * time.Second })
-		p1 := ext.Op{ID: "p1", Op: "post", Chat: chat, Text: "One."}
-		del := func() { a.apply(ext.Op{ID: "x1", Op: "delete", Chat: chat, Post: "p1"}) }
-		a.apply(p1)
-		if early {
-			del()
-		}
-		h.Posts()[0].OnSent(nil, true)
-		if !early {
-			del()
-		}
-		a.mu.Lock()
-		held := len(a.held["p1"])
-		a.failed["p1"] = failure{tries: 1} // due now
-		a.mu.Unlock()
-		if held != 1 {
-			t.Fatalf("early %v: %d held", early, held)
-		}
-		a.apply(p1)
-		h.Posts()[1].OnSent([]int64{100}, false)
-		eventually(t, "the delete", func() bool { return slices.Equal(h.Deleted(), []int64{100}) })
+		synctest.Test(t, func(t *testing.T) {
+			a, h, chat := editAddon(deleteCaps)
+			a.apply(ext.Op{ID: "p1", Op: "post", Chat: chat, Text: "One."})
+			del := func() { a.apply(ext.Op{ID: "x1", Op: "delete", Chat: chat, Post: "p1"}) }
+			if early {
+				del()
+			}
+			h.Posts()[0].OnSent(nil, true)
+			if !early {
+				del()
+			}
+			if len(h.Deleted()) != 0 || a.done["x1"] {
+				t.Fatalf("early %v: deleted %v", early, h.Deleted())
+			}
+			time.Sleep(postRetry)
+			synctest.Wait()
+			h.Posts()[1].OnSent([]int64{100}, false)
+			synctest.Wait()
+			if !slices.Equal(h.Deleted(), []int64{100}) || !a.done["x1"] {
+				t.Fatalf("early %v: deleted %v", early, h.Deleted())
+			}
+		})
 	}
 }
 

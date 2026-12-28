@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,7 +92,7 @@ func TestPostReport(t *testing.T) {
 		t.Fatalf("report %+v", r)
 	}
 	a.mu.Lock()
-	_, failed := a.failed["p2"]
+	failed := a.sending["p2"]
 	a.mu.Unlock()
 	if failed || a.apply(ext.Op{ID: "p2", Op: "post", Chat: dm, Text: "Chapter one.", Report: "press"}) != "" || len(h.Posts()) != 2 {
 		t.Fatalf("tried again: failed %v, %d posts", failed, len(h.Posts()))
@@ -170,8 +171,6 @@ func TestPostReportNotMerged(t *testing.T) {
 // A post with a report dropped as the bot stops isn't reported: it is
 // posted again later, as any post, and reported then.
 func TestPostReportStopping(t *testing.T) {
-	defer func(d time.Duration) { retryDelay = d }(retryDelay)
-	retryDelay = time.Millisecond
 	a, calls := reportAddon(t, &pressConn{result: `{"content":[]}`})
 	fh := a.host.(*featuretest.Host)
 	a.lease(inDM)
@@ -181,14 +180,16 @@ func TestPostReportStopping(t *testing.T) {
 	}
 	fh.Closing = true
 	fh.Posts()[0].OnSent(nil, true)
-	fh.Closing = false
 	time.Sleep(20 * time.Millisecond)
-	a.mu.Lock()
-	_, failed := a.failed["p1"]
-	a.mu.Unlock()
-	if len(calls()) != 0 || !failed {
-		t.Fatalf("reported while stopping: %d calls, kept to post again %v", len(calls()), failed)
+	s := a.state()
+	if len(calls()) != 0 || !slices.Equal(s.Charged, []string{"p1"}) || slices.Contains(s.Applied, "p1") {
+		t.Fatalf("reported while stopping: %d calls, state %+v", len(calls()), s)
 	}
+	fh.Closing = false
+	a.mu.Lock()
+	clear(a.sending) // as after a restart
+	clear(a.waiting)
+	a.mu.Unlock()
 	if why := a.apply(ext.Op{ID: "p1", Op: "post", Chat: dm, Text: "Chapter one.", Report: "press"}); why != "" || len(fh.Posts()) != 2 {
 		t.Fatalf("posted again: %q, %d posts", why, len(fh.Posts()))
 	}

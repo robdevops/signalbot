@@ -309,9 +309,9 @@ func once(onSent func(sent []int64, dropped bool)) func(sent []int64, dropped bo
 }
 
 // videoEditor is a network whose Caps have EditVideo: EditVideo is Net's
-// Edit, with a video in place of the pictures.
+// Edit, with the clips' video in place of the pictures.
 type videoEditor interface {
-	EditVideo(chat feature.Chat, sent int64, text string, video *feature.Video, known map[string]string, mk feature.Markup) []int64
+	EditVideo(chat feature.Chat, sent int64, text string, clips *feature.Clips, known map[string]string, mk feature.Markup) []int64
 }
 
 // say sends a post in its chat's slot, if the bot may still post there
@@ -324,6 +324,7 @@ func (b *Bot) say(ctx context.Context, p feature.Post) {
 	l := logx.Ctx(ctx)
 	if !(p.Pass && b.passSends(p.Chat)) && !b.net.Reachable(ctx, p.Chat) { // a pass first: no lookup
 		l.Infof("dropped a post: its chat isn't reachable")
+		b.unreached(p, feature.Unsure)
 		return
 	}
 	key := p.Chat.Key()
@@ -331,10 +332,18 @@ func (b *Bot) say(ctx context.Context, p feature.Post) {
 	p.Markup = b.stale(p.Chat, p.Markup)
 	if p.Edit != 0 {
 		if n, ok := b.on(p.Chat).(videoEditor); ok && p.Video != nil {
-			p.OnSent(n.EditVideo(p.Chat, p.Edit, text, p.Video, b.chats.Names(key), p.Markup), false)
+			sent := n.EditVideo(p.Chat, p.Edit, text, &p.Clips, b.chats.Names(key), p.Markup)
+			if len(sent) == 0 {
+				b.unreached(p, feature.Refused)
+			}
+			p.OnSent(sent, false)
 			return
 		}
-		p.OnSent(b.net.Edit(p.Chat, p.Edit, text, p.Pictures, b.chats.Names(key), p.Markup), false)
+		sent := b.net.Edit(p.Chat, p.Edit, text, p.Pictures, b.chats.Names(key), &p.Clips, p.Markup)
+		if len(sent) == 0 {
+			b.unreached(p, feature.Refused)
+		}
+		p.OnSent(sent, false)
 		return
 	}
 	if len(p.Audio) > 0 {
@@ -345,6 +354,9 @@ func (b *Bot) say(ctx context.Context, p feature.Post) {
 	}
 	if p.Label == "" || b.ai() == nil { // with no model, nothing would read it
 		sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, &p.Clips, p.Markup)
+		if len(sent) == 0 {
+			b.unreached(p, feature.Refused)
+		}
 		b.keyboard(l, p, sent)
 		p.OnSent(sent, len(sent) == 0)
 		return
@@ -354,11 +366,27 @@ func (b *Bot) say(ctx context.Context, p feature.Post) {
 	sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, &p.Clips, p.Markup)
 	if len(sent) == 0 {
 		b.chats.Withdraw(key, ref.ID) // the chat never saw it, and it may be posted again
+		b.unreached(p, feature.Refused)
 	} else {
 		b.chats.Retag(key, ref.ID, botRefs(sent))
 	}
 	b.keyboard(l, p, sent)
 	p.OnSent(sent, len(sent) == 0)
+}
+
+// unreached tells p, which didn't go, whether that was because its network
+// can't be reached (Clips.Why), for a post that asks, where the network
+// didn't say why itself: it doesn't answer the bot now either. Where it
+// does, it was other: Unsure for a chat that isn't reachable, as the lookup
+// that says so may have failed alone.
+func (b *Bot) unreached(p feature.Post, other feature.Failure) {
+	if p.Why == nil || *p.Why != feature.Refused || b.closing.Load() {
+		return
+	}
+	if feature.Unsure.Settled(b.on(p.Chat).Up) == feature.Down {
+		other = feature.Down
+	}
+	p.Failed(other)
 }
 
 // keyboard remembers the reply keyboard a post sent in a DM set or took
@@ -439,9 +467,20 @@ func (b *Bot) SetTimer(ctx context.Context, chat feature.Chat, d time.Duration) 
 
 // Delete deletes the bot's own message in chat, where its network can and
 // the bot may post.
-func (b *Bot) Delete(ctx context.Context, chat feature.Chat, sent int64) bool {
+func (b *Bot) Delete(ctx context.Context, chat feature.Chat, sent int64) (gone bool, why feature.Failure) {
 	n, ok := b.on(chat).(Deleter)
-	return ok && b.Reachable(ctx, chat) && n.Delete(ctx, chat, sent)
+	if !ok {
+		return false, feature.Refused
+	}
+	other := feature.Unsure
+	if b.Reachable(ctx, chat) {
+		if gone, why = n.Delete(ctx, chat, sent); gone {
+			return true, feature.Refused
+		}
+		other = feature.Refused
+	}
+	b.unreached(feature.Post{Chat: chat, Clips: feature.Clips{Why: &why}}, other)
+	return false, why
 }
 
 // Typing shows the bot typing in chat until stop is called.

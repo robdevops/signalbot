@@ -382,6 +382,11 @@ type Post struct {
 type Clips struct {
 	Audio []byte // one MP3 or Ogg Vorbis clip (AudioType), sent as audio to play, with no title
 	Video *Video // nil for none
+	// Why, if set, is made to say, before OnSent, why nothing went: what
+	// went of it, if anything, came before that, and the same post is
+	// worth sending again unless it was refused (Failure). An edit says it
+	// too.
+	Why *Failure
 }
 
 // Video is a video in a post.
@@ -599,9 +604,9 @@ type Host interface {
 	// feature calls it only where it may block.
 	SetTimer(ctx context.Context, chat Chat, d time.Duration) bool
 	// Delete deletes the bot's own message sent in chat, where the network
-	// can (Caps.Delete), and reports whether it is gone. It asks the
-	// network, so a feature calls it only where it may block.
-	Delete(ctx context.Context, chat Chat, sent int64) bool
+	// can (Caps.Delete), and reports whether it is gone, or if not, why. It
+	// asks the network, so a feature calls it only where it may block.
+	Delete(ctx context.Context, chat Chat, sent int64) (gone bool, why Failure)
 	// Typing shows the bot typing in chat until stop is called, which may
 	// be called more than once. It does nothing while the bot stops.
 	Typing(chat Chat) (stop func())

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	ext "github.com/robdevops/signalbot/addon"
@@ -212,55 +213,80 @@ func TestEditOpRefused(t *testing.T) {
 	}
 }
 
-// An edit of a post dropped and waiting to be posted again waits for it.
+// An edit of a post dropped, and waiting to be posted again, waits for it,
+// whether read before or after it was dropped; one the network couldn't be
+// reached for is made later, and one it refused isn't.
 func TestEditOpHeld(t *testing.T) {
-	a, h, chat := editAddon(editCaps)
-	retryDelay = time.Hour
-	t.Cleanup(func() { retryDelay = 10 * time.Second })
-	d1 := ext.Op{ID: "d1", Op: "post", Chat: chat, Text: "Draft"}
-	a.apply(d1)
-	h.Posts()[0].OnSent(nil, true) // dropped: tried again later
-	if why := a.apply(ext.Op{ID: "e1", Op: "edit", Chat: chat, Post: "d1", Text: "Final"}); why != "" || len(h.Posts()) != 1 {
-		t.Fatalf("%q, %d posts", why, len(h.Posts()))
-	}
-	a.mu.Lock()
-	a.failed["d1"] = failure{tries: 1} // due now
-	a.mu.Unlock()
-	a.apply(d1)
-	h.Posts()[1].OnSent([]int64{100}, false)
-	if posts := h.Posts(); len(posts) != 3 || posts[2].Edit != 100 || posts[2].Text != "Final" {
-		t.Fatalf("posts %+v", posts)
+	for _, early := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			a, h, chat := editAddon(editCaps)
+			a.apply(ext.Op{ID: "d1", Op: "post", Chat: chat, Text: "Draft"})
+			edit := func() {
+				if why := a.apply(ext.Op{ID: "e1", Op: "edit", Chat: chat, Post: "d1", Text: "Final"}); why != "" {
+					t.Fatal(why)
+				}
+			}
+			if early {
+				edit()
+			}
+			h.Posts()[0].OnSent(nil, true)
+			if !early {
+				edit()
+			}
+			if n := len(h.Posts()); n != 1 {
+				t.Fatalf("early %v: %d posts", early, n)
+			}
+			time.Sleep(postRetry)
+			synctest.Wait()
+			h.Posts()[1].OnSent([]int64{100}, false)
+			if posts := h.Posts(); len(posts) != 3 || posts[2].Edit != 100 || posts[2].Text != "Final" {
+				t.Fatalf("early %v: posts %+v", early, posts)
+			}
+			p := h.Posts()[2]
+			p.Failed(feature.Down)
+			p.OnSent(nil, false)
+			time.Sleep(postRetry)
+			synctest.Wait()
+			if posts := h.Posts(); len(posts) != 4 || posts[3].Edit != 100 || posts[3].Text != "Final" || a.done["e1"] {
+				t.Fatalf("early %v: not edited again: %d posts", early, len(posts))
+			}
+			h.Posts()[3].OnSent(nil, false)
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			if len(h.Posts()) != 4 || !a.done["e1"] || len(a.waiting) != 0 {
+				t.Fatalf("early %v: a refused edit made again: %d posts", early, len(h.Posts()))
+			}
+		})
 	}
 }
 
-// An edit queued behind its post while the post is still being sent,
-// which the post's failure then leaves waiting to be posted again, is
-// held until the post goes out, and made then.
-func TestEditOpQueuedBeforeFailure(t *testing.T) {
-	a, h, chat := editAddon(editCaps)
-	retryDelay = time.Hour
-	t.Cleanup(func() { retryDelay = 10 * time.Second })
-	d1 := ext.Op{ID: "d1", Op: "post", Chat: chat, Text: "Draft"}
-	a.apply(d1)
-	if why := a.apply(ext.Op{ID: "e1", Op: "edit", Chat: chat, Post: "d1", Text: "Final"}); why != "" {
-		t.Fatalf("%q", why)
-	}
-	h.Posts()[0].OnSent(nil, true) // dropped, with the edit queued behind it
-	if posts := h.Posts(); len(posts) != 1 {
-		t.Fatalf("posts %+v", posts)
-	}
-	a.mu.Lock()
-	held := len(a.held["d1"])
-	a.failed["d1"] = failure{tries: 1} // due now
-	a.mu.Unlock()
-	if held != 1 {
-		t.Fatalf("%d held", held)
-	}
-	a.apply(d1)
-	h.Posts()[1].OnSent([]int64{100}, false)
-	if posts := h.Posts(); len(posts) != 3 || posts[2].Edit != 100 || posts[2].Text != "Final" {
-		t.Fatalf("posts %+v", posts)
-	}
+// An edit whose chat's lease ends while it waits to be made again is
+// reported as failed.
+func TestEditReportGivenUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, h, chat := editAddon(editCaps)
+		a.only = map[string]bool{"tell": true}
+		a.apply(ext.Op{ID: "d1", Op: "post", Chat: chat, Text: "Draft"})
+		h.Posts()[0].OnSent([]int64{100}, false)
+		a.apply(ext.Op{ID: "e1", Op: "edit", Chat: chat, Post: "d1", Text: "Final", Report: "tell"})
+		p := h.Posts()[1]
+		p.Failed(feature.Down)
+		p.OnSent(nil, false)
+		if n := len(a.matches); n != 0 {
+			t.Fatalf("%d reports while it waits", n)
+		}
+		a.mu.Lock()
+		delete(a.leases, chat)
+		a.mu.Unlock()
+		time.Sleep(postRetry)
+		synctest.Wait()
+		if len(a.matches) != 1 || !a.done["e1"] {
+			t.Fatalf("%d reports", len(a.matches))
+		}
+		if r := (<-a.matches).report; r == nil || r.Op != "e1" || r.Sent || r.Reason != ext.ReportFailed {
+			t.Fatalf("report %+v", r)
+		}
+	})
 }
 
 // The bot offers edits in initialize, and each context says what its

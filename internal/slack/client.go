@@ -155,6 +155,7 @@ type apiError struct {
 	Method     string
 	Code       string // Slack's error, such as "invalid_auth"
 	RetryAfter int    // seconds, for a 429
+	Status     int    // the HTTP status, if known
 }
 
 func (e *apiError) Error() string { return fmt.Sprintf("%s: %s", e.Method, e.Code) }
@@ -175,6 +176,39 @@ func refusedToken(err error) bool {
 		return true
 	}
 	return false
+}
+
+// errAnswered is an answer that can't be read, to a request that was done.
+var errAnswered = errors.New("malformed result")
+
+// kind is what err says of a request: Slack refused it, or answered it in a
+// way that can't be read; it wasn't reached, or said to wait; or it didn't answer, or failed
+// itself, which it says with an error of its own or a 5xx
+// (feature.Failure).
+func kind(err error) feature.Failure {
+	ae, ok := errors.AsType[*apiError](err)
+	if err == nil || !ok && errors.Is(err, errAnswered) {
+		return feature.Refused
+	}
+	if httpx.NoConn(err) {
+		return feature.Down
+	}
+	if !ok || ae.Status >= 500 {
+		return feature.Unsure
+	}
+	switch ae.Code {
+	case "ratelimited":
+		return feature.Down
+	case "internal_error", "fatal_error", "service_unavailable", "request_timeout", "team_added_to_org":
+		return feature.Unsure
+	}
+	return feature.Refused
+}
+
+// Up reports whether Slack answers the bot now.
+func (c *Client) Up(ctx context.Context) bool {
+	err := c.form(ctx, "auth.test", c.token, nil, nil)
+	return kind(err) != feature.Unsure && !httpx.NoConn(err)
 }
 
 // call posts params as JSON to method with the bot token, and decodes the
@@ -217,9 +251,9 @@ func (c *Client) postOnce(ctx context.Context, method, token, ctype string, body
 	}
 	req.Header.Set("Content-Type", ctype)
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := c.http.Do(req)
+	resp, err := httpx.Do(c.http, req, c.scrub)
 	if err != nil {
-		return c.scrub(err)
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -238,10 +272,10 @@ func (c *Client) postOnce(ctx context.Context, method, token, ctype string, body
 		return fmt.Errorf("%s: bad response (status %d)", method, resp.StatusCode)
 	}
 	if !r.OK {
-		return &apiError{Method: method, Code: txt.Clamp(r.Error, 80)}
+		return &apiError{Method: method, Code: txt.Clamp(r.Error, 80), Status: resp.StatusCode}
 	}
 	if out != nil && json.Unmarshal(data, out) != nil {
-		return fmt.Errorf("%s: malformed result", method)
+		return fmt.Errorf("%s: %w", method, errAnswered)
 	}
 	return nil
 }

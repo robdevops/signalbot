@@ -202,6 +202,9 @@ func TestDMPassNotTaken(t *testing.T) {
 	if why := a.apply(ext.Op{ID: "f1", Op: "post", Chat: a.chatID(aliceDM), Text: "Chapter one."}); why != "" {
 		t.Fatal(why)
 	}
+	a.mu.Lock()
+	a.trouble[a.chatID(aliceDM)] = trouble{refused: maxPostTries} // its last try
+	a.mu.Unlock()
 	ps := h.Posts()
 	ps[len(ps)-1].OnSent(nil, true)
 	eventually(t, "the offer forgotten", func() bool { return !a.offering(aliceDM) })

@@ -1277,7 +1277,7 @@ func TestSendJPEG(t *testing.T) {
 	if a, _ := json.Marshal(last.Body["attachments"]); !strings.Contains(string(a), `"filename":"photo.jpg"`) {
 		t.Fatalf("attachments %s", a)
 	}
-	c.Edit(feature.Chat{GroupID: group}, 1200000000000000007, "", []feature.Picture{{Data: jpg}}, nil, feature.Markup{})
+	c.Edit(feature.Chat{GroupID: group}, 1200000000000000007, "", []feature.Picture{{Data: jpg}}, nil, nil, feature.Markup{})
 	e := f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[0]
 	if strings.Join(e.Files, " ") != "files[0]=picture1.jpg" || strings.Join(e.Types, " ") != "image/jpeg" {
 		t.Fatalf("edit: files %v, types %v", e.Files, e.Types)
@@ -1300,7 +1300,7 @@ func TestEdit(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
 	ch := feature.Chat{GroupID: group}
-	if got := c.Edit(ch, 1200000000000000007, "**new**", []feature.Picture{{Data: []byte("p")}}, nil, feature.Markup{Buttons: [][]feature.Button{{{Label: "a", Data: "a"}}}}); len(got) != 1 || got[0] != 1200000000000000007 {
+	if got := c.Edit(ch, 1200000000000000007, "**new**", []feature.Picture{{Data: []byte("p")}}, nil, nil, feature.Markup{Buttons: [][]feature.Button{{{Label: "a", Data: "a"}}}}); len(got) != 1 || got[0] != 1200000000000000007 {
 		t.Fatalf("Edit %v", got)
 	}
 	e := f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[0]
@@ -1310,24 +1310,24 @@ func TestEdit(t *testing.T) {
 	if a, _ := json.Marshal(e.Body["attachments"]); string(a) != `[{"filename":"picture1.png","id":0}]` {
 		t.Fatalf("attachments %s", a)
 	}
-	c.Edit(ch, 1200000000000000007, "", nil, nil, feature.Markup{})
+	c.Edit(ch, 1200000000000000007, "", nil, nil, nil, feature.Markup{})
 	e = f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[1]
 	if _, has := e.Body["content"]; has || fmt.Sprint(e.Body["components"]) != "[]" {
 		t.Fatalf("buttons only %+v", e.Body)
 	}
 	long := strings.Repeat("word ", 900)
-	c.Edit(ch, 1200000000000000007, long, nil, nil, feature.Markup{})
+	c.Edit(ch, 1200000000000000007, long, nil, nil, nil, feature.Markup{})
 	e = f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[2]
 	if embeds, _ := e.Body["embeds"].([]any); len(embeds) != 1 {
 		t.Fatalf("a long edit: %+v", e.Body)
 	}
-	c.Edit(ch, 1200000000000000007, "short", nil, nil, feature.Markup{})
+	c.Edit(ch, 1200000000000000007, "short", nil, nil, nil, feature.Markup{})
 	e = f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[3]
 	if e.Body["content"] != "short" || fmt.Sprint(e.Body["embeds"]) != "[]" {
 		t.Fatalf("a short edit after a long: %+v", e.Body)
 	}
 	f.errs["PATCH /channels/"+chanID+"/messages/1"] = []int{404}
-	if got := c.Edit(ch, 1, "x", nil, nil, feature.Markup{}); got != nil {
+	if got := c.Edit(ch, 1, "x", nil, nil, nil, feature.Markup{}); got != nil {
 		t.Fatalf("failed edit %v", got)
 	}
 }
@@ -1424,7 +1424,7 @@ func TestSlashCommand(t *testing.T) {
 	if len(sent) != 1 || len(o) != 1 || o[0].Body["content"] != "hi, I'm Botty" || len(f.callsTo("POST /channels/"+dmChan+"/messages")) != 0 {
 		t.Fatalf("sent %v; calls %v", sent, f.routes())
 	}
-	c.Edit(m.Chat, sent[0], "edited", nil, nil, feature.Markup{})
+	c.Edit(m.Chat, sent[0], "edited", nil, nil, nil, feature.Markup{})
 	f.waitCalls("PATCH /webhooks/app1/tok1250000000000000002/messages/"+id(sent[0]), 1)
 
 	cmd("1250000000000000003")
@@ -2227,7 +2227,7 @@ func TestEditStrikethrough(t *testing.T) {
 		t.Fatalf("caps %+v", caps)
 	}
 	ch := feature.Chat{GroupID: group}
-	if got := c.Edit(ch, 1200000000000000007, "**Draft:** I like ~~tea~~ coffee", nil, nil, feature.Markup{}); len(got) != 1 || got[0] != 1200000000000000007 {
+	if got := c.Edit(ch, 1200000000000000007, "**Draft:** I like ~~tea~~ coffee", nil, nil, nil, feature.Markup{}); len(got) != 1 || got[0] != 1200000000000000007 {
 		t.Fatalf("Edit %v", got)
 	}
 	e := f.callsTo("PATCH /channels/" + chanID + "/messages/1200000000000000007")[0]

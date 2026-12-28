@@ -62,6 +62,7 @@ func (n *stubNet) Delivered(_ context.Context, msg feature.Message) (Ready, bool
 	n.log("delivered " + msg.Text)
 	return Ready{}, true
 }
+func (n *stubNet) Up(context.Context) bool                      { return true }
 func (n *stubNet) Reachable(context.Context, feature.Chat) bool { return true }
 func (n *stubNet) Send(chat feature.Chat, text string, _ []feature.Picture, _ map[string]string, _ int64, _ *feature.Clips, _ feature.Markup) []int64 {
 	n.log("send " + text)
@@ -75,9 +76,9 @@ func (n *stubNet) SetTimer(_ context.Context, chat feature.Chat, d time.Duration
 	n.log("timer " + chat.User + " " + d.String())
 	return true
 }
-func (n *stubNet) Delete(_ context.Context, chat feature.Chat, sent int64) bool {
+func (n *stubNet) Delete(_ context.Context, chat feature.Chat, sent int64) (gone bool, why feature.Failure) {
 	n.log(fmt.Sprint("delete ", chat.User, " ", sent))
-	return true
+	return true, feature.Refused
 }
 func (n *stubNet) Redact(text string) string { return strings.ReplaceAll(text, n.prefix, "x") }
 
@@ -157,8 +158,17 @@ func TestSetTimer(t *testing.T) {
 	}
 }
 
+// awayNet is a network that can't be reached.
+type awayNet struct{ *stubNet }
+
+func (awayNet) Up(context.Context) bool { return false }
+func (awayNet) Delete(context.Context, feature.Chat, int64) (bool, feature.Failure) {
+	return false, feature.Down
+}
+
 // Delete reaches the chat's own network, never one that can't, or any once
-// the bot is stopping; what any can is offered.
+// the bot is stopping, and says where that couldn't be reached; what any can
+// is offered.
 func TestDelete(t *testing.T) {
 	up := make(chan struct{})
 	close(up)
@@ -168,10 +178,18 @@ func TestDelete(t *testing.T) {
 	if c := b.net.Caps(); !c.Delete {
 		t.Errorf("caps %+v", c)
 	}
-	del := func(user string) bool { return b.Delete(context.Background(), feature.Chat{User: user}, 7) }
+	del := func(user string) bool {
+		gone, _ := b.Delete(context.Background(), feature.Chat{User: user}, 7)
+		return gone
+	}
 	if !del("z1") || del("p1") {
 		t.Error("not deleted, or by a network that can't")
 	}
+	b.net = awayNet{z}
+	if gone, why := b.Delete(context.Background(), feature.Chat{User: "z3"}, 7); gone || why != feature.Down {
+		t.Errorf("a network that can't be reached: gone %v, why %v", gone, why)
+	}
+	b.net = Join(plain, z)
 	b.closing.Store(true)
 	if del("z2") {
 		t.Error("deleted while stopping")

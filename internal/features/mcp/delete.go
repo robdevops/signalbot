@@ -17,7 +17,7 @@ func (a *addon) delete(o ext.Op) (why string) {
 	l, leased := a.leases[o.Chat]
 	leased = leased && now.Before(l.Expires)
 	_, known := a.posted[o.Post]
-	known = known || a.sending[o.Post] || a.waitsToPost(o.Post)
+	known = known || a.sending[o.Post]
 	a.mu.Unlock()
 	switch {
 	case !a.cfg.Post:
@@ -31,41 +31,40 @@ func (a *addon) delete(o ext.Op) (why string) {
 	case a.host == nil || !a.host.Net(l.Chat).Caps.Delete:
 		return "deletes where the network can't"
 	}
-	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, del: o.Post, editOp: o})
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, ops: []string{o.ID}, del: o.Post, editOp: o})
 	return ""
 }
 
 // mailDelete makes the delete out, in its turn in the chat whose pseudonym
 // is id: the post's message is deleted if it went alone in one, there. One
-// of a post dropped after the delete was queued, and waiting to be posted
-// again, is held until that post goes out. The chat's next post is mailed
-// after it.
+// the network didn't refuse is made later, as a post is (again).
+// The chat's next post is mailed after it.
 func (a *addon) mailDelete(id string, out *outgoing) {
 	a.mu.Lock()
 	p, ok := a.posted[out.del]
-	if !ok && a.waitsToPost(out.del) {
-		a.held[out.del] = append(a.held[out.del], out.editOp)
-		a.mu.Unlock()
-		a.mailNext(id)
-		return
-	}
 	ok = ok && p.Chat == id && p.Alone && a.now().Before(p.Expires)
 	a.mu.Unlock()
 	if !ok {
 		a.logFor(out.Chat).Warnf("addon %s: dropped 1 op: a delete of a post it can't delete (unknown, in another chat, not alone in one message, or forgotten)", a.server)
+		a.sent(a.logFor(out.Chat), out, true)
 		a.mailNext(id)
 		return
 	}
 	a.host.Go(func(ctx context.Context) {
-		defer a.mailNext(id)
-		if !a.host.Delete(ctx, out.Chat, p.Sent) {
-			a.logFor(out.Chat).Warnf("addon %s: a delete failed", a.server)
+		gone, why := a.host.Delete(ctx, out.Chat, p.Sent)
+		if !gone && a.untaken(id, out, why) {
 			return
 		}
-		a.mu.Lock()
-		delete(a.posted, out.del)
-		delete(a.editables, out.del)
-		a.mu.Unlock()
-		a.changed()
+		a.answered(id, gone)
+		if gone {
+			a.mu.Lock()
+			delete(a.posted, out.del)
+			delete(a.editables, out.del)
+			a.mu.Unlock()
+		} else {
+			a.logFor(out.Chat).Warnf("addon %s: a delete failed", a.server)
+		}
+		a.sent(a.logFor(out.Chat), out, true)
+		a.mailNext(id)
 	})
 }

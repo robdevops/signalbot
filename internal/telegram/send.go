@@ -122,6 +122,11 @@ func (c *Client) unpin(ch feature.Chat, msg int64) bool {
 	return false
 }
 
+// partTimeout is how long the text of a post has to go, and each picture,
+// sticker or clip before it, but a video, which has feature.VideoTimeout;
+// each its own, so a slow one takes none of the text's. Tests shorten it.
+var partTimeout = time.Minute
+
 // send is Send without the pin.
 func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, known map[string]string, replyTo int64, clips *feature.Clips, mk feature.Markup) (sent []int64) {
 	audio, video := clips.Both()
@@ -141,6 +146,16 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		sent, replyTo = append(sent, msgID), 0
 		c.noteSent(ch, c.dest(ch).chat, msgID) // at a group's new ID, if the send found it moved
 	}
+	// later is a send that failed as Telegram can't be reached or says to
+	// wait, or a text it didn't answer: the whole post is one to send again,
+	// whatever went before it (Clips.Later).
+	later := func(err error, upload bool) bool {
+		if err == nil || !clips.Later(kind(err), upload, c.Up) {
+			return false
+		}
+		log.Warnf("a post waits: %v", err)
+		return true
+	}
 	if video != nil {
 		var caption *mdstyle.Text
 		if u := mdstyle.UTF16At(t.Runes); len(pics) == 0 && u[len(t.Runes)] <= maxCaption && len(t.Runes) > 0 {
@@ -152,6 +167,9 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 			last = markup(ch, mk)
 		}
 		id, err := c.sendVideo(ch, video.Data, caption, known, replyTo, mk.Silent, last)
+		if later(err, true) {
+			return nil
+		}
 		if err != nil {
 			log.Warnf("a post goes without its video: %v", err)
 		} else {
@@ -161,8 +179,6 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
 	asSticker := false
 	if len(pics) == 1 && pics[0].Sticker != nil {
 		var last any // the markup, if nothing follows the sticker
@@ -170,7 +186,11 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 			last = markup(ch, mk)
 		}
 		var id int64
-		if id, asSticker = c.sendSticker(ctx, ch, pics[0].Sticker, replyTo, mk.Silent, last); id != 0 {
+		var err error
+		if id, asSticker, err = c.sendSticker(ch, pics[0].Sticker, replyTo, mk.Silent, last); later(err, true) {
+			return nil
+		}
+		if id != 0 {
 			note(id)
 		}
 	}
@@ -189,7 +209,10 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		if (caption != nil || len(t.Runes) == 0) && len(audio) == 0 {
 			last = markup(ch, mk)
 		}
-		ids, err := c.sendPhotos(ctx, ch, pics, caption, known, replyTo, mk.Silent, last)
+		ids, err := c.sendPhotos(ch, pics, caption, known, replyTo, mk.Silent, last)
+		if later(err, true) {
+			return nil
+		}
 		if err != nil {
 			log.Errorf("send failed: pictures: %v", err) // the text still goes
 		} else if caption != nil {
@@ -204,7 +227,12 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		if len(t.Runes) == 0 {
 			last = markup(ch, mk)
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), partTimeout)
 		id, err := c.sendFile(ctx, ch, "voice", audio, nil, replyTo, mk.Silent, last)
+		cancel()
+		if later(err, true) {
+			return nil
+		}
 		if err != nil {
 			log.Errorf("send failed: audio: %v", err) // the text still goes
 		} else {
@@ -216,6 +244,8 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		log.Warnf("empty reply, nothing sent")
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), partTimeout) // from now: what went before took its own
+	defer cancel()
 	for i, p := range parts {
 		var m sentMsg
 		d := c.dest(ch)
@@ -231,10 +261,14 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		}
 		send := func() error { return c.call(ctx, "sendMessage", params, &m) }
 		move := func(to string) { params["chat_id"] = to }
-		err := c.retrying(ctx, d.chat, move, send)
+		err := c.sending(ctx, d.chat, move, send)
 		if refusedEntities(err) {
 			delete(params, "entities") // Telegram refused them: the text alone
-			err = c.retrying(ctx, d.chat, move, send)
+			err = c.sending(ctx, d.chat, move, send)
+		}
+		if later(err, false) {
+			log.Errorf("send failed: %v", err)
+			return nil
 		}
 		if err != nil {
 			log.Errorf("send failed: %v", err)
@@ -392,7 +426,9 @@ func utf16Slice(rs []rune, u []int, start, n int) []rune {
 // a reply to replyTo if it isn't 0, without a notification if silent, and
 // with rm as one photo's reply_markup if not nil (an album takes none), and
 // returns the IDs of the messages sent.
-func (c *Client) sendPhotos(ctx context.Context, ch feature.Chat, pics []feature.Picture, caption *mdstyle.Text, known map[string]string, replyTo int64, silent bool, rm any) ([]int64, error) {
+func (c *Client) sendPhotos(ch feature.Chat, pics []feature.Picture, caption *mdstyle.Text, known map[string]string, replyTo int64, silent bool, rm any) ([]int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), partTimeout)
+	defer cancel()
 	pics = pics[:min(len(pics), maxAlbum)]
 	ents := []outEntity{}
 	if caption != nil {
@@ -466,7 +502,7 @@ func (c *Client) sendPhotosOnce(ctx context.Context, ch feature.Chat, pics []fea
 		fields["reply_parameters"] = string(rj)
 	}
 	maps.Copy(fields, extra)
-	err = c.retrying(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error { return c.upload(ctx, method, fields, files, out) })
+	err = c.uploading(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error { return c.upload(ctx, method, fields, files, out) })
 	if err != nil {
 		return nil, byID, err
 	}
@@ -482,21 +518,27 @@ func (c *Client) sendPhotosOnce(ctx context.Context, ch feature.Chat, pics []fea
 // sendSticker sends pic as a sticker, as sendFile does, and returns its
 // message ID, or 0 if the send failed, which is logged; ok is false if pic
 // is to go as a photo instead: it can't be made a sticker, or Telegram
-// refused it, as in a group that allows none.
-func (c *Client) sendSticker(ctx context.Context, ch feature.Chat, pic []byte, replyTo int64, silent bool, rm any) (id int64, ok bool) {
+// refused it, as in a group that allows none. err is why a send failed
+// that Telegram didn't answer, or told to wait.
+func (c *Client) sendSticker(ch feature.Chat, pic []byte, replyTo int64, silent bool, rm any) (id int64, ok bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), partTimeout)
+	defer cancel()
 	data, err := img.Sticker(pic)
 	if err == nil {
 		id, err = c.sendFile(ctx, ch, "sticker", data, nil, replyTo, silent, rm)
-		if _, refused := errors.AsType[*apiError](err); err != nil && !refused {
+		if _, refused := errors.AsType[*apiError](err); err != nil && (!refused || unanswered(err)) {
 			log.Errorf("send failed: sticker: %v", err) // it may have gone, so no photo follows
-			return 0, true
+			return 0, true, err
 		}
 	}
 	if err != nil {
 		log.Warnf("a sticker goes as a photo instead: %v", err)
-		return 0, false
+		if kind(err) != feature.Down {
+			err = nil
+		}
+		return 0, false, err
 	}
-	return id, true
+	return id, true, nil
 }
 
 // sendVideo sends data, an MP4, as a video that plays while it loads, with
@@ -571,7 +613,7 @@ func (c *Client) sendFile(ctx context.Context, ch feature.Chat, kind string, dat
 	}
 	method := map[string]string{"voice": "sendVoice", "video": "sendVideo", "sticker": "sendSticker"}[kind]
 	put := func(files map[string][]byte, m *sentMsg) error {
-		return c.retrying(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error {
+		return c.uploading(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error {
 			return c.upload(ctx, method, fields, files, m)
 		})
 	}
@@ -605,7 +647,7 @@ func (c *Client) React(ch feature.Chat, msg feature.Message, emoji string) (on, 
 	d := c.dest(ch)
 	fields := map[string]any{"chat_id": d.chat, "message_id": msg.Timestamp,
 		"reaction": []map[string]string{{"type": "emoji", "emoji": emoji}}}
-	err := c.retrying(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error {
+	err := c.sending(ctx, d.chat, func(to string) { fields["chat_id"] = to }, func() error {
 		return c.call(ctx, "setMessageReaction", fields, nil)
 	})
 	var ae *apiError

@@ -25,14 +25,21 @@ import (
 const maxPages = 100
 
 // Reading the outbox again: after a failed read, from retryDelay, doubling
-// to maxRetryDelay while reads keep failing; a post dropped before it was
-// sent is posted again after retryDelay, doubling, and given up after
-// maxPostTries. Tests shorten retryDelay.
+// to maxRetryDelay while reads keep failing. Tests shorten retryDelay.
 var retryDelay = 10 * time.Second
 
+const maxRetryDelay = 5 * time.Minute
+
+// Sending a post again that was dropped before it was sent, while the
+// chat's later ones wait behind it: after postRetry, doubling. One the
+// network refused is given up after maxPostTries, about a minute; while
+// the network can't be reached, posts are tried for maxDown, at least
+// every maxDownRetry.
 const (
-	maxRetryDelay = 5 * time.Minute
-	maxPostTries  = 6
+	postRetry    = 2 * time.Second
+	maxPostTries = 6
+	maxDownRetry = time.Minute
+	maxDown      = 24 * time.Hour
 )
 
 // ready subscribes to the addon's outbox, once it has started (again), if
@@ -102,7 +109,8 @@ func errNotFound(err error) bool {
 // ops before it, moves past a post only once the post is sent. Until then
 // a read starts from before it, and skips it while it waits; one dropped
 // before it was sent, such as while the bot stops or before the network is
-// up, is posted again by a later read. A page with more after it waits for
+// up, is posted again, and the chat's later ones wait behind it, so they
+// arrive in order (again). A page with more after it waits for
 // its posts, since reading the next lets the addon forget them.
 func (a *addon) drain(ctx context.Context) bool {
 	dropped := map[string]int{}
@@ -149,9 +157,6 @@ func (a *addon) drain(ctx context.Context) bool {
 			logx.Warnf("MCP server %s: its outbox was malformed (%d bytes)", a.server, len(res))
 			return false
 		}
-		a.mu.Lock()
-		a.missed = false // what was missed is read again now
-		a.mu.Unlock()
 		for _, o := range p.Ops {
 			if why := a.apply(o); why != "" {
 				dropped[why]++
@@ -160,6 +165,9 @@ func (a *addon) drain(ctx context.Context) bool {
 		res, r.Contents, p.Ops = nil, nil, nil // a video's page is large, and its posts may take a while
 		a.mu.Lock()
 		a.next = cmp.Or(p.Cursor, cursor)
+		if !p.More {
+			clear(a.charged) // any left are no longer in the outbox
+		}
 		a.settle()
 		a.mu.Unlock()
 		a.changed()
@@ -192,46 +200,44 @@ func (a *addon) wait(ctx context.Context) bool {
 }
 
 // settle moves the cursor to where the last read ended, once every post it
-// read has been sent and none was missed. a.mu is held.
+// read has been sent or given up; the ops before that aren't read again,
+// so only the last few are remembered. a.mu is held.
 func (a *addon) settle() {
-	if len(a.sending) == 0 && !a.missed && a.next != "" {
+	if len(a.sending) == 0 && a.next != "" {
 		a.cursor, a.next = a.next, ""
+		a.trimApplied()
 	}
 }
 
-// failure is a post op dropped before it was sent: how often, and when it
-// may be posted again.
-type failure struct {
-	tries int
-	retry time.Time
+// trouble is how sending has gone in a chat since a post last went out
+// there, or none waited: how often in a row the network refused one, or
+// couldn't be reached, and since when it couldn't.
+type trouble struct {
+	refused, down int
+	since         time.Time
 }
 
 // apply does what o asks, once, and returns why it was dropped, if it was.
-// A post counts as applied only once it is sent; a buttons op for a post
-// still being sent is held until it is.
+// A post, an edit, a delete or a buttons op counts as applied only once it
+// is made, in line behind its chat's posts, as is a reaction to a post
+// still being sent.
 func (a *addon) apply(o ext.Op) (why string) {
 	if o.ID == "" {
 		return "without an id"
 	}
 	now := a.now()
 	a.mu.Lock()
-	f, failed := a.failed[o.ID]
 	again := a.done[o.ID] || a.sending[o.ID]
+	charged := a.charged[o.ID]
+	delete(a.charged, o.ID)
+	early := o.Op == "react" && o.Post != "" && a.sending[o.Post] // before its post is sent
 	switch {
-	case again:
-	case o.Op == "post" && failed && now.Before(f.retry):
-		again, a.missed = true, true // not yet: a later read posts it
-	case o.Op == "post" && a.waitsToPost(o.ReplyTo):
-		again, a.missed = true, true // after the post it replies to
-	case o.Op == "buttons" && o.Post != "" && (a.sending[o.Post] || a.waitsToPost(o.Post)),
-		(o.Op == "edit" || o.Op == "delete") && a.waitsToPost(o.Post): // an edit or delete of a post still being sent waits in line behind it
-		again = true // after its post is sent, once
-		if !slices.ContainsFunc(a.held[o.Post], func(h ext.Op) bool { return h.ID == o.ID }) {
-			a.held[o.Post] = append(a.held[o.Post], o)
-		}
-	case o.Op != "post":
+	case again || early:
+	case o.Op == "post", o.Op == "edit", o.Op == "delete", o.Op == "buttons": // once made
+	default:
 		a.remember(o.ID)
 	}
+	l := a.leases[o.Chat]
 	a.mu.Unlock()
 	if again {
 		return ""
@@ -242,13 +248,11 @@ func (a *addon) apply(o ext.Op) (why string) {
 		if o.Report != "" && !reports {
 			why = "posts with a report that isn't one of its tools for the bot alone"
 		} else {
-			why = a.post(o, failed)
+			why = a.post(o, charged)
 		}
 		if why != "" {
 			a.mu.Lock()
 			a.remember(o.ID)
-			delete(a.failed, o.ID)
-			delete(a.held, o.ID) // never sent: a later read applies them, to nothing
 			l := a.leases[o.Chat]
 			a.mu.Unlock()
 			if reports {
@@ -261,16 +265,10 @@ func (a *addon) apply(o ext.Op) (why string) {
 		}
 		return why
 	case "react":
-		if !a.cfg.React {
-			return "reactions not allowed"
+		if early {
+			return a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, ops: []string{o.ID}, react: true, editOp: o})
 		}
-		msg, why := a.reactTo(o, now)
-		if why != "" {
-			return why
-		}
-		if why := a.react(msg, o.Emoji); why != "" {
-			return "reactions " + why
-		}
+		return a.doReact(o)
 	case "timer":
 		return a.setTimer(o, now)
 	case "typing":
@@ -278,13 +276,36 @@ func (a *addon) apply(o ext.Op) (why string) {
 	case "unwatch":
 		a.unwatch(o.Chat, o.Watch)
 	case "buttons":
-		return a.rebutton(o)
-	case "edit":
-		return a.edit(o)
-	case "delete":
-		return a.delete(o)
+		return a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, ops: []string{o.ID}, buttons: true, editOp: o})
+	case "edit", "delete":
+		if o.Op == "edit" {
+			why = a.edit(o)
+		} else {
+			why = a.delete(o)
+		}
+		if why != "" {
+			a.mu.Lock()
+			a.remember(o.ID)
+			a.mu.Unlock()
+		}
+		return why
 	default:
 		return "of an unknown kind"
+	}
+	return ""
+}
+
+// doReact does a react op, and returns why it was dropped, if it was.
+func (a *addon) doReact(o ext.Op) (why string) {
+	if !a.cfg.React {
+		return "reactions not allowed"
+	}
+	msg, why := a.reactTo(o, a.now())
+	if why != "" {
+		return why
+	}
+	if why := a.react(msg, o.Emoji); why != "" {
+		return "reactions " + why
 	}
 	return ""
 }
@@ -380,17 +401,10 @@ func (a *addon) stopTyping(id string) {
 	}
 }
 
-// waitsToPost reports whether the post op called id was dropped and waits
-// to be posted again. a.mu is held.
-func (a *addon) waitsToPost(id string) bool {
-	_, failed := a.failed[id]
-	return id != "" && failed && !a.sending[id]
-}
-
 // post posts o in its chat, if the addon may: one it holds a lease on, or
-// a DM a pass is offered in (offered). One posted again, after it was
-// dropped, isn't counted against the rate again.
-func (a *addon) post(o ext.Op, again bool) (why string) {
+// a DM a pass is offered in (offered). One charged was counted against the
+// rate before the bot restarted, and isn't again.
+func (a *addon) post(o ext.Op, charged bool) (why string) {
 	now := a.now()
 	a.mu.Lock()
 	l, ok := a.leases[o.Chat]
@@ -457,7 +471,7 @@ func (a *addon) post(o ext.Op, again bool) (why string) {
 	switch {
 	case out.Text == "" && len(out.Pictures) == 0 && len(out.Audio) == 0 && out.Video == nil:
 		return "empty posts"
-	case !again && !a.posts.allow(l.Chat.Key(), now):
+	case !charged && !a.posts.allow(l.Chat.Key(), now):
 		return "posts over the rate limit"
 	}
 	a.send(o.Chat, out)
@@ -529,12 +543,16 @@ type outgoing struct {
 	keyboard bool     // sets or takes away the chat's reply keyboard
 	offer    *offer   // the DM pass offered in its DM, which its sending, or its report, may give
 	texts    []string // each op's text, in turn, as merged into Text
+	tries    int      // how often it was dropped
 	// edit is not a post but an edit op's: the ID of the post op whose
 	// text it replaces with Text; editOp is the edit op itself.
 	edit   string
 	editOp ext.Op
 	// del is not a post but a delete op's: the ID of the post op it deletes.
 	del string
+	// buttons and react are not posts but editOp's, a buttons or a react
+	// op, made in its turn in the chat.
+	buttons, react bool
 }
 
 // fits reports whether p can join o in one post: their pictures, and
@@ -545,6 +563,7 @@ type outgoing struct {
 // a sticker, which has no caption to hold another's text.
 func (o *outgoing) fits(p *outgoing) bool {
 	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.Video != nil || p.Video != nil || o.tool != "" || p.tool != "" || o.typing || p.typing || o.edit != "" || p.edit != "" || o.del != "" || p.del != "" ||
+		o.buttons || p.buttons || o.react || p.react ||
 		o.report != "" || p.report != "" || o.offer != nil || p.offer != nil || o.keyboard || p.keyboard {
 		return false // a reply, a clip or video, buttons, a report or a DM pass offered make a message of its own
 	}
@@ -572,8 +591,9 @@ func merged(a, b string) string { return strings.TrimSpace(a + "\n\n" + b) }
 // addon's still waits in that chat's mailbox: then out is held, merged with
 // the last one held if they fit in one post, and posted once
 // those before it have gone. So an addon never takes more than one place in
-// a chat's mailbox.
-func (a *addon) send(id string, out *outgoing) {
+// a chat's mailbox. It returns why out was dropped, if it is a buttons or a
+// react op that was, at once.
+func (a *addon) send(id string, out *outgoing) (why string) {
 	a.mu.Lock()
 	for _, op := range out.ops {
 		a.sending[op] = true
@@ -589,19 +609,29 @@ func (a *addon) send(id string, out *outgoing) {
 			a.waiting[id] = append(held, out)
 		}
 		a.mu.Unlock()
-		return
+		return ""
 	}
 	a.waiting[id] = nil
 	a.mu.Unlock()
-	a.mail(id, out)
+	return a.mail(id, out)
 }
 
 // mail puts out in its chat's mailbox, as a reply to the post it replies
 // to if that was sent in the same chat and is still remembered; otherwise
 // as an ordinary post. Posts in a chat are mailed in turn, so a post sent
-// before this one is remembered by now. A reply to a post that was dropped
-// and waits to be posted again waits too, and is posted after it.
-func (a *addon) mail(id string, out *outgoing) {
+// before this one is remembered by now. One dropped before it was sent
+// keeps its turn, and is mailed again (again). It returns why a buttons or a
+// react op was dropped, if it was.
+func (a *addon) mail(id string, out *outgoing) (why string) {
+	switch {
+	case out.buttons:
+		return a.mailButtons(id, out)
+	case out.react:
+		why = a.doReact(out.editOp)
+		a.sent(a.logFor(out.Chat), out, true)
+		a.mailNext(id)
+		return why
+	}
 	a.stopTyping(id) // a post ends it; so does a new typing op
 	if out.typing {
 		on := &typingOn{a.host.Typing(out.Chat)}
@@ -617,35 +647,27 @@ func (a *addon) mail(id string, out *outgoing) {
 			}
 		})
 		a.mailNext(id)
-		return
+		return ""
 	}
 	if out.edit != "" {
 		a.mailEdit(id, out)
-		return
+		return ""
 	}
 	if out.del != "" {
 		a.mailDelete(id, out)
-		return
+		return ""
 	}
 	p := out.Post
 	if out.replyTo != "" {
 		a.mu.Lock()
-		pending, retry := a.waitsToPost(out.replyTo), a.failed[out.replyTo].retry
 		if t, ok := a.posted[out.replyTo]; ok && t.Chat == id && a.now().Before(t.Expires) {
 			p.ReplyTo = t.Sent
 		} else if sent, ok := a.pressPosted(id, out.replyTo); ok {
 			p.ReplyTo = sent
 		}
 		a.mu.Unlock()
-		if pending {
-			a.postpone(out.ops, retry)
-			if out.offer != nil {
-				a.postDone(out.offer) // read again later, under the offer if still open
-			}
-			a.mailNext(id)
-			return
-		}
 	}
+	var failed feature.Failure
 	p.OnSent = func(sent []int64, dropped bool) {
 		if !dropped {
 			a.replied(p.Chat, sent)
@@ -663,16 +685,21 @@ func (a *addon) mail(id string, out *outgoing) {
 					Text: p.Text, Single: len(sent) == 1 || after, Pics: (len(p.Pictures) > 0 || p.Video != nil) && !after})
 			}
 		}
-		// A post with a report is tried once, unless it was dropped as the
-		// bot stops: that one is posted after the restart, and reported then.
-		report := out.report != "" && (!dropped || !a.host.Stopping())
-		// A DM pass offered is given by the post sent, before the ops held
-		// for it (buttons) are applied, so they go under the pass; or else,
+		// A post with a report is tried once,
+		// unless it was dropped as the bot stops: that one is posted after
+		// the restart, and reported then.
+		stopping := dropped && a.host.Stopping()
+		if dropped && (stopping || out.report == "") && a.again(id, out, failed == feature.Down) {
+			return
+		}
+		report := out.report != "" && !stopping
+		// A DM pass offered is given by the post sent, before the next, such
+		// as a buttons op for it, so that goes under the pass; or else,
 		// maybe, by its report's answer.
 		if out.offer != nil && !dropped {
 			a.taken(id, out.offer)
 		}
-		a.sent(a.logFor(p.Chat), out.ops, !dropped, report)
+		a.sent(a.logFor(p.Chat), out, !dropped)
 		var of *offer
 		switch {
 		case out.offer == nil:
@@ -693,10 +720,35 @@ func (a *addon) mail(id string, out *outgoing) {
 		a.mailNext(id)
 	}
 	p = a.passOn(p)
+	p.Why = &failed
 	if out.offer != nil {
 		p.Pass = true // to a DM a pass is offered in (PassHooks.Sends)
 	}
 	a.host.Post(p)
+	return ""
+}
+
+// mailLate mails out, held or tried before: a buttons or a react op dropped
+// is logged here, as no read counts it.
+func (a *addon) mailLate(id string, out *outgoing) {
+	if why := a.mail(id, out); why != "" {
+		a.logFor(out.Chat).Warnf("addon %s: dropped 1 op: %s", a.server, why)
+	}
+}
+
+// answered notes that the network answered, to an edit, a delete or a
+// buttons op in the chat whose pseudonym is id: it is reached, and if ok
+// took it.
+func (a *addon) answered(id string, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	t, had := a.trouble[id]
+	switch {
+	case ok || had && t.refused == 0:
+		delete(a.trouble, id)
+	case had:
+		a.trouble[id] = trouble{refused: t.refused}
+	}
 }
 
 // mailNext mails the next post held for the chat whose pseudonym is id, if
@@ -706,13 +758,99 @@ func (a *addon) mailNext(id string) {
 	held := a.waiting[id]
 	if len(held) == 0 {
 		delete(a.waiting, id)
+		delete(a.trouble, id) // it was these posts': the next starts afresh
 	} else {
 		a.waiting[id] = held[1:]
 	}
 	a.mu.Unlock()
 	if len(held) > 0 {
-		a.mail(id, held[0])
+		a.mailLate(id, held[0])
 	}
+}
+
+// untaken is again for an edit, a delete or a buttons op that failed as why
+// says: one the network refused isn't made again, and false.
+func (a *addon) untaken(id string, out *outgoing, why feature.Failure) bool {
+	if why == feature.Refused && !a.host.Stopping() {
+		return false
+	}
+	return a.again(id, out, why == feature.Down || a.host.Stopping())
+}
+
+// maySend reports whether out may still go in the chat whose pseudonym is
+// id, now: the addon holds a lease there, or out goes under a DM pass that
+// is still offered.
+func (a *addon) maySend(id string, out *outgoing, now time.Time) bool {
+	a.mu.Lock()
+	l, ok := a.leases[id]
+	ok = ok && now.Before(l.Expires)
+	if !ok && out.offer != nil && a.offers[id] == out.offer {
+		l.Chat, ok = out.offer.dm, true
+	}
+	a.mu.Unlock()
+	return ok && a.allows(l.Chat)
+}
+
+// again keeps out, dropped before it was sent, first in the chat whose
+// pseudonym is id, and mails it again a while later, the chat's later ones
+// waiting behind it, so they always arrive in the order the addon sent
+// them. down is that the network couldn't be reached or asked to wait, or
+// that there was no room for it. It
+// reports false where out is to be given up instead: it may not go there
+// any more (maySend), or it was refused or down for too long. Once one is,
+// each waiting behind it is tried just once until one goes out, so a chat
+// nothing can be sent in is soon done with.
+func (a *addon) again(id string, out *outgoing, down bool) bool {
+	out.tries++
+	if a.host.Stopping() { // read and posted again after the restart
+		time.AfterFunc(maxDownRetry, func() { a.retry(id, out) }) // if it isn't stopping after all
+		return true
+	}
+	now := a.now()
+	if !a.maySend(id, out, now) {
+		return false
+	}
+	a.mu.Lock()
+	t := a.trouble[id]
+	var wait time.Duration
+	first := false
+	if down {
+		if t.down == 0 {
+			t.since, first = now, true
+		}
+		wait = min(postRetry<<min(t.down, 10), maxDownRetry)
+		t.down++
+	} else {
+		wait = postRetry << min(t.refused, maxPostTries)
+		t.refused, t.down = t.refused+1, 0
+	}
+	a.trouble[id] = t
+	a.mu.Unlock()
+	if down && now.Sub(t.since) >= maxDown || !down && t.refused >= maxPostTries {
+		return false
+	}
+	if first {
+		a.logFor(out.Chat).Warnf("addon %s: posts wait: the network can't be reached, or there is no room", a.server)
+	}
+	time.AfterFunc(wait, func() { a.retry(id, out) })
+	return true
+}
+
+// retry mails out again, which again kept, if it may still go there
+// (maySend); otherwise it is given up, and the next goes.
+func (a *addon) retry(id string, out *outgoing) {
+	if a.maySend(id, out, a.now()) {
+		a.mailLate(id, out)
+		return
+	}
+	if out.offer != nil {
+		a.postDone(out.offer)
+	}
+	if out.report != "" { // an edit's: a post with one is tried once
+		a.report(ext.Report{Op: out.ops[0], Chat: id, Reason: ext.ReportFailed}, out.Chat, out.report, nil)
+	}
+	a.sent(a.logFor(out.Chat), out, false)
+	a.mailNext(id)
 }
 
 // posted is a post op the addon sent: the pseudonym of its chat, the first
@@ -777,73 +915,23 @@ func (a *addon) trimPosted() {
 	}
 }
 
-// sent records that the post carrying ops was sent, or dropped before it
-// was: a dropped one is read and posted again later, until it has been
-// tried maxPostTries times, or at once if once. The buttons ops held for
-// it are applied once it is sent, and dropped with it once it is given
-// up.
-func (a *addon) sent(log logx.L, ops []string, ok, once bool) {
-	now := a.now()
-	given, retries := 0, map[time.Duration]bool{}
-	var held, gone []ext.Op
+// sent records that out, a post or another op made in its turn, was made,
+// or given up.
+func (a *addon) sent(log logx.L, out *outgoing, ok bool) {
 	a.mu.Lock()
-	for _, id := range ops {
-		delete(a.sending, id)
-		f := a.failed[id]
-		switch {
-		case ok:
-			a.remember(id)
-			delete(a.failed, id)
-			held = append(held, a.held[id]...)
-			delete(a.held, id)
-		case once || f.tries+1 >= maxPostTries:
-			a.remember(id)
-			delete(a.failed, id)
-			if !once {
-				given++
-			}
-			gone = append(gone, a.held[id]...)
-			delete(a.held, id)
-		default:
-			retry := min(retryDelay<<f.tries, maxRetryDelay)
-			a.failed[id] = failure{f.tries + 1, now.Add(retry)}
-			a.missed, retries[retry] = true, true
-		}
+	if ok && out.edit == "" && out.del == "" && !out.buttons && !out.react { // those say so themselves (answered)
+		delete(a.trouble, a.chatID(out.Chat))
 	}
-	for _, o := range slices.Concat(held, gone) {
-		a.remember(o.ID)
+	for _, id := range out.ops {
+		delete(a.sending, id)
+		a.remember(id)
 	}
 	a.settle()
 	settled := len(a.sending) == 0
 	a.mu.Unlock()
-	// Buttons ops held for a post sent are applied now that its buttons
-	// are remembered.
-	for _, o := range held {
-		apply := a.rebutton
-		switch o.Op {
-		case "edit":
-			apply = a.edit
-		case "delete":
-			apply = a.delete
-		}
-		if why := apply(o); why != "" {
-			log.Warnf("addon %s: dropped 1 op: %s", a.server, why)
-		}
-	}
-	for _, o := range gone {
-		if o.Op == "edit" && o.Report != "" && a.only[o.Report] {
-			a.report(ext.Report{Op: o.ID, Chat: o.Chat, Reason: ext.ReportRefused}, feature.Chat{}, o.Report, nil)
-		}
-	}
 	a.changed()
-	if given > 0 {
-		log.Warnf("addon %s: %d posts dropped: not sent after %d tries", a.server, given, maxPostTries)
-	}
-	if len(gone) > 0 {
-		log.Warnf("addon %s: dropped %d buttons, edit or delete ops: their post was dropped", a.server, len(gone))
-	}
-	for retry := range retries {
-		time.AfterFunc(retry, a.poke)
+	if !ok && out.report == "" { // else the addon is told
+		log.Warnf("addon %s: %d posts dropped: not sent after %d tries", a.server, len(out.ops), max(out.tries, 1))
 	}
 	if settled {
 		a.signalSettled()
@@ -864,24 +952,6 @@ func (a *addon) report(r ext.Report, chat feature.Chat, tool string, of *offer) 
 		if of != nil {
 			a.postDone(of)
 		}
-	}
-}
-
-// postpone puts the post carrying ops back, to be read and posted again
-// from until, without counting a try: the post it replies to wasn't sent
-// yet, and is posted again then.
-func (a *addon) postpone(ops []string, until time.Time) {
-	a.mu.Lock()
-	for _, id := range ops {
-		delete(a.sending, id)
-		a.failed[id] = failure{a.failed[id].tries, until}
-	}
-	a.missed = true
-	settled := len(a.sending) == 0
-	a.mu.Unlock()
-	a.changed()
-	if settled {
-		a.signalSettled()
 	}
 }
 

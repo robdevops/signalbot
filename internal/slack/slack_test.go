@@ -695,14 +695,14 @@ func TestEdit(t *testing.T) {
 	c := connected(f.client(t))
 	ch := feature.Chat{GroupID: "slack:" + channel}
 	sent := c.Send(ch, "first", nil, nil, 0, nil, feature.Markup{Buttons: [][]feature.Button{{{Label: "A", Data: "a"}}}})
-	if got := c.Edit(ch, sent[0], "second", nil, nil, feature.Markup{}); !reflect.DeepEqual(got, sent) {
+	if got := c.Edit(ch, sent[0], "second", nil, nil, nil, feature.Markup{}); !reflect.DeepEqual(got, sent) {
 		t.Fatalf("edit returned %v", got)
 	}
 	u := f.callsTo("chat.update")[0].Params
 	if u["ts"] != "1700000100.000001" || u["text"] != "second" || len(u["blocks"].([]any)) != 1 {
 		t.Fatalf("update %v", u)
 	}
-	c.Edit(ch, sent[0], "", nil, nil, feature.Markup{Buttons: [][]feature.Button{{{Label: "B", Data: "b"}}}})
+	c.Edit(ch, sent[0], "", nil, nil, nil, feature.Markup{Buttons: [][]feature.Button{{{Label: "B", Data: "b"}}}})
 	u = f.callsTo("chat.update")[1].Params
 	if b, _ := json.Marshal(u["blocks"]); u["text"] != "second" || !strings.Contains(string(b), `"value":"b"`) {
 		t.Fatalf("buttons-only update %v", u)
@@ -727,9 +727,9 @@ func TestPictureIDs(t *testing.T) {
 	mk := feature.Markup{Buttons: [][]feature.Button{{{Label: "Next", Data: "2"}}}}
 	sent := c.Send(ch, "Gate", gate, nil, 0, nil, mk)
 	gateID := shown("chat.postMessage", 1, 1)
-	c.Edit(ch, sent[0], "Pond", pond, nil, mk)
+	c.Edit(ch, sent[0], "Pond", pond, nil, nil, mk)
 	pondID := shown("chat.update", 1, 2)
-	c.Edit(ch, sent[0], "Gate", gate, nil, mk)
+	c.Edit(ch, sent[0], "Gate", gate, nil, nil, mk)
 	if id := shown("chat.update", 2, 2); id != gateID || id == pondID {
 		t.Fatalf("the gate again is %s, not %s", id, gateID)
 	}
@@ -739,7 +739,7 @@ func TestPictureIDs(t *testing.T) {
 	}
 
 	f.fail("chat.update", "invalid_blocks")
-	if got := c.Edit(ch, sent[0], "Gate", gate, nil, mk); len(got) != 1 {
+	if got := c.Edit(ch, sent[0], "Gate", gate, nil, nil, mk); len(got) != 1 {
 		t.Fatal("the edit failed")
 	}
 	again := shown("chat.update", 4, 3)
@@ -785,7 +785,7 @@ func TestManyButtonRows(t *testing.T) {
 	if n, all := rows(f.callsTo("chat.postMessage")[0].Params["blocks"]); n != 25 || all != 26 {
 		t.Fatalf("posted %d rows in %d blocks", n, all)
 	}
-	if got := c.Edit(ch, sent[0], "Pick again", nil, nil, mk); len(got) != 1 {
+	if got := c.Edit(ch, sent[0], "Pick again", nil, nil, nil, mk); len(got) != 1 {
 		t.Fatalf("edit returned %v", got)
 	}
 	if n, all := rows(f.callsTo("chat.update")[0].Params["blocks"]); n != 25 || all != 26 {
@@ -806,7 +806,7 @@ func TestEditButtonsAfterRestart(t *testing.T) {
 		{"type":"image","block_id":"i1","slack_file":{"id":"F00000001"},"alt_text":"map","image_url":"https://files.example/x.png","image_width":10,"is_animated":false},
 		{"type":"section","block_id":"s1","text":{"type":"mrkdwn","text":"Pick one","verbatim":false}},
 		{"type":"actions","block_id":"row0","elements":[{"type":"button","value":"old"}]}]}]`
-	got := c.Edit(ch, 1700000100000007, "", nil, nil, feature.Markup{Buttons: [][]feature.Button{{{Label: "B", Data: "b"}}}})
+	got := c.Edit(ch, 1700000100000007, "", nil, nil, nil, feature.Markup{Buttons: [][]feature.Button{{{Label: "B", Data: "b"}}}})
 	if len(got) != 1 {
 		t.Fatalf("edit returned %v", got)
 	}
@@ -822,7 +822,7 @@ func TestEditButtonsAfterRestart(t *testing.T) {
 		t.Fatalf("update %s %v", b, u["text"])
 	}
 	// read once: the next edit uses what it read
-	c.Edit(ch, 1700000100000007, "", nil, nil, feature.Markup{})
+	c.Edit(ch, 1700000100000007, "", nil, nil, nil, feature.Markup{})
 	if n := len(f.callsTo("conversations.history")); n != 1 || len(f.callsTo("chat.update")) != 2 {
 		t.Fatalf("%d reads", n)
 	}
@@ -830,7 +830,7 @@ func TestEditButtonsAfterRestart(t *testing.T) {
 	thread := feature.Chat{GroupID: "slack:" + channel + "/1700000100.000001"}
 	f.results["conversations.replies"] = `"messages":[{"ts":"1700000100.000001","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"First"}}]},
 		{"ts":"1700000100.000009","blocks":[{"type":"image","slack_file":{"id":"F00000002"},"alt_text":"pic"}]}]`
-	if got := c.Edit(thread, 1700000100000009, "", nil, nil, feature.Markup{}); len(got) != 1 {
+	if got := c.Edit(thread, 1700000100000009, "", nil, nil, nil, feature.Markup{}); len(got) != 1 {
 		t.Fatalf("thread edit returned %v", got)
 	}
 	r := f.callsTo("conversations.replies")[0].Params
@@ -839,14 +839,14 @@ func TestEditButtonsAfterRestart(t *testing.T) {
 		t.Fatalf("replies %v, update %s", r, b)
 	}
 
-	if got := c.Edit(ch, 1700000100000008, "", nil, nil, feature.Markup{}); got != nil || len(f.callsTo("chat.update")) != 3 {
+	if got := c.Edit(ch, 1700000100000008, "", nil, nil, nil, feature.Markup{}); got != nil || len(f.callsTo("chat.update")) != 3 {
 		t.Fatalf("an unknown message edited: %v", got)
 	}
 
 	// A read Slack rate-limits waits and is asked again.
 	f.fail("conversations.history", "ratelimited")
 	f.results["conversations.history"] = `"messages":[{"ts":"1700000100.000010","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Again"}}]}]`
-	if got := c.Edit(ch, 1700000100000010, "", nil, nil, feature.Markup{}); len(got) != 1 || len(f.callsTo("chat.update")) != 4 {
+	if got := c.Edit(ch, 1700000100000010, "", nil, nil, nil, feature.Markup{}); len(got) != 1 || len(f.callsTo("chat.update")) != 4 {
 		t.Fatalf("a rate-limited read's edit returned %v", got)
 	}
 }
@@ -1496,7 +1496,7 @@ func TestEditStrikethrough(t *testing.T) {
 	}
 	ch := feature.Chat{GroupID: "slack:" + channel}
 	sent := c.Send(ch, "**Draft:** I like tea", nil, nil, 0, nil, feature.Markup{})
-	if got := c.Edit(ch, sent[0], "**Draft:** I like ~~tea~~ coffee", nil, nil, feature.Markup{}); !reflect.DeepEqual(got, sent) {
+	if got := c.Edit(ch, sent[0], "**Draft:** I like ~~tea~~ coffee", nil, nil, nil, feature.Markup{}); !reflect.DeepEqual(got, sent) {
 		t.Fatalf("edit returned %v", got)
 	}
 	u := f.callsTo("chat.update")[0].Params

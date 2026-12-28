@@ -64,7 +64,7 @@ type fake struct {
 	conns chan net.Conn
 	mu    sync.Mutex
 	res   map[string]string                             // method: result JSON
-	hooks map[string]func(params map[string]any) string // method: what answers it instead
+	hooks map[string]func(params map[string]any) string // method: what answers it instead; "silence" is nothing
 	reqs  []request
 	sends int // send requests answered, for their timestamps
 }
@@ -121,6 +121,9 @@ func (f *fake) serve(c net.Conn) {
 		f.mu.Unlock()
 		if hook != nil {
 			res, ok = hook(req.Params), true
+		}
+		if res == "silence" {
+			continue
 		}
 		if e, failed := strings.CutPrefix(res, "error "); failed {
 			fmt.Fprintf(c, `{"jsonrpc":"2.0","error":%s,"id":%s}`+"\n", e, req.ID)

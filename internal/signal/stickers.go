@@ -49,12 +49,12 @@ func (s *stickers) open(doc *state.Doc) {
 
 // sendSticker sends the sticker that pack has, and says whether it went, or
 // may have: false leaves it to go as a picture.
-func (c *Client) sendSticker(chat feature.Chat, pack feature.StickerPack, replyTo int64) (ts int64, went bool) {
+func (c *Client) sendSticker(chat feature.Chat, pack feature.StickerPack, replyTo int64) (ts int64, went bool, err error) {
 	if !c.addPack(pack, false) {
-		return 0, false
+		return 0, false, nil
 	}
 	name := fmt.Sprintf("%s:%d", pack.ID, pack.Number)
-	ts, err := c.postSticker(chat, name, replyTo)
+	ts, err = c.postSticker(chat, name, replyTo)
 	var no *refusal
 	if errors.As(err, &no) && strings.Contains(strings.ToLower(no.message), "sticker") {
 		// signal-cli has lost the pack, such as after its account was set
@@ -65,13 +65,13 @@ func (c *Client) sendSticker(chat feature.Chat, pack feature.StickerPack, replyT
 	}
 	switch {
 	case err == nil:
-		return ts, true
+		return ts, true, nil
 	case errors.As(err, &no), errors.Is(err, errNotConnected):
 		log.Warnf("a sticker goes as a picture instead: %v", err)
-		return 0, false
+		return 0, false, err
 	}
 	log.Errorf("send failed: %v", err) // it may have gone, so no picture too
-	return 0, true
+	return 0, true, err
 }
 
 // addPack gives signal-cli the pack, once ever, or again if again, and says

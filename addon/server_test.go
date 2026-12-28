@@ -340,10 +340,17 @@ func TestOutbox(t *testing.T) {
 }
 
 // Ops saved before a restart come back with their IDs, and a new run's
-// first read, whatever its cursor, gets them; ones held past keepOps go.
+// first read, whatever its cursor, gets them; ones held past Keep, an hour
+// unless set, go.
 func TestRestore(t *testing.T) {
+	for keep, want := range map[time.Duration]int{0: 1, 24 * time.Hour: 2} {
+		testRestore(t, keep, want)
+	}
+}
+
+func testRestore(t *testing.T, keep time.Duration, want int) {
 	now := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
-	s := New(Config{Name: "game", Now: func() time.Time { return now }})
+	s := New(Config{Name: "game", Keep: keep, Now: func() time.Time { return now }})
 	s.Restore([]Held{
 		{Op: Op{ID: "old.7", Op: "post", Chat: "c_one", Text: "results"}, Queued: now.Add(-time.Minute)},
 		{Op: Op{ID: "old.8", Op: "post", Chat: "c_one", Text: "stale"}, Queued: now.Add(-2 * time.Hour)},
@@ -354,7 +361,7 @@ func TestRestore(t *testing.T) {
 	c.result("resources/read", uriParams{OutboxURI + "/old.8"}, &r)
 	var p Page
 	json.Unmarshal([]byte(r.Contents[0].Text), &p)
-	if len(p.Ops) != 1 || p.Ops[0].ID != "old.7" {
+	if len(p.Ops) != want || p.Ops[0].ID != "old.7" {
 		t.Errorf("after a restart %+v", p)
 	}
 	if strings.HasPrefix(p.Cursor, "old.") {

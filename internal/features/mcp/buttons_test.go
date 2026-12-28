@@ -499,6 +499,7 @@ func TestSwapVideo(t *testing.T) {
 	if p = h.Posts()[2]; p.Edit != 502 || p.Text != "" || string(p.Video.Data) != "gate" {
 		t.Fatalf("the swap back %+v", p)
 	}
+	p.OnSent([]int64{502}, false)
 
 	refused := func(id string, v *ext.Video) {
 		t.Helper()
@@ -624,6 +625,7 @@ func TestPostSticker(t *testing.T) {
 	if posts := h.Posts(); len(posts) != 3 || posts[2].Text != "Later." {
 		t.Fatalf("then %+v", posts)
 	}
+	h.Posts()[2].OnSent([]int64{704}, false)
 	if why := a.apply(ext.Op{ID: "b1", Op: "buttons", Chat: chat, Post: "s1", Text: "Which way?", Buttons: choices}); why != "" {
 		t.Fatal(why)
 	}
@@ -1019,6 +1021,7 @@ func TestButtonsOpHeld(t *testing.T) {
 	if a.apply(ext.Op{ID: "b1", Op: "buttons", Chat: chat, Post: "q1", Buttons: done}); len(h.Posts()) != 2 {
 		t.Error("applied twice")
 	}
+	posts[1].OnSent([]int64{200}, false)
 
 	// A post given up drops the op held for it.
 	if why := a.apply(ext.Op{ID: "q2", Op: "post", Chat: chat, Text: "Up or down, Alice?", Buttons: choices, OnPress: "press"}); why != "" {
@@ -1026,35 +1029,30 @@ func TestButtonsOpHeld(t *testing.T) {
 	}
 	a.apply(ext.Op{ID: "b2", Op: "buttons", Chat: chat, Post: "q2", Buttons: done})
 	a.mu.Lock()
-	a.failed["q2"] = failure{tries: maxPostTries - 1}
+	a.trouble[chat] = trouble{refused: maxPostTries}
 	a.mu.Unlock()
 	posts = h.Posts()
 	posts[len(posts)-1].OnSent(nil, true)
 	a.mu.Lock()
-	held, applied := len(a.held), a.done["b2"]
+	held, applied := len(a.waiting), a.done["b2"]
 	a.mu.Unlock()
 	if held != 0 || !applied || len(h.Posts()) != 3 {
 		t.Errorf("after its post was given up: %d held, done %v, %d posts", held, applied, len(h.Posts()))
 	}
 
-	// A post dropped when tried again lets go of the op held for it.
-	q3 := ext.Op{ID: "q3", Op: "post", Chat: chat, Text: "Stay or go, Bob?", Buttons: choices, OnPress: "press"}
-	a.apply(q3)
+	// One dropped where the addon has no lease any more lets go of it too.
+	a.apply(ext.Op{ID: "q3", Op: "post", Chat: chat, Text: "Stay or go, Bob?", Buttons: choices, OnPress: "press"})
 	a.apply(ext.Op{ID: "b3", Op: "buttons", Chat: chat, Post: "q3", Buttons: done})
+	a.mu.Lock()
+	delete(a.leases, chat)
+	a.mu.Unlock()
 	posts = h.Posts()
 	posts[len(posts)-1].OnSent(nil, true)
 	a.mu.Lock()
-	a.failed["q3"] = failure{tries: 1} // due now
-	delete(a.leases, chat)
+	held, sending := len(a.waiting), len(a.sending)
 	a.mu.Unlock()
-	if why := a.apply(q3); why != "for a chat without a lease" {
-		t.Fatalf("q3 tried again: %q", why)
-	}
-	a.mu.Lock()
-	held = len(a.held)
-	a.mu.Unlock()
-	if held != 0 {
-		t.Errorf("%d held after their post was dropped", held)
+	if held != 0 || sending != 0 {
+		t.Errorf("%d held, %d sending after their post was dropped", held, sending)
 	}
 }
 
@@ -1134,6 +1132,7 @@ func TestSwapImages(t *testing.T) {
 	if p = h.Posts()[2]; p.Edit != 501 || p.Text != "" || len(p.Pictures) != 0 {
 		t.Fatalf("its buttons alone %+v", p)
 	}
+	p.OnSent([]int64{501}, false)
 
 	refused := func(id string, im []ext.Image) {
 		t.Helper()

@@ -14,7 +14,8 @@ import (
 )
 
 // maxApplied is how many of an addon's last op IDs are kept, so an op read
-// again is never applied twice.
+// again is never applied twice: more only while the outbox's cursor waits
+// for a post, as every op after it is read again until then.
 const maxApplied = 1000
 
 // addonState is what is saved of an addon: its live watches, the messages
@@ -28,6 +29,7 @@ type addonState struct {
 	Leases  map[string]lease  `json:"leases,omitempty"` // by chat pseudonym
 	Cursor  string            `json:"cursor,omitempty"`
 	Applied []string          `json:"applied,omitempty"` // oldest first
+	Charged []string          `json:"charged,omitempty"` // post ops not sent yet, but counted against the rate
 	Posted  map[string]posted `json:"posted,omitempty"`  // by post op ID
 	Presses []pressPost       `json:"presses,omitempty"` // oldest first
 }
@@ -97,6 +99,10 @@ func (a *addon) state() addonState {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := addonState{Leases: map[string]lease{}, Cursor: a.cursor, Applied: slices.Clone(a.applied)}
+	for _, ids := range []map[string]bool{a.sending, a.charged} {
+		s.Charged = slices.AppendSeq(s.Charged, maps.Keys(ids))
+	}
+	slices.Sort(s.Charged)
 	for key, ws := range a.watches {
 		ws = slices.DeleteFunc(ws, func(w *watch) bool {
 			gone := !now.Before(w.Until)
@@ -209,21 +215,28 @@ func (a *addon) restore(s addonState) {
 		}
 	}
 	a.cursor = s.Cursor
-	for _, id := range s.Applied[max(len(s.Applied)-maxApplied, 0):] {
+	for _, id := range s.Applied {
 		a.remember(id)
+	}
+	for _, id := range s.Charged {
+		a.charged[id] = true
 	}
 }
 
-// remember records that the op with id was applied, forgetting the oldest
-// past maxApplied. a.mu is held.
+// remember records that the op with id was applied. a.mu is held.
 func (a *addon) remember(id string) {
 	if a.done[id] {
 		return
 	}
 	a.done[id] = true
 	a.applied = append(a.applied, id)
-	if len(a.applied) > maxApplied {
-		delete(a.done, a.applied[0])
-		a.applied = slices.Delete(a.applied, 0, 1)
+}
+
+// trimApplied forgets the oldest ops applied past maxApplied. a.mu is held.
+func (a *addon) trimApplied() {
+	n := max(len(a.applied)-maxApplied, 0)
+	for _, id := range a.applied[:n] {
+		delete(a.done, id)
 	}
+	a.applied = slices.Delete(a.applied, 0, n)
 }

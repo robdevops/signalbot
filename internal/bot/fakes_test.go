@@ -57,6 +57,7 @@ type fakeNet struct {
 	stopped int                                             // their stops called
 	fetched []string                                        // the media IDs fetched
 	sends   atomic.Int64                                    // Send calls, for their timestamps
+	down    atomic.Bool                                     // Up says no
 	fail    atomic.Bool                                     // while set, Send fails: nothing is sent
 	watch   Watch                                           // what Watch was told
 	buttons bool                                            // it shows markup
@@ -124,7 +125,7 @@ func (n *fakeNet) Send(chat feature.Chat, text string, images []feature.Picture,
 }
 
 // Edit replaces the message in place, or fails while fail is set.
-func (n *fakeNet) Edit(chat feature.Chat, ts int64, text string, images []feature.Picture, known map[string]string, mk feature.Markup) []int64 {
+func (n *fakeNet) Edit(chat feature.Chat, ts int64, text string, images []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64 {
 	if n.fail.Load() {
 		return nil
 	}
@@ -192,6 +193,8 @@ func (n *fakeNet) Reachable(_ context.Context, chat feature.Chat) bool {
 	n.mu.Unlock()
 	return (chat.User == aliceID || chat.User == bobID) && chat.User != gated
 }
+
+func (n *fakeNet) Up(context.Context) bool { return !n.down.Load() }
 
 func (n *fakeNet) Name() string    { return "fake" }
 func (n *fakeNet) BotName() string { return "Botty" }
