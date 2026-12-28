@@ -540,6 +540,9 @@ func (a *addon) forward(ctx context.Context, m match) (down bool) {
 		if m.first != 0 {
 			c.Sent = m.first
 		}
+		if m.reaction != nil { // a reaction doesn't tell it
+			c.Timer = nil
+		}
 		params["_meta"] = map[string]any{ext.KeyContext: c}
 	} else {
 		what = "a report"

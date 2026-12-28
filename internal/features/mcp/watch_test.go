@@ -1793,6 +1793,22 @@ func TestWatchReactions(t *testing.T) {
 	}
 }
 
+// A reaction doesn't tell the chat's disappearing-messages timer, so its
+// call's context says none, rather than off.
+func TestReactionContextTimer(t *testing.T) {
+	c := &pressConn{result: `{"content":[]}`}
+	a, h := buttonAddon(c, false)
+	h.Bot.Caps = feature.Caps{SetTimer: true}
+	msg := said(inA, "alice-id", 1, "hi")
+	for _, m := range []match{{msg: msg}, {msg: msg, reaction: &feature.Reaction{Emoji: "👍"}}} {
+		a.forward(t.Context(), m)
+		cc := c.last()["_meta"].(map[string]any)[ext.KeyContext].(map[string]any)
+		if _, told := cc["timer"]; told != (m.reaction == nil) || cc["setTimer"] != true {
+			t.Errorf("reaction %v: context %v", m.reaction, cc)
+		}
+	}
+}
+
 // In a DM a reply watch takes every message, not only replies; in a group,
 // only replies to the addon's messages.
 func TestReplyWatchInDM(t *testing.T) {

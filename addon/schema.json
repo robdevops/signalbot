@@ -62,7 +62,7 @@
         "keyboard": {"description": "Whether this chat is a DM on a network with a reply keyboard (Telegram), which a post op may set (keyboard).", "type": "boolean"},
         "editVideo": {"description": "Whether a buttons op's video can replace the video of the addon's post in this chat in place (Telegram). Where it can't, post the next video as a new message.", "type": "boolean"},
         "editImages": {"description": "Whether a buttons op's images can replace those of the addon's post in this chat in place (Telegram, Discord and Slack). Where they can't, post the next as a new message.", "type": "boolean"},
-        "timer": {"description": "The chat's disappearing-messages timer in seconds, 0 while it is off. Absent where a timer op can't turn it on, for a press, and from an older bot.", "type": "integer", "minimum": 0},
+        "timer": {"description": "The chat's disappearing-messages timer in seconds, 0 while it is off. Absent where a timer op can't turn it on, for a press or a reaction, and from an older bot.", "type": "integer", "minimum": 0},
         "setTimer": {"description": "Whether a timer op can turn that timer on in a DM on this chat's network (Signal), such as this chat, or in a group, dm.", "type": "boolean"},
         "maxImages": {"description": "The most images one post in this chat, or a direct command's answer, may have, shown together (Telegram, Discord and Slack: 10; Signal: 32). Absent from an older bot, which takes 2.", "type": "integer", "minimum": 1},
         "edit": {"description": "Whether an edit op can replace the text of the addon's posts in this chat in place, with a bot whose capability has edits: true on all four networks.", "type": "boolean"},

@@ -201,8 +201,8 @@ type Context struct {
 	// older bot, which takes 2. Server.Galleries splits a larger set.
 	MaxImages int `json:"maxImages,omitempty"`
 	// Timer is the chat's disappearing-messages timer in seconds, 0 while
-	// it is off. Nil where a timer op can't turn it on, for a press, and
-	// from an older bot.
+	// it is off. Nil where a timer op can't turn it on, for a press or a
+	// reaction, and from an older bot.
 	Timer *int64 `json:"timer,omitempty"`
 	// SetTimer is whether a timer op can turn that timer on in a DM on
 	// this chat's network (Signal), such as this chat, or in a group, DM.
