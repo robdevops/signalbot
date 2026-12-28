@@ -235,6 +235,10 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		}
 		if err != nil {
 			log.Errorf("send failed: audio: %v", err) // the text still goes
+			// What went before left the markup to the clip: it goes alone.
+			if last != nil && !mk.KeyboardIfStale && len(sent) > 0 {
+				t.Add([]rune("·"), 0)
+			}
 		} else {
 			note(id)
 		}

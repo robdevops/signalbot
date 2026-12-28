@@ -1644,6 +1644,12 @@ func TestDeliveredAndRedact(t *testing.T) {
 	if got := c.Redact("Bob said 100000000000000002 to bobby"); got != "redacted said redacted to bobby" {
 		t.Fatalf("Redact %q", got)
 	}
+	c.mu.Lock()
+	c.handles[bob] = "bob.b"
+	c.mu.Unlock()
+	if got := c.Redact("@Bob.B joined"); got != "@redacted joined" {
+		t.Fatalf("Redact of a username: %q", got)
+	}
 }
 
 // Owns is a Discord chat by its prefix.

@@ -128,3 +128,21 @@ func TestStickerPacksUnreadable(t *testing.T) {
 		t.Errorf("saved over: %q", b)
 	}
 }
+
+// A sticker whose pack couldn't be asked for, signal-cli being away, goes
+// as one once signal-cli is back.
+func TestStickerPackAway(t *testing.T) {
+	captureLogs(t)
+	f := newFake(t)
+	f.set("addStickerPack", `{}`)
+	c := newClient(f.sock, allowAll(), nil)
+	pic := emblem(&feature.StickerPack{ID: packID, Key: packKey, Number: 4})
+	if ids := c.Send(alice, "", pic, nil, 0, nil, feature.Markup{}); len(ids) != 0 {
+		t.Fatalf("not connected: ids %v", ids)
+	}
+	run(t, c, f)
+	c.Send(alice, "", pic, nil, 0, nil, feature.Markup{})
+	if names, pictures := stickersSent(f); len(names) != 1 || pictures != 0 {
+		t.Errorf("stickers %v, %d pictures", names, pictures)
+	}
+}

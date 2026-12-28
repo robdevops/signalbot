@@ -455,10 +455,12 @@ func (c *Client) pressed(a *action) []bot.Received {
 	if !ok {
 		return nil
 	}
-	if c.nameOf(a.User.ID) == "" {
-		c.learnName(a.User.ID, a.User.Name) // their handle, until their name is known
-	}
 	c.learnHandle(a.User.ID, a.User.Name, false)
+	by := c.person(a.User.ID)
+	if by.Name == "" { // their username, this once: their name is known by the next
+		by.Name = txt.SafeName(a.User.Name)
+		c.namesLater([]string{a.User.ID})
+	}
 	if thread == msgTS {
 		thread = ""
 	}
@@ -468,7 +470,7 @@ func (c *Client) pressed(a *action) []bot.Received {
 			go c.ephemeral(channel, thread, user, text)
 		}
 	}
-	return []bot.Received{bot.Pressed{Press: feature.Press{Chat: ch, By: c.person(user), Sent: tsInt(msgTS), Data: a.Actions[0].Value, Pass: pass}, Answer: answer}}
+	return []bot.Received{bot.Pressed{Press: feature.Press{Chat: ch, By: by, Sent: tsInt(msgTS), Data: a.Actions[0].Value, Pass: pass}, Answer: answer}}
 }
 
 // command is a slash command as the core gets it: a message "/name args"
@@ -880,14 +882,17 @@ func (c *Client) seenGroups(user string, admin bool) []feature.Group {
 // slackID is a Slack user, channel, team or file ID.
 var slackID = regexp.MustCompile(`\b[UWCDGTBF][A-Z0-9]{8,}\b`)
 
-// Redact replaces each name the bot has seen with "redacted", as a whole
-// word ignoring capitals, longest first, and every Slack ID. It is for
-// text the bot logs but doesn't control.
+// Redact replaces each name and username the bot has seen with
+// "redacted", as a whole word ignoring capitals, longest first, and every
+// Slack ID. It is for text the bot logs but doesn't control.
 func (c *Client) Redact(s string) string {
 	c.mu.Lock()
 	var names []string
 	for _, n := range c.people {
 		names = append(names, strings.Fields(n)...)
+	}
+	for _, h := range c.handles {
+		names = append(names, h)
 	}
 	c.mu.Unlock()
 	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })

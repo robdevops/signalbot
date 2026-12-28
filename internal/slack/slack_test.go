@@ -1085,6 +1085,10 @@ func TestRedact(t *testing.T) {
 	if got := c.Redact("alice said hi to UBOB00001 in C0CHANNEL1"); got != "redacted said hi to redacted in redacted" {
 		t.Fatalf("got %q", got)
 	}
+	c.learnHandle(alice, "alice.a-1", false) // longer than her name in it
+	if got := c.Redact("@Alice.A-1 joined"); got != "@redacted joined" {
+		t.Fatalf("a username: %q", got)
+	}
 }
 
 // Delivered takes the bot's @name out and gives the people seen in the
@@ -1582,5 +1586,20 @@ func TestSendVideo(t *testing.T) {
 	f.fail("files.completeUploadExternal", "file_upload_size_restricted")
 	if sent := c.Send(ch, "", nil, nil, 0, clips, feature.Markup{}); len(sent) != 0 {
 		t.Fatalf("alone, refused: sent %v", sent)
+	}
+}
+
+// A press by someone whose name isn't known carries their username as their
+// name, that press alone: their name is looked up for what comes next.
+func TestPressLearnsName(t *testing.T) {
+	c := connected(newFake(t).client(t))
+	press := envelope{Type: "interactive", Payload: json.RawMessage(`{"type":"block_actions","user":{"id":"` + bob + `","name":"bob.b"},"channel":{"id":"` + channel + `"},
+		"container":{"message_ts":"1700000100.000001"},"actions":[{"value":"x"}]}`)}
+	if by := c.events(press)[0].(bot.Pressed).Press.By; by.Name != "bob.b" || by.Handle != "bob.b" {
+		t.Fatalf("pressed by %+v", by)
+	}
+	waitFor(t, "the name", func() bool { return c.nameOf(bob) == "Bob B" })
+	if by := c.events(press)[0].(bot.Pressed).Press.By; by.Name != "Bob B" {
+		t.Fatalf("pressed again by %+v", by)
 	}
 }

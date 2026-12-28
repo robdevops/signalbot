@@ -629,6 +629,10 @@ func TestRedact(t *testing.T) {
 	if got := c.Redact("Alice's id 1111111 in -1001234567890 says hi"); got != "redacted's id redacted in redacted says hi" {
 		t.Fatalf("got %q", got)
 	}
+	c.handles["1111111"] = "alice_a"
+	if got := c.Redact("@Alice_A joined"); got != "@redacted joined" {
+		t.Fatalf("a username: %q", got)
+	}
 }
 
 // A delivered message in a group needs its sender still there; its members

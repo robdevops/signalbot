@@ -306,3 +306,24 @@ func TestAccountFlagNamesTheAccount(t *testing.T) {
 		}
 	}
 }
+
+// A name someone gave themselves, or a group, can't add lines or columns
+// to a listing, or send the terminal its codes.
+func TestNamesAreCleaned(t *testing.T) {
+	d := newDaemon(t, "unix", func(method string, params json.RawMessage) (any, bool) {
+		if method == "listGroups" {
+			return []any{map[string]any{"id": "Z3Jv", "name": "Spam\nperson\tx", "isBlocked": true}}, true
+		}
+		return []any{
+			map[string]any{"uuid": "3f9a", "profile": map[string]any{"givenName": "Eve\n3f9b\t+1555\tBob", "familyName": "\x1b[2J\u009b\u202e👩\u200d🚀"}},
+			map[string]any{"uuid": "3f9c", "name": "\u200b\n"},
+		}, true
+	})
+	eve := "Eve 3f9b +1555 Bob [2J 👩\u200d🚀"
+	if _, out, _ := runCmd(t, d.addr, "contacts"); out != "3f9a\t-\t"+eve+"\n3f9c\t-\t(no name)\n" {
+		t.Errorf("contacts %q", out)
+	}
+	if _, out, _ := runCmd(t, d.addr, "blocked"); out != "person\t3f9a\t"+eve+"\nperson\t3f9c\t(no name)\ngroup\tgroup:Z3Jv\tSpam person x\n" {
+		t.Errorf("blocked %q", out)
+	}
+}

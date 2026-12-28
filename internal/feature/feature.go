@@ -666,8 +666,8 @@ type Host interface {
 	// Usage is what the model has cost in chat today, and with key the API
 	// key's own totals too, when the API reports them (OpenRouter's).
 	Usage(ctx context.Context, chat Chat, key bool) Usage
-	// Redact replaces every name and ID of anyone but the bot in text with
-	// "redacted", for logging text the bot doesn't control.
+	// Redact replaces every name, username and ID of anyone but the bot in
+	// text with "redacted", for logging text the bot doesn't control.
 	Redact(text string) string
 	// Go runs fn for as long as the bot runs: its ctx ends when the bot
 	// stops, which then waits for fn to return.
