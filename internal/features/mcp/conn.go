@@ -83,7 +83,7 @@ type stdioConn struct {
 
 	nextID  atomic.Int64
 	mu      sync.Mutex // guards stdin, pending, done, stop, life, serve, serving and the stderr counts
-	stdin   io.WriteCloser
+	stdin   *stdin     // nil while no process runs
 	pending map[int64]chan rpcMsg
 	done    chan struct{}   // closed when the current process exits
 	stop    func()          // stops the current process, as the end of life does
@@ -163,7 +163,8 @@ func (c *stdioConn) start(ctx context.Context) error {
 	done, exited := make(chan struct{}), make(chan struct{})
 	run, stop := context.WithCancel(ctx) // this process's
 	c.mu.Lock()
-	c.stdin, c.pending, c.done, c.stop, c.life = stdin, map[int64]chan rpcMsg{}, done, stop, ctx
+	c.stdin, c.pending, c.done, c.stop, c.life = newStdin(run), map[int64]chan rpcMsg{}, done, stop, ctx
+	go c.stdin.send(c.name, stdin, stop)
 	c.mu.Unlock()
 
 	go c.readStderr(errR)
@@ -210,6 +211,64 @@ func (c *stdioConn) start(ctx context.Context) error {
 		close(done)
 	}()
 	return nil
+}
+
+// halt stops the current process, if one was ever started.
+func (c *stdioConn) halt() {
+	c.mu.Lock()
+	stop := c.stop
+	c.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+}
+
+// stdin is one process's standard input. One goroutine writes to it (send),
+// so lines are never mixed, and a caller that gives up on a full pipe leaves
+// no part of a line behind, nor a goroutine.
+type stdin struct {
+	run   context.Context // ends when the process is stopped or exits
+	lines chan []byte     // unbuffered: each is taken when the one before is written
+	notes chan []byte     // cancels, which nobody waits for
+	wait  time.Duration   // writeTimeout, as it was made
+}
+
+// maxNotes caps the cancels waiting for a server to read; past it they are
+// left out, as MCP lets them be.
+const maxNotes = 64
+
+func newStdin(run context.Context) *stdin {
+	return &stdin{run: run, lines: make(chan []byte), notes: make(chan []byte, maxNotes), wait: writeTimeout}
+}
+
+// writeTimeout is how long a server has to read a line before it is taken
+// for hung; tests shorten it.
+var writeTimeout = callTimeout
+
+// send writes the lines to w, each whole, until the process ends. A server
+// that doesn't read one within writeTimeout, or can't be written to, is stopped
+// with stop, which closes w and so ends the write: part of a line may be
+// written, so nothing could follow it.
+func (in *stdin) send(name string, w io.Writer, stop func()) {
+	for {
+		var line []byte
+		select {
+		case <-in.run.Done():
+			return
+		case line = <-in.lines:
+		case line = <-in.notes:
+		}
+		hung := time.AfterFunc(in.wait, func() {
+			logx.Warnf("MCP server %s didn't read what it was sent for %s, so it is stopped", name, in.wait)
+			stop()
+		})
+		_, err := w.Write(line)
+		hung.Stop()
+		if err != nil {
+			stop()
+			return
+		}
+	}
 }
 
 // lineLimit is the longest line the server may write: maxLine, and for an
@@ -360,10 +419,7 @@ func (c *stdioConn) supervise(ctx context.Context) {
 		cancel()
 		if err != nil {
 			logx.Warnf("MCP server %s failed to initialize, so it is stopped: %s", c.name, describe(err, c.prefix != ""))
-			c.mu.Lock()
-			stop := c.stop
-			c.mu.Unlock()
-			stop()
+			c.halt()
 			continue // once it has exited
 		}
 		backoff = restartDelay
@@ -385,10 +441,10 @@ func (c *stdioConn) dispatch(line []byte) {
 		// may, sampling; refuse the rest.
 		switch {
 		case m.Method == "ping":
-			c.write(rpcMsg{JSONRPC: "2.0", ID: m.ID, Result: json.RawMessage(`{}`)})
+			c.write(context.Background(), rpcMsg{JSONRPC: "2.0", ID: m.ID, Result: json.RawMessage(`{}`)})
 		case m.Method == "sampling/createMessage" && c.request(m.ID, line):
 		default:
-			c.write(rpcMsg{JSONRPC: "2.0", ID: m.ID, Error: &rpcError{Code: -32601, Message: "method not supported"}})
+			c.write(context.Background(), rpcMsg{JSONRPC: "2.0", ID: m.ID, Error: &rpcError{Code: -32601, Message: "method not supported"}})
 		}
 	case m.hasID():
 		id, ok := m.number()
@@ -465,7 +521,7 @@ func (c *stdioConn) request(id json.RawMessage, line []byte) bool {
 	}
 	if c.serving != nil {
 		c.mu.Unlock()
-		c.write(rpcMsg{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32000, Message: "busy: one request at a time"}})
+		c.write(life, rpcMsg{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32000, Message: "busy: one request at a time"}})
 		return true
 	}
 	ctx, cancel := context.WithCancel(life)
@@ -491,24 +547,48 @@ func (c *stdioConn) request(id json.RawMessage, line []byte) bool {
 		same := c.done == proc
 		c.mu.Unlock()
 		if same && ctx.Err() == nil { // a cancelled request gets no answer, as MCP says
-			c.write(reply)
+			c.write(ctx, reply)
 		}
 	}()
 	return true
 }
 
-func (c *stdioConn) write(m rpcMsg) error {
-	data, err := json.Marshal(m)
+// write hands m to the process's stdin, once the lines before it are
+// written. It waits for that until ctx ends or the process does.
+func (c *stdioConn) write(ctx context.Context, m rpcMsg) error {
+	line, err := json.Marshal(m)
 	if err != nil {
 		return err
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.stdin == nil {
+	in := c.stdin
+	c.mu.Unlock()
+	if in == nil {
 		return errNotRunning
 	}
-	_, err = c.stdin.Write(append(data, '\n'))
-	return err
+	select {
+	case in.lines <- append(line, '\n'):
+		return nil
+	case <-in.run.Done():
+		return errNotRunning
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// cancel tells the server the bot no longer waits for its request id. It
+// never blocks: one that can't be told now isn't.
+func (c *stdioConn) cancel(id int64) {
+	line, err := json.Marshal(rpcMsg{JSONRPC: "2.0", Method: "notifications/cancelled", Params: cancelled{RequestID: id}})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil || c.stdin == nil {
+		return
+	}
+	select {
+	case c.stdin.notes <- append(line, '\n'):
+	default:
+	}
 }
 
 func (c *stdioConn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
@@ -522,7 +602,7 @@ func (c *stdioConn) call(ctx context.Context, method string, params any) (json.R
 	c.pending[id] = ch
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
-	if err := c.write(rpcMsg{JSONRPC: "2.0", ID: idOf(id), Method: method, Params: params}); err != nil {
+	if err := c.write(ctx, rpcMsg{JSONRPC: "2.0", ID: idOf(id), Method: method, Params: params}); err != nil {
 		return nil, err
 	}
 	select {
@@ -536,7 +616,7 @@ func (c *stdioConn) call(ctx context.Context, method string, params any) (json.R
 		return m.Result, nil
 	case <-ctx.Done():
 		if method != "initialize" { // which MCP says is never cancelled
-			c.write(rpcMsg{JSONRPC: "2.0", Method: "notifications/cancelled", Params: cancelled{RequestID: id}})
+			c.cancel(id)
 		}
 		return nil, ctx.Err()
 	}
@@ -548,8 +628,8 @@ type cancelled struct {
 	RequestID int64 `json:"requestId"`
 }
 
-func (c *stdioConn) notify(_ context.Context, method string, params any) error {
-	return c.write(rpcMsg{JSONRPC: "2.0", Method: method, Params: params})
+func (c *stdioConn) notify(ctx context.Context, method string, params any) error {
+	return c.write(ctx, rpcMsg{JSONRPC: "2.0", Method: method, Params: params})
 }
 
 // --- Streamable HTTP ------------------------------------------------------

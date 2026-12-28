@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -590,8 +591,9 @@ func TestChatCommandsToolsOff(t *testing.T) {
 }
 
 // TestHelperProcess is not a real test: run as a subprocess with
-// MCP_HELPER=1, it is a stdio MCP server with two tools. env reports what the
-// process can see; exit makes it quit after answering. If the file
+// MCP_HELPER=1, it is a stdio MCP server with three tools. env reports what
+// the process can see; exit makes it quit after answering, and deaf makes it
+// hang then, deaf to its stdin. If the file
 // MCP_HANG names exists, it removes it and hangs, deaf to its stdin.
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("MCP_HELPER") != "1" {
@@ -601,6 +603,7 @@ func TestHelperProcess(t *testing.T) {
 		time.Sleep(time.Hour)
 	}
 	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
 		var req struct {
 			ID     *int64 `json:"id"`
@@ -619,14 +622,17 @@ func TestHelperProcess(t *testing.T) {
 			fmt.Fprintln(os.Stderr, "loaded Alice's notes")
 			result = `{"protocolVersion":"` + protocol + `","capabilities":{"tools":{}},"serverInfo":{"name":"helper","version":"1"},"instructions":"Local files."}`
 		case "tools/list":
-			result = `{"tools":[{"name":"env"},{"name":"exit"}]}`
+			result = `{"tools":[{"name":"env"},{"name":"exit"},{"name":"deaf"}]}`
 		case "tools/call":
 			text, _ := json.Marshal("key=" + os.Getenv("MODEL_API_KEY") + " marker=" + os.Getenv("MCP_HELPER"))
 			result = `{"content":[{"type":"text","text":` + string(text) + `}]}`
 		}
 		fmt.Printf(`{"jsonrpc":"2.0","id":%d,"result":%s}`+"\n", *req.ID, result)
-		if req.Params.Name == "exit" {
+		switch req.Params.Name {
+		case "exit":
 			os.Exit(0)
+		case "deaf":
+			time.Sleep(time.Hour)
 		}
 	}
 	os.Exit(0)
@@ -682,7 +688,7 @@ func TestStdio(t *testing.T) {
 }
 
 // A server that hangs when restarted, never initializing, is stopped and
-// started again.
+// started again, also with its stdin full of unread calls.
 func TestStdioHungRestart(t *testing.T) {
 	defer func(r, i time.Duration) { restartDelay, initTimeout = r, i }(restartDelay, initTimeout)
 	restartDelay, initTimeout = 10*time.Millisecond, 2*time.Second
@@ -707,7 +713,7 @@ func TestStdioHungRestart(t *testing.T) {
 	ts["local__exit"].Run(ctx, "{}")
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		cctx, cancel := context.WithTimeout(ctx, time.Second) // the hung one never answers
-		out, _, err := ts["local__env"].Run(cctx, "{}")
+		out, _, err := ts["local__env"].Run(cctx, bigArgs)
 		cancel()
 		if err == nil && out == "key= marker=1" {
 			break
@@ -721,6 +727,102 @@ func TestStdioHungRestart(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "MCP server local failed to initialize, so it is stopped: ") {
 		t.Fatalf("logs:\n%s", log.String())
+	}
+}
+
+// bigArgs are arguments larger than a pipe holds.
+var bigArgs = `{"pad":"` + strings.Repeat("x", 100<<10) + `"}`
+
+// A server that hangs after a normal start, its stdin full, is stopped and
+// started again, and until then calls to it end with their ctx.
+func TestStdioDeaf(t *testing.T) {
+	defer func(r, w time.Duration) { restartDelay, writeTimeout = r, w }(restartDelay, writeTimeout)
+	restartDelay, writeTimeout = 10*time.Millisecond, 2*time.Second
+	var log logx.Buffer
+	defer logx.SetOutput(&log, &log, true)()
+	ctx := context.Background()
+	self, _ := json.Marshal(os.Args[0])
+	h := featuretest.New()
+	h.Bot.Model = "x/test-model"
+	h.Settings["MCP_CONFIG"] = writeConfig(t, `{"mcpServers":{"local":{"command":`+string(self)+
+		`,"args":["-test.run=^TestHelperProcess$"],"env":{"MCP_HELPER":"1"}}}}`)
+	if err := Register(h); err != nil {
+		t.Fatal(err)
+	}
+	defer h.Stop()
+	ts := tools(h)
+	ts["local__deaf"].Run(ctx, "{}")
+	for deadline := time.Now().Add(20 * time.Second); ; {
+		cctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		began := time.Now()
+		out, _, err := ts["local__env"].Run(cctx, bigArgs)
+		cancel()
+		if took := time.Since(began); took > 1500*time.Millisecond {
+			t.Fatalf("a call took %s, past its ctx", took)
+		}
+		if err == nil && out == "key= marker=1" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not restarted: %q, %v; logs:\n%s", out, err, log.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(log.String(), "MCP server local didn't read what it was sent for 2s, so it is stopped") {
+		t.Fatalf("logs:\n%s", log.String())
+	}
+}
+
+// Calls made at once, some given up on while the server is slow to read,
+// leave only whole lines on its stdin; while it reads nothing, more given up
+// on leave no goroutine behind and don't hold up a stop.
+func TestStdinWholeLines(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	run, stop := context.WithCancel(context.Background())
+	defer stop()
+	c := &stdioConn{name: "slow", stdin: newStdin(run), pending: map[int64]chan rpcMsg{}}
+	sent := make(chan struct{})
+	go func() { c.stdin.send("slow", w, stop); close(sent) }()
+	giveUp := func(n int) {
+		var wg sync.WaitGroup
+		for i := range n {
+			wg.Go(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(i%10)*time.Millisecond)
+				defer cancel()
+				if _, err := c.call(ctx, "tools/call", json.RawMessage(bigArgs)); !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("a call ended with %v", err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	before := runtime.NumGoroutine()
+	giveUp(200)
+	eventually(t, "the calls' goroutines to end", func() bool { return runtime.NumGoroutine() <= before })
+	read := make(chan int)
+	go func() {
+		n := 0
+		defer func() { read <- n }()
+		for br := bufio.NewReader(r); ; n++ {
+			line, err := br.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			if !json.Valid(line) {
+				t.Errorf("a broken line of %d bytes", len(line))
+			}
+		}
+	}()
+	giveUp(200)
+	stop()
+	<-sent
+	w.Close()
+	if n := <-read; n < 2 {
+		t.Errorf("%d lines read", n)
 	}
 }
 
@@ -758,8 +860,8 @@ func TestInstructions(t *testing.T) {
 // A local server that exits is restarted after a second at first, and has
 // 30s to initialize.
 func TestRestartDelay(t *testing.T) {
-	if restartDelay != time.Second || initTimeout != 30*time.Second {
-		t.Fatalf("restart delay %v, time to initialize %v", restartDelay, initTimeout)
+	if restartDelay != time.Second || initTimeout != 30*time.Second || writeTimeout != 30*time.Second {
+		t.Fatalf("restart delay %v, time to initialize %v, to read a line %v", restartDelay, initTimeout, writeTimeout)
 	}
 }
 
