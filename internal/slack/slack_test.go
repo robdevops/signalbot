@@ -1085,6 +1085,10 @@ func TestRedact(t *testing.T) {
 	if got := c.Redact("alice said hi to UBOB00001 in C0CHANNEL1"); got != "redacted said hi to redacted in redacted" {
 		t.Fatalf("got %q", got)
 	}
+	c.learnHandle(alice, "alice.a-1", false) // longer than her name in it
+	if got := c.Redact("@Alice.A-1 joined"); got != "@redacted joined" {
+		t.Fatalf("a username: %q", got)
+	}
 }
 
 // Delivered takes the bot's @name out and gives the people seen in the

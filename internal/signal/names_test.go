@@ -243,7 +243,9 @@ func TestRedact(t *testing.T) {
 	c.names.learn(rankedName{"Bob", rankSeen}, bobID, "")
 	c.names.learn(rankedName{"José", rankGiven}, "u-j", "")
 	c.names.learn(rankedName{"Botty", rankGiven}, botID, "")
+	c.names.usernames = map[string]string{aliceID: "alice.20", bobID: "b", botID: "botty.01"}
 	for in, want := range map[string]string{
+		"Alice.20 joined botty.01, plan b":  "redacted joined botty.01, plan b",
 		"Alice's file":                      "redacted's file",
 		"alice smith asked; ALICE agreed":   "redacted asked; redacted agreed",
 		"Malice and Bobby stay":             "Malice and Bobby stay",

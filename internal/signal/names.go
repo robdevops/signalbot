@@ -177,7 +177,7 @@ func (c *Client) username(ids ...string) string {
 	return ""
 }
 
-// Redact replaces each name the bot knows for anyone but itself with
+// Redact replaces each name and username the bot knows for anyone but itself with
 // "redacted", as a whole word and ignoring capitals, longest first, so
 // "Alice's" becomes "redacted's"; every UUID and phone number goes too. It
 // is for text the bot logs but doesn't control, scrubbed as it passes.
@@ -193,6 +193,11 @@ func (c *Client) Redact(s string) string {
 	for id, a := range c.names.aliases {
 		if id != self && id != c.names.numbers[self] && utf8.RuneCountInString(a) >= 2 {
 			known = append(known, a)
+		}
+	}
+	for id, u := range c.names.usernames {
+		if id != self && id != c.names.numbers[self] && len(u) >= 2 {
+			known = append(known, u)
 		}
 	}
 	c.names.mu.Unlock()

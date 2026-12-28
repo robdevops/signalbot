@@ -880,7 +880,7 @@ func (c *Client) seenGroups(user string, admin bool) []feature.Group {
 // slackID is a Slack user, channel, team or file ID.
 var slackID = regexp.MustCompile(`\b[UWCDGTBF][A-Z0-9]{8,}\b`)
 
-// Redact replaces each name the bot has seen with "redacted", as a whole
+// Redact replaces each name and username the bot has seen with "redacted", as a whole
 // word ignoring capitals, longest first, and every Slack ID. It is for
 // text the bot logs but doesn't control.
 func (c *Client) Redact(s string) string {
@@ -891,6 +891,9 @@ func (c *Client) Redact(s string) string {
 	}
 	c.mu.Unlock()
 	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
+	for _, h := range c.handles {
+		names = append(names, h)
+	}
 	for _, n := range names {
 		if len([]rune(n)) >= 2 {
 			s = redactWord(s, n)
