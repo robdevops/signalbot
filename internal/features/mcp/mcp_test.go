@@ -730,6 +730,29 @@ func TestStdioHungRestart(t *testing.T) {
 	}
 }
 
+// A server that fails its first handshake is left out, and stopped at once.
+func TestStdioLeftOutIsStopped(t *testing.T) {
+	var log logx.Buffer
+	defer logx.SetOutput(&log, &log, true)()
+	ended := filepath.Join(t.TempDir(), "ended")
+	script, _ := json.Marshal(`read line; echo '{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"no"}}'; cat >/dev/null; : >"$ENDED"`)
+	file, _ := json.Marshal(ended)
+	h := featuretest.New()
+	h.Bot.Model = "x/test-model"
+	h.Settings["MCP_CONFIG"] = writeConfig(t, `{"mcpServers":{"local":{"command":"sh","args":["-c",`+string(script)+`],"env":{"ENDED":`+string(file)+`}},
+		"none":{"command":"/nonexistent/server"}}}`)
+	if err := Register(h); err != nil {
+		t.Fatal(err)
+	}
+	defer h.Stop()
+	for _, name := range []string{"local", "none"} {
+		if !strings.Contains(log.String(), "MCP server "+name+" unavailable, its tools are left out: ") {
+			t.Fatalf("logs:\n%s", log.String())
+		}
+	}
+	eventually(t, "the server's stdin to be closed", func() bool { _, err := os.Stat(ended); return err == nil })
+}
+
 // bigArgs are arguments larger than a pipe holds.
 var bigArgs = `{"pad":"` + strings.Repeat("x", 100<<10) + `"}`
 
