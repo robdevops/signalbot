@@ -276,6 +276,13 @@ func (b *Bot) Reachable(ctx context.Context, chat feature.Chat) bool {
 	return !b.closing.Load() && b.net.Reachable(ctx, chat)
 }
 
+// mayActIn reports whether the bot may change something in chat now: it may
+// post there, on its own or, in a DM, under a DM pass. It is false once the
+// bot stops, also where that began during the lookup.
+func (b *Bot) mayActIn(ctx context.Context, chat feature.Chat) bool {
+	return (b.passSends(chat) || b.Reachable(ctx, chat)) && !b.closing.Load() // a pass first: no lookup
+}
+
 // Stopping reports whether shutdown has begun.
 func (b *Bot) Stopping() bool { return b.closing.Load() }
 
@@ -459,21 +466,21 @@ func (b *Bot) React(chat feature.Chat, msg feature.Message, emoji string) {
 }
 
 // SetTimer turns on a DM's disappearing-messages timer, where its network
-// can and the bot may post.
+// can and the bot may post, if only under a DM pass.
 func (b *Bot) SetTimer(ctx context.Context, chat feature.Chat, d time.Duration) bool {
 	n, ok := b.on(chat).(TimerSetter)
-	return ok && chat.GroupID == "" && b.Reachable(ctx, chat) && n.SetTimer(ctx, chat, d)
+	return ok && chat.GroupID == "" && b.mayActIn(ctx, chat) && n.SetTimer(ctx, chat, d)
 }
 
 // Delete deletes the bot's own message in chat, where its network can and
-// the bot may post.
+// the bot may post, if only under a DM pass.
 func (b *Bot) Delete(ctx context.Context, chat feature.Chat, sent int64) (gone bool, why feature.Failure) {
 	n, ok := b.on(chat).(Deleter)
 	if !ok {
 		return false, feature.Refused
 	}
 	other := feature.Unsure
-	if b.Reachable(ctx, chat) {
+	if b.mayActIn(ctx, chat) {
 		if gone, why = n.Delete(ctx, chat, sent); gone {
 			return true, feature.Refused
 		}

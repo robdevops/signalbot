@@ -199,6 +199,40 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+// refusingNet is a network whose DM gate refuses every DM.
+type refusingNet struct{ *stubNet }
+
+func (refusingNet) Reachable(context.Context, feature.Chat) bool { return false }
+
+// A DM pass is enough for a timer and a delete, as for a post, until it ends
+// or the bot is stopping.
+func TestPassTimerAndDelete(t *testing.T) {
+	n := refusingNet{&stubNet{name: "z", caps: feature.Caps{SetTimer: true, Delete: true}}}
+	b := &Bot{net: n, cfg: &config.Config{}, ctx: context.Background()}
+	holding := true
+	b.pass.Passed = func(feature.Chat) bool { return holding }
+	try := func() (set, gone bool) {
+		chat := feature.Chat{User: "bob"}
+		gone, _ = b.Delete(context.Background(), chat, 7)
+		return b.SetTimer(context.Background(), chat, time.Hour), gone
+	}
+	if set, gone := try(); !set || !gone {
+		t.Errorf("under a pass: set %v, gone %v", set, gone)
+	}
+	holding = false
+	if set, gone := try(); set || gone {
+		t.Errorf("without a pass: set %v, gone %v", set, gone)
+	}
+	holding = true
+	b.closing.Store(true)
+	if set, gone := try(); set || gone {
+		t.Errorf("while stopping: set %v, gone %v", set, gone)
+	}
+	if got := n.got(); !slices.Equal(got, []string{"delete bob 7", "timer bob 1h0m0s"}) {
+		t.Errorf("calls %q", got)
+	}
+}
+
 // A reload reaches every network that takes one, then each feature's hook;
 // none does once the bot is stopping.
 func TestBotReload(t *testing.T) {
