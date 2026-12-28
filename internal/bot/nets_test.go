@@ -381,9 +381,48 @@ func TestJoinGivesUpOnADownNetwork(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("still waiting for a network that never came up")
 	}
-	if n := strings.Count(buf.String(), "a post dropped: its network isn't reachable"); n != 2 {
+	if n := strings.Count(buf.String(), "a post didn't go: its network isn't connected after"); n != 2 {
 		t.Fatalf("%d warnings: %q", n, buf.String())
 	}
+}
+
+// Once one post has waited in vain for a network, the next don't, each
+// holding a slot, but go as soon as it is up.
+func TestJoinWaitsOnceForADownNetwork(t *testing.T) {
+	defer func(d time.Duration) { upWait = d }(upWait)
+	upWait = 20 * time.Millisecond
+	a := &stubNet{name: "a", prefix: "a", known: make(chan struct{}), idv: "aid"}
+	z := &stubNet{name: "z", prefix: "z", known: make(chan struct{})}
+	j, ctx := Join(a, z), context.Background()
+	if j.Reachable(ctx, feature.Chat{User: "a1"}) {
+		t.Fatal("reachable while down")
+	}
+	upWait = time.Minute
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := j.Delivered(ctx, feature.Message{Chat: feature.Chat{User: "a1"}})
+		done <- ok || j.Reachable(ctx, feature.Chat{GroupID: "a2"})
+	}()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("reachable while down")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("waited again for a network that is down")
+	}
+	close(a.known)
+	if !j.Reachable(ctx, feature.Chat{User: "a1"}) {
+		t.Fatal("not reachable once up")
+	}
+	go func() { done <- j.Reachable(ctx, feature.Chat{User: "z1"}) }()
+	select {
+	case <-done:
+		t.Fatal("didn't wait for another network")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(z.known)
+	<-done
 }
 
 // groupNet is a stubNet that looks up one group directly, and knows a

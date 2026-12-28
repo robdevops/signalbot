@@ -93,7 +93,8 @@ type Reloader interface {
 // BotName and Prompt are the first network's, and Caps what any of them
 // can do: for a chat's own, ask the network that owns it (Bot.on).
 type joined struct {
-	all []Network
+	all  []Network
+	late sync.Map // each Network one post waited upWait for in vain
 }
 
 // Join is nets as one Network, for New: the network itself if there is
@@ -199,12 +200,12 @@ var upWait = 2 * time.Minute
 // Delivered and Reachable wait, in the chat's slot, for the chat's network
 // to know the bot's ID, as on one network the timers do: they start once
 // the first network is up, and a post due then on another waits for its
-// own, not dropped at once. They wait at most upWait, then drop it, so a
-// network that stays down, such as one refusing the bot's token, doesn't
-// hold slots the others need.
+// own, not dropped at once. They wait at most upWait, and once one has in
+// vain, later ones don't until the network is up, so one that stays down,
+// such as one refusing the bot's token, doesn't hold slots the others need.
 func (j *joined) Delivered(ctx context.Context, msg feature.Message) (Ready, bool) {
 	n := j.on(msg.Chat)
-	if !up(ctx, n) {
+	if !j.up(ctx, n) {
 		return Ready{}, false
 	}
 	return n.Delivered(ctx, msg)
@@ -212,7 +213,7 @@ func (j *joined) Delivered(ctx context.Context, msg feature.Message) (Ready, boo
 
 func (j *joined) Reachable(ctx context.Context, chat feature.Chat) bool {
 	n := j.on(chat)
-	return up(ctx, n) && n.Reachable(ctx, chat)
+	return j.up(ctx, n) && n.Reachable(ctx, chat)
 }
 
 // Up asks every network; the bot asks the chat's own (unreached).
@@ -220,16 +221,22 @@ func (j *joined) Up(ctx context.Context) bool {
 	return !slices.ContainsFunc(j.all, func(n Network) bool { return !n.Up(ctx) })
 }
 
-// up waits up to upWait for n to know the bot's ID, and reports whether it
-// does, logging it if not, unless ctx ended: the bot is stopping.
-func up(ctx context.Context, n Network) bool {
-	wait, cancel := context.WithTimeout(ctx, upWait)
+// up waits up to upWait for n to know the bot's ID, or only a moment if
+// that ran out before, and reports whether it does, logging it if not,
+// unless ctx ended: the bot is stopping.
+func (j *joined) up(ctx context.Context, n Network) bool {
+	limit := upWait
+	if _, late := j.late.Load(n); late {
+		limit = 10 * time.Millisecond // not none: a known ID must win over the wait's end
+	}
+	wait, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	if n.WaitID(wait) != "" {
 		return true
 	}
 	if ctx.Err() == nil {
-		logx.Ctx(ctx).Warnf("a post dropped: its network isn't reachable, not connected after %s", upWait)
+		j.late.Store(n, true)
+		logx.Ctx(ctx).Warnf("a post didn't go: its network isn't connected after %s", upWait)
 	}
 	return false
 }
