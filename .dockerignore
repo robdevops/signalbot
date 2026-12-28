@@ -5,5 +5,7 @@
 !go.sum
 !*.go
 !internal/
+!addon/
+!cmd/
 **/*_test.go
 **/testdata/
