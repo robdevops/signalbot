@@ -1244,6 +1244,57 @@ func TestOutboxTroubleEnds(t *testing.T) {
 	})
 }
 
+// Once the addon's lease ends while a post waits, those behind it are given
+// up with it, unsent; a change of buttons alone, which needs none, is made.
+func TestOutboxLeaseEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, everything)
+		o.only = map[string]bool{"press": true}
+		o.h.Bot.Caps = feature.Caps{Keyboard: true, Buttons: true}
+		row := [][]ext.Button{{{Label: "Go", Data: "1"}}}
+		o.read(t, ext.Op{ID: "q", Op: "post", Chat: o.chat, Text: "q", Buttons: row, OnPress: "press"})
+		o.run(0)
+		o.answer = func(feature.Post) string { return "down" }
+		o.read(t, o.keyed("1"), o.keyed("2"),
+			ext.Op{ID: "t", Op: "typing", Chat: o.chat},
+			ext.Op{ID: "b", Op: "buttons", Chat: o.chat, Post: "q", Buttons: row},
+			o.keyed("3"))
+		o.run(0)
+		o.answer = nil // the network is back
+		o.mu.Lock()
+		delete(o.leases, o.chat)
+		o.mu.Unlock()
+		if got := o.run(time.Minute); !slices.Equal(got, []string{"q"}) {
+			t.Fatalf("without a lease %q", got)
+		}
+		if chats, _ := o.h.Typings(); len(chats) != 0 || len(o.sending) != 0 || len(o.waiting) != 0 {
+			t.Fatalf("typing in %v, sending %v, waiting %v", chats, o.sending, o.waiting)
+		}
+		if s := o.log.String(); strings.Count(s, "posts dropped") != 3 || strings.Contains(s, " 0 posts") {
+			t.Fatalf("log %q", s)
+		}
+	})
+}
+
+// A reaction waiting for its post, which goes as the bot stops, isn't
+// counted as made: it is read again after the restart.
+func TestOutboxReactStopping(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, everything)
+		o.read(t, o.keyed("1"), ext.Op{ID: "r", Op: "react", Chat: o.chat, Post: "1", Emoji: "👍"})
+		o.h.Closing = true
+		o.run(0)
+		if !o.done["1"] || o.done["r"] || len(o.h.Reactions()) != 0 {
+			t.Fatalf("done %v, %d reactions", o.done, len(o.h.Reactions()))
+		}
+		o.h.Closing = false // it isn't stopping after all
+		o.run(2 * maxDownRetry)
+		if !o.done["r"] || len(o.h.Reactions()) != 1 || len(o.waiting) != 0 {
+			t.Fatalf("done %v, %d reactions", o.done, len(o.h.Reactions()))
+		}
+	})
+}
+
 // Posts read but not sent when the bot restarts are read and sent again,
 // within the rate they were already counted against; where the addon's
 // lease has ended meanwhile, one waiting is given up.

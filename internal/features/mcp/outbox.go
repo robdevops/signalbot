@@ -627,6 +627,10 @@ func (a *addon) mail(id string, out *outgoing) (why string) {
 	case out.buttons:
 		return a.mailButtons(id, out)
 	case out.react:
+		if a.host.Stopping() { // it wouldn't go: read again after the restart
+			a.again(id, out, true)
+			return ""
+		}
 		why = a.doReact(out.editOp)
 		a.sent(a.logFor(out.Chat), out, true)
 		a.mailNext(id)
@@ -752,7 +756,8 @@ func (a *addon) answered(id string, ok bool) {
 }
 
 // mailNext mails the next post held for the chat whose pseudonym is id, if
-// one is.
+// one is and it may still go there (retry). A buttons and a react op check
+// that themselves, as buttons alone may change without a lease.
 func (a *addon) mailNext(id string) {
 	a.mu.Lock()
 	held := a.waiting[id]
@@ -763,8 +768,13 @@ func (a *addon) mailNext(id string) {
 		a.waiting[id] = held[1:]
 	}
 	a.mu.Unlock()
-	if len(held) > 0 {
-		a.mailLate(id, held[0])
+	if len(held) == 0 {
+		return
+	}
+	if out := held[0]; out.buttons || out.react {
+		a.mailLate(id, out)
+	} else {
+		a.retry(id, out)
 	}
 }
 
@@ -836,8 +846,8 @@ func (a *addon) again(id string, out *outgoing, down bool) bool {
 	return true
 }
 
-// retry mails out again, which again kept, if it may still go there
-// (maySend); otherwise it is given up, and the next goes.
+// retry mails out, which waited, if it may still go there (maySend);
+// otherwise it is given up, and the next goes.
 func (a *addon) retry(id string, out *outgoing) {
 	if a.maySend(id, out, a.now()) {
 		a.mailLate(id, out)
@@ -846,7 +856,7 @@ func (a *addon) retry(id string, out *outgoing) {
 	if out.offer != nil {
 		a.postDone(out.offer)
 	}
-	if out.report != "" { // an edit's: a post with one is tried once
+	if out.report != "" {
 		a.report(ext.Report{Op: out.ops[0], Chat: id, Reason: ext.ReportFailed}, out.Chat, out.report, nil)
 	}
 	a.sent(a.logFor(out.Chat), out, false)
@@ -930,7 +940,7 @@ func (a *addon) sent(log logx.L, out *outgoing, ok bool) {
 	settled := len(a.sending) == 0
 	a.mu.Unlock()
 	a.changed()
-	if !ok && out.report == "" { // else the addon is told
+	if !ok && out.report == "" && !out.typing { // with a report, the addon is told
 		log.Warnf("addon %s: %d posts dropped: not sent after %d tries", a.server, len(out.ops), max(out.tries, 1))
 	}
 	if settled {
