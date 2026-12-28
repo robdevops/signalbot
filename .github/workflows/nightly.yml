@@ -51,7 +51,7 @@ jobs:
             mkdir "$dir"
             GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$dir/signalbot" .
             GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "$dir/signalctl" ./cmd/signalctl
-            cp LICENSE README.md signalbot.service "$dir/"
+            cp LICENSE README.md signalbot.service signalbot@.service "$dir/"
             tar -czf "dist/$dir.tar.gz" "$dir"
           done
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
