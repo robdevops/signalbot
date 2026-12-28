@@ -3,7 +3,6 @@ package slack
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -17,6 +16,7 @@ import (
 const (
 	wavHead = 44              // the size of a WAV file's header
 	wavMost = 2 * time.Minute // the longest clip made one, about 11 MB
+	maxRate = 192000          // the most samples a second: the clip's header is an addon's, and memory is set aside by it
 )
 
 // wav is the Ogg Vorbis clip b as a WAV file of 16-bit sound, its channels
@@ -40,8 +40,8 @@ func wav(b []byte) (out []byte, err error) {
 		return nil, err
 	}
 	rate, chans := r.SampleRate(), r.Channels()
-	if rate < 1 || chans < 1 {
-		return nil, errors.New("ogg: no sound")
+	if rate < 1 || rate > maxRate || chans < 1 {
+		return nil, fmt.Errorf("ogg: no sound: a rate of %d, %d channels", rate, chans)
 	}
 	most := wavHead + 2*int((wavMost+time.Second).Seconds())*rate // its pages may hold more than they say
 	out = make([]byte, wavHead, wavHead+2*int(d.Seconds()*float64(rate)+1))

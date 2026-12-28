@@ -1,9 +1,11 @@
 package slack
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/binary"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -50,4 +52,36 @@ func TestWAV(t *testing.T) {
 		b[i] ^= 0x55
 		wav(b)
 	}
+}
+
+// A clip whose header claims a rate no sound has is refused, before a
+// buffer for two minutes of it, a terabyte, ends the process.
+func TestWAVRate(t *testing.T) {
+	b := append([]byte(nil), left...)
+	const rate = math.MaxInt32
+	binary.LittleEndian.PutUint32(b[40:], rate)
+	last := bytes.LastIndex(b, []byte("OggS"))
+	binary.LittleEndian.PutUint64(b[last+6:], 119*rate)
+	seal(b[:bytes.Index(b[1:], []byte("OggS"))+1])
+	seal(b[last:])
+	if w, err := wav(b); err == nil || !strings.Contains(err.Error(), "rate") {
+		t.Fatalf("%d bytes, %v", len(w), err)
+	}
+}
+
+// seal sets the checksum of an Ogg page, changed.
+func seal(page []byte) {
+	clear(page[22:26])
+	var sum uint32
+	for _, c := range page {
+		sum ^= uint32(c) << 24
+		for range 8 {
+			if sum>>31 != 0 {
+				sum = sum<<1 ^ 0x04c11db7
+			} else {
+				sum <<= 1
+			}
+		}
+	}
+	binary.LittleEndian.PutUint32(page[22:], sum)
 }
