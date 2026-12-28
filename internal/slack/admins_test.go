@@ -193,11 +193,14 @@ func TestDMReactionsAndPresses(t *testing.T) {
 	if len(react("D0ALICEDM1")) != 0 || len(press("D0ALICEDM1")) != 0 {
 		t.Fatal("handed on without a verdict")
 	}
-	if len(react(channel)) != 1 || len(press(channel)) != 1 {
-		t.Fatal("a channel's dropped")
+	if len(react(channel)) != 1 {
+		t.Fatal("a channel's reaction dropped")
 	}
 	if len(f.callsTo("users.info")) != 0 {
 		t.Fatal("asked users.info on the reader")
+	}
+	if len(press(channel)) != 1 { // looks her name up, in the background
+		t.Fatal("a channel's press dropped")
 	}
 	if got := load(t, c.events(dmFrom(alice, 1))); got != "hi" {
 		t.Fatalf("DM: %s", got)
