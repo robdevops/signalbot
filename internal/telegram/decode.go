@@ -929,9 +929,10 @@ func (c *Client) Groups(ctx context.Context, user string) ([]feature.Group, erro
 // group's negative.
 var telegramID = regexp.MustCompile(`-?\b\d{6,}\b`)
 
-// Redact replaces each name and username the bot has seen with "redacted", as a whole
-// word ignoring capitals, longest first, and every number long enough to
-// be a Telegram ID. It is for text the bot logs but doesn't control.
+// Redact replaces each name and username the bot has seen with
+// "redacted", as a whole word ignoring capitals, longest first, and every
+// number long enough to be a Telegram ID. It is for text the bot logs but
+// doesn't control.
 func (c *Client) Redact(s string) string {
 	c.mu.Lock()
 	var names []string

@@ -791,9 +791,10 @@ func (c *Client) Reachable(ctx context.Context, chat feature.Chat) bool {
 // discordID is a Discord ID: a number of 17 digits or more.
 var discordID = regexp.MustCompile(`\b\d{17,20}\b`)
 
-// Redact replaces each name and username the bot has seen with "redacted", as a whole
-// word ignoring capitals, longest first, and every number long enough to
-// be a Discord ID. It is for text the bot logs but doesn't control.
+// Redact replaces each name and username the bot has seen with
+// "redacted", as a whole word ignoring capitals, longest first, and every
+// number long enough to be a Discord ID. It is for text the bot logs but
+// doesn't control.
 func (c *Client) Redact(s string) string {
 	c.mu.Lock()
 	var names []string
