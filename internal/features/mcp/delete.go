@@ -14,24 +14,23 @@ import (
 func (a *addon) delete(o ext.Op) (why string) {
 	now := a.now()
 	a.mu.Lock()
-	l, leased := a.leases[o.Chat]
-	leased = leased && now.Before(l.Expires)
+	chat, leased := a.changeable(o, now)
 	_, known := a.posted[o.Post]
 	known = known || a.sending[o.Post]
 	a.mu.Unlock()
 	switch {
 	case !a.cfg.Post:
 		return "deletes not allowed: they need post"
-	case !leased || !a.allows(l.Chat):
+	case !leased || !a.allows(chat):
 		return "for a chat without a lease"
 	case o.Post == "":
 		return "malformed deletes"
 	case !known:
 		return "deletes of an unknown post"
-	case a.host == nil || !a.host.Net(l.Chat).Caps.Delete:
+	case a.host == nil || !a.host.Net(chat).Caps.Delete:
 		return "deletes where the network can't"
 	}
-	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, ops: []string{o.ID}, del: o.Post, editOp: o})
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat}, ops: []string{o.ID}, del: o.Post, editOp: o})
 	return ""
 }
 

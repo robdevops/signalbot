@@ -102,6 +102,20 @@ func (a *addon) trimEditable(now time.Time) {
 	}
 }
 
+// changeable is the chat of o, an edit or a delete op, and whether it may
+// be queued there: the addon holds a lease on it, or o's post is still being
+// sent there under a DM pass offered, and gives the lease once it goes.
+// a.mu is held.
+func (a *addon) changeable(o ext.Op, now time.Time) (feature.Chat, bool) {
+	if l, ok := a.leases[o.Chat]; ok && now.Before(l.Expires) {
+		return l.Chat, true
+	}
+	if of := a.offers[o.Chat]; of != nil && a.sending[o.Post] {
+		return of.dm, true
+	}
+	return feature.Chat{}, false
+}
+
 // edit does an edit op (apply holds one for a post dropped and waiting
 // to be posted again until it is sent): it is queued in its chat after
 // the addon's posts there read before it, and made when its turn comes
@@ -113,19 +127,18 @@ func (a *addon) edit(o ext.Op) (why string) {
 	}
 	now := a.now()
 	a.mu.Lock()
-	l, leased := a.leases[o.Chat]
-	leased = leased && now.Before(l.Expires)
+	chat, leased := a.changeable(o, now)
 	_, known := a.editables[o.Post]
 	pending := o.Post != "" && a.sending[o.Post]
 	a.mu.Unlock()
 	text := ""
 	if leased {
-		text = txt.Clamp(a.fill(l.Chat, strings.TrimSpace(o.Text)), maxAnswer)
+		text = txt.Clamp(a.fill(chat, strings.TrimSpace(o.Text)), maxAnswer)
 	}
 	switch {
 	case !a.cfg.Post:
 		why = "edits not allowed: they need post"
-	case !leased || !a.allows(l.Chat):
+	case !leased || !a.allows(chat):
 		why = "for a chat without a lease"
 	case o.Post == "":
 		why = "malformed edits"
@@ -140,11 +153,11 @@ func (a *addon) edit(o ext.Op) (why string) {
 			if chatPseudonym.MatchString(o.Chat) {
 				r.Chat = o.Chat
 			}
-			a.report(r, l.Chat, o.Report, nil)
+			a.report(r, chat, o.Report, nil)
 		}
 		return why
 	}
-	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat, Text: text}, ops: []string{o.ID}, edit: o.Post, editOp: o, report: o.Report})
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat, Text: text}, ops: []string{o.ID}, edit: o.Post, editOp: o, report: o.Report})
 	return ""
 }
 
