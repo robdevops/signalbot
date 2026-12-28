@@ -28,6 +28,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const usage = `usage: signalctl [-account <number or ACI>] <command>
@@ -151,7 +152,15 @@ type person struct {
 
 // name is the contact's name, or its profile's, or "(no name)".
 func (p person) name() string {
-	return cmp.Or(p.Name, p.GivenName, strings.TrimSpace(p.Profile.GivenName+" "+p.Profile.FamilyName), "(no name)")
+	return cmp.Or(clean(p.Name), clean(p.GivenName), clean(p.Profile.GivenName+" "+p.Profile.FamilyName), "(no name)")
+}
+
+// clean is a name, which anyone can set, safe to print on one line: control
+// and other invisible characters, but the one that joins emoji, are spaces.
+func clean(name string) string {
+	return strings.Join(strings.FieldsFunc(name, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) && r != '\u200d'
+	}), " ")
 }
 
 // contacts lists the account's contacts, one per line: the ACI (or the
@@ -224,7 +233,7 @@ func blocked(addr string, out io.Writer) error {
 	}
 	for _, g := range groups {
 		if g.IsBlocked {
-			fmt.Fprintf(out, "group\tgroup:%s\t%s\n", g.ID, cmp.Or(g.Name, "(no name)"))
+			fmt.Fprintf(out, "group\tgroup:%s\t%s\n", g.ID, cmp.Or(clean(g.Name), "(no name)"))
 		}
 	}
 	return nil
