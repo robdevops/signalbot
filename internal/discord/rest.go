@@ -180,6 +180,10 @@ func (c *Client) attempt(ctx context.Context, method, path, ctype string, body [
 			RetryAfter float64 `json:"retry_after"`
 		}
 		json.Unmarshal(data, &rl)
+		if rl.RetryAfter <= 0 { // the front end's 429, not JSON: its header, in whole seconds, or a second
+			n, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+			rl.RetryAfter = float64(max(n, 1))
+		}
 		return max(time.Duration(rl.RetryAfter*float64(time.Second)), 10*time.Millisecond), &apiError{Status: 429, Message: "rate limited"}
 	}
 	if resp.StatusCode >= 300 {

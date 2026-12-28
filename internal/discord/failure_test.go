@@ -3,6 +3,7 @@ package discord
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -130,5 +131,34 @@ func TestEditFailure(t *testing.T) {
 	}
 	if want := []feature.Failure{feature.Unsure, feature.Unsure, feature.Down, feature.Refused, feature.Down}; !slices.Equal(got, want) {
 		t.Fatalf("why %v, want %v", got, want)
+	}
+}
+
+// A 429 says how long to wait in its JSON, or, from the front end, in its
+// Retry-After header; one that doesn't say waits a second.
+func TestRateLimitWait(t *testing.T) {
+	for _, tc := range []struct {
+		body, header string
+		want         time.Duration
+	}{
+		{`{"retry_after":0.25}`, "7", 250 * time.Millisecond},
+		{"<html>", "7", 7 * time.Second},
+		{"<html>", "", time.Second},
+		{"<html>", "Wed, 21 Oct 2015 07:28:00 GMT", time.Second},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tc.header != "" {
+				w.Header().Set("Retry-After", tc.header)
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+			w.Write([]byte(tc.body))
+		}))
+		f := newFake(t)
+		c := f.client()
+		c.base = srv.URL
+		if got, err := c.attempt(t.Context(), http.MethodGet, "/x", "", nil, nil); got != tc.want || kind(err) != feature.Down {
+			t.Errorf("%s, Retry-After %q: wait %v, %v", tc.body, tc.header, got, err)
+		}
+		srv.Close()
 	}
 }
