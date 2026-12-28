@@ -213,7 +213,7 @@ An addon written in Go can use the package [`github.com/robdevops/signalbot/addo
 | `react` | it may react to messages |
 | `watch` | it may ask to read chosen messages, for a while (below) |
 | `watch_max` | the longest a watch may last: 1s to 48h, default 1h |
-| `names` | each call it gets carries the sender's display name, as `name`. Off, it gets none |
+| `names` | each call it gets carries the sender's display name, as `name`; where the bot knows none (they have set none, or on Slack until it has looked theirs up), that is their username, if it knows it. Off, it gets none |
 | `handles` | each call it gets carries the sender's username without the @, as `handle` (Go: `Context.Handle`), where the network has one: Telegram, Discord and Slack, and Signal when the bot's contact list has it; absent otherwise. Off, it gets none. It is apart from `names`: either may be on without the other. On Signal, think before turning it on: a Signal username isn't shown on a profile or in a group, only known to those its owner gave it to, so an addon with `handles` and `post` could show it to the rest of a group ([PRIVACY.md](../PRIVACY.md#addons)) |
 | `global_ids` | a person has the same ID in every chat. Off, each chat gives them a different one, so the addon can't follow someone between groups |
 | `rate` | its posts a minute in each chat (`per_minute`, default 40), with bursts of `burst` (default 10); its reactions have the same rate, counted apart, so reactions never cost it a post |
