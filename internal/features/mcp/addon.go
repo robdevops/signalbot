@@ -322,7 +322,7 @@ type addon struct {
 	dirty    chan struct{}         // its outbox has news: read it
 	up       chan struct{}         // it has started again
 	reloads  atomic.Bool           // it takes ext.MethodReload
-	settled  chan struct{}         // a post read from the outbox has been sent or dropped
+	settled  chan struct{}         // a post read from the outbox has been sent, failed or given up
 	matches  chan match            // matched messages, for the watch worker
 	posts    *limiter              // its posts, per chat
 	reacts   *limiter              // its reactions, per chat, at the same rate as its posts
@@ -341,7 +341,9 @@ type addon struct {
 	cursor  string                 // where its outbox was read and delivered up to; "" for the start
 	pages   []page                 // what was read past the cursor, oldest first: it moves past each once its posts are sent
 	ahead   bool                   // it takes a read from past the cursor (ext.Capability.ReadAhead)
-	caught  bool                   // its outbox was read to its end since the bot, and it, last started
+	past    []string               // the IDs of ops before the cursor that no read has let it forget yet
+	behind  bool                   // the last read was ahead of the cursor, so it holds more than one page
+	unseen  map[string]bool        // the IDs of ops from before it, or the bot, last started, until its outbox is read to its end: it may hold any
 	starts  int                    // how often it has started
 	held    int                    // the bytes of the posts in sending
 	applied []string               // the IDs of its last ops applied, oldest first

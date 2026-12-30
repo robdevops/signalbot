@@ -27,12 +27,18 @@ const maxPages = 100
 // How far the outbox is read ahead of posts still waiting to be sent, so
 // one chat's outage doesn't stop the others: the next page is read while
 // those waiting are under maxAheadBytes, which has room for a stuck video,
-// and fewer than maxAheadOps IDs are remembered, as each op past the cursor
-// is read again after a restart. A page can take it over either.
+// and fewer than maxAheadOps ops were read past the cursor, as the IDs of
+// all those are remembered: they are read again after a restart. A page can
+// take it over either.
 const (
 	maxAheadBytes = 24 << 20
 	maxAheadOps   = 5000
 )
+
+// aPage is about how many bytes of media fill one page of the outbox, in
+// base64: with that many waiting, news waits for them as a page with more
+// after it does.
+const aPage = 2 << 20
 
 // Reading the outbox again: after a failed read, from retryDelay, doubling
 // to maxRetryDelay while reads keep failing. Tests shorten retryDelay.
@@ -61,7 +67,8 @@ func (a *addon) ready(ctx context.Context, hs handshake) {
 	a.ahead = hs.ahead
 	// It may hold every op again, from before the cursor too: read from
 	// there, with every ID kept until all have been read.
-	a.pages, a.caught = nil, false
+	a.pages, a.past, a.unseen = nil, nil, maps.Clone(a.done)
+	maps.Copy(a.unseen, a.sending)
 	a.starts++
 	a.mu.Unlock()
 	select {
@@ -128,8 +135,8 @@ func errNotFound(err error) bool {
 // up, is posted again, and the chat's later ones wait behind it, so they
 // arrive in order (again). Meanwhile the pages after it are read
 // ahead, each read naming the cursor and where its page starts, while there
-// is room; after a restart all of them are read again, and what was applied
-// is skipped. An older addon takes the cursor alone: each read starts there,
+// is room (room); after a restart all of them are read again, and what was
+// applied is skipped. An older addon takes the cursor alone: each read starts there,
 // and a page with more after it waits for its posts.
 func (a *addon) drain(ctx context.Context) bool {
 	dropped := map[string]int{}
@@ -153,7 +160,7 @@ func (a *addon) drain(ctx context.Context) bool {
 		a.mu.Lock()
 		ahead := a.ahead
 		a.mu.Unlock()
-		if (ahead || i > 0) && !a.wait(ctx) {
+		if (ahead || i > 0) && !a.wait(ctx, i > 0) {
 			return false
 		}
 		a.mu.Lock()
@@ -163,8 +170,8 @@ func (a *addon) drain(ctx context.Context) bool {
 			from = a.pages[n-1].end
 			uri += ext.OutboxFrom + from
 		}
-		// This read lets go of every op applied so far, so none is read again.
-		trim := a.caught && len(a.sending) == 0
+		a.behind = from != cursor
+		past := len(a.past) // the ops this read lets the addon forget
 		starts := a.starts
 		a.mu.Unlock()
 		rctx, cancel := context.WithTimeout(ctx, callTimeout)
@@ -189,7 +196,8 @@ func (a *addon) drain(ctx context.Context) bool {
 		}
 		a.mu.Lock()
 		restarted := a.starts != starts
-		if trim && !restarted {
+		if !restarted {
+			a.past = a.past[past:]
 			a.trimApplied()
 		}
 		a.mu.Unlock()
@@ -203,20 +211,25 @@ func (a *addon) drain(ctx context.Context) bool {
 			}
 			ids = append(ids, o.ID)
 		}
-		res, r.Contents, p.Ops = nil, nil, nil // a video's page is large, and its posts may take a while
+		res, r.Contents, p.Ops = nil, nil, nil                  // a video's page is large, and its posts may take a while
+		stuck := p.More && (p.Cursor == "" || p.Cursor == from) // the next read would give this page again
 		a.mu.Lock()
-		if a.starts == starts {
+		if a.starts == starts && !stuck {
 			if !a.ahead {
 				a.pages = nil // read again from the cursor, so this page has them all
 			}
 			a.pageRead(cmp.Or(p.Cursor, from), ids)
 			if !p.More {
-				a.caught = true
+				a.unseen = nil
 				clear(a.charged) // any left are no longer in the outbox
 			}
 		}
 		a.mu.Unlock()
 		a.changed()
+		if stuck {
+			logx.Warnf("MCP server %s: its outbox was malformed: more to read, but no later cursor", a.server)
+			return false
+		}
 		if !p.More {
 			return true
 		}
@@ -225,35 +238,70 @@ func (a *addon) drain(ctx context.Context) bool {
 }
 
 // wait waits until there is room to read another page, and reports whether
-// there is: false if ctx ended.
-func (a *addon) wait(ctx context.Context) bool {
+// there is: false if ctx ended. more is that the page follows another, not
+// news.
+func (a *addon) wait(ctx context.Context, more bool) bool {
 	for {
-		a.mu.Lock()
-		room := len(a.sending) == 0 || a.ahead && a.held < maxAheadBytes && len(a.applied)+len(a.sending) < maxAheadOps
-		a.mu.Unlock()
-		if room {
+		ok, in := a.room(more)
+		if ok {
 			return true
+		}
+		var due <-chan time.Time
+		if in > 0 {
+			due = time.After(in)
 		}
 		select {
 		case <-ctx.Done():
 			return false
 		case <-a.settled:
+		case <-due:
 		}
 	}
 }
 
+// room reports whether another page may be read now, or if only the rate
+// is in the way, how long till it may. Posts are counted against the rate
+// as they are read, and dropped over it, so a backlog of pages is read no
+// faster than if each waited for the last one's posts: it is read ahead
+// only of chats where sending fails, each with its whole burst back.
+func (a *addon) room(more bool) (ok bool, in time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ops := 0
+	for _, p := range a.pages {
+		ops += len(p.ids)
+	}
+	switch {
+	case len(a.sending) == 0:
+		return true, 0
+	case !a.ahead || a.held >= maxAheadBytes || ops >= maxAheadOps:
+		return false, 0
+	case !more && a.held < aPage:
+		return true, 0
+	}
+	for id := range a.waiting {
+		if _, failing := a.trouble[id]; !failing {
+			return false, 0
+		}
+		if l, ok := a.leases[id]; ok {
+			in = max(in, a.posts.full(l.Chat.Key(), a.now()))
+		}
+	}
+	return in == 0, in
+}
+
 // page is one read of the outbox past the cursor: where it ended, and the
-// IDs of its ops that were still to be made then.
+// IDs of its ops.
 type page struct {
-	end     string
-	waiting []string
+	end string
+	ids []string
 }
 
 // pageRead records a page read, of the ops ids, up to end. a.mu is held.
 func (a *addon) pageRead(end string, ids []string) {
-	ids = slices.DeleteFunc(ids, func(id string) bool { return !a.sending[id] })
-	if n := len(a.pages); n > 0 && len(ids) == 0 {
-		a.pages[n-1].end = end // nothing to wait for but the page before
+	if n := len(a.pages); n > 0 && !a.waits(ids) {
+		last := &a.pages[n-1] // nothing to wait for but the page before
+		last.end, last.ids = end, append(last.ids, ids...)
 	} else {
 		a.pages = append(a.pages, page{end, ids})
 	}
@@ -263,10 +311,15 @@ func (a *addon) pageRead(end string, ids []string) {
 // settle moves the cursor past each page, from the oldest, whose every op
 // has been made or given up. a.mu is held.
 func (a *addon) settle() {
-	for len(a.pages) > 0 && !slices.ContainsFunc(a.pages[0].waiting, func(id string) bool { return a.sending[id] }) {
-		a.cursor = a.pages[0].end
+	for len(a.pages) > 0 && !a.waits(a.pages[0].ids) {
+		a.cursor, a.past = a.pages[0].end, append(a.past, a.pages[0].ids...)
 		a.pages = a.pages[1:]
 	}
+}
+
+// waits reports whether any of the ops ids is still to be made. a.mu is held.
+func (a *addon) waits(ids []string) bool {
+	return slices.ContainsFunc(ids, func(id string) bool { return a.sending[id] })
 }
 
 // trouble is how sending has gone in a chat since a post last went out
@@ -854,6 +907,7 @@ func (a *addon) mailNext(id string) {
 	}
 	a.mu.Unlock()
 	if len(held) == 0 {
+		a.signalSettled()
 		return
 	}
 	if out := held[0]; out.buttons || out.react {
@@ -921,6 +975,7 @@ func (a *addon) again(id string, out *outgoing, down bool) bool {
 	}
 	a.trouble[id] = t
 	a.mu.Unlock()
+	a.signalSettled()
 	if down && now.Sub(t.since) >= maxDown || !down && t.refused >= maxPostTries {
 		return false
 	}
@@ -1023,6 +1078,10 @@ func (a *addon) sent(log logx.L, out *outgoing, ok bool) {
 	}
 	a.held -= out.size
 	a.settle()
+	if len(a.sending) == 0 && a.behind { // the addon still holds what was read ahead: a read lets it go
+		a.behind = false
+		a.poke()
+	}
 	a.mu.Unlock()
 	a.changed()
 	if !ok && out.report == "" && !out.typing { // with a report, the addon is told
@@ -1048,8 +1107,8 @@ func (a *addon) report(r ext.Report, chat feature.Chat, tool string, of *offer) 
 	}
 }
 
-// signalSettled tells a read waiting for room that a post was sent or
-// given up.
+// signalSettled tells a read waiting for room that there may be some: a
+// post was sent, failed or was given up.
 func (a *addon) signalSettled() {
 	select {
 	case a.settled <- struct{}{}:

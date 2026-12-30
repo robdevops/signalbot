@@ -198,13 +198,13 @@ func TestReadAhead(t *testing.T) {
 				stop := o.readBox(c)
 				c.s.Queue(bulky(b, "b0"), bulky(a, "a1"), bulky(a, "a2"), bulky(b, "b1"),
 					ext.Op{Op: "timer", Chat: b, Timer: 3600, Video: filler}, bulky(b, "b2"), bulky(b, "b3"))
-				got := sent(o.run(0))
+				got := sent(o.run(10 * time.Second))
 				if want := []string{"b0", "b1", "b2", "b3"}; !slices.Equal(got, want) {
 					t.Fatalf("during the outage %q", got)
 				}
 				got = sent(o.run(tc.down))
 				c.s.Queue(bulky(b, "b4"))
-				if got = append(got, sent(o.run(0))...); !slices.Equal(got, []string{"b4"}) {
+				if got = append(got, sent(o.run(10*time.Second))...); !slices.Equal(got, []string{"b4"}) {
 					t.Fatalf("then %q", got)
 				}
 				if n := len(c.s.Outbox()); tc.down < tc.keep && n != 8 {
@@ -234,7 +234,7 @@ func TestReadAhead(t *testing.T) {
 					t.Fatalf("after the restart %q", got)
 				}
 				c.s.Queue(bulky(b, "b5"), bulky(a, "a3"), bulky(b, "b6"))
-				if got := sent(o.run(0)); !slices.Equal(got, []string{"b5", "b6"}) {
+				if got := sent(o.run(10 * time.Second)); !slices.Equal(got, []string{"b5", "b6"}) {
 					t.Fatalf("after the restart, new %q", got)
 				}
 				up = true
@@ -245,7 +245,7 @@ func TestReadAhead(t *testing.T) {
 					t.Fatalf("%d timers", n)
 				}
 				c.s.Queue(bulky(a, "a4"))
-				if got := o.run(0); !slices.Equal(got, []string{"a4"}) || len(c.s.Outbox()) != 1 || len(o.pages) != 0 || o.held != 0 || len(o.charged) != 0 {
+				if got := o.run(10 * time.Second); !slices.Equal(got, []string{"a4"}) || len(c.s.Outbox()) != 1 || len(o.pages) != 0 || o.held != 0 || len(o.charged) != 0 {
 					t.Fatalf("last %q, %d held by the addon, pages %v, %d bytes, charged %v", got, len(c.s.Outbox()), o.pages, o.held, o.charged)
 				}
 			})
@@ -271,7 +271,7 @@ func TestReadAheadCursorSteps(t *testing.T) {
 		c.s.Queue(bulky(o.chat, "a1"), bulky(b, "b1"), bulky(b, "b2"), bulky(b, "b3"), bulky(o.chat, "a2"), bulky(o.chat, "a3"))
 		o.run(2 * time.Minute)
 		c.s.Queue(ext.Op{Op: "timer", Chat: b, Timer: 3600})
-		o.run(0)
+		o.run(10 * time.Second)
 		if held := c.s.Outbox(); len(held) != 5 || held[0].Op.Text != "b2" {
 			t.Fatalf("the addon holds %d ops", len(held))
 		}
@@ -290,7 +290,7 @@ func TestReadAheadEdits(t *testing.T) {
 			stop := o.readBox(c)
 			ids, _ := c.s.QueueIDs(ext.Op{Op: "post", Chat: o.chat, Text: "a0"})
 			first := ids[0]
-			o.run(0)
+			o.run(10 * time.Second)
 			down := func(feature.Post) string { return "down" }
 			o.answer = down
 			o.h.SetFailing(feature.Down)
@@ -321,7 +321,7 @@ func TestReadAheadEdits(t *testing.T) {
 	}
 }
 
-// Past maxAheadBytes of posts waiting, or maxAheadOps IDs, the next page
+// Past maxAheadBytes of posts waiting, or maxAheadOps ops, the next page
 // waits, unread, till there is room; then all goes, and only the last
 // maxApplied IDs are kept.
 func TestReadAheadCap(t *testing.T) {
@@ -337,17 +337,12 @@ func TestReadAheadCap(t *testing.T) {
 			if full == "bytes" {
 				c.s.Queue(ext.Op{Op: "post", Chat: o.chat, Text: "a1", Video: video}, ext.Op{Op: "post", Chat: o.chat, Text: "a2", Video: video})
 			} else {
-				o.run(0) // to the end, so what is remembered isn't kept for what is still to be read
-				o.mu.Lock()
-				for i := range maxAheadOps - 2 {
-					o.remember(fmt.Sprint("old", i))
-				}
-				o.sending["other"] = true // else they are forgotten at once
-				o.mu.Unlock()
 				c.s.Queue(bulky(o.chat, "a1"), bulky(o.chat, "a2"))
+				c.s.Queue(slices.Repeat([]ext.Op{{Op: "timer", Chat: o.chat, Timer: 3600}}, maxAheadOps-3)...)
+				c.s.Queue(ext.Op{Op: "timer", Chat: o.chat, Timer: 3600, Video: &ext.Video{MimeType: "video/mp4", Data: filler.Data + filler.Data}}) // a page alone
 			}
 			c.s.Queue(bulky(o.chatID(inB), "b1"), bulky(o.chatID(inB), "b2"))
-			o.run(0)
+			o.run(10 * time.Second)
 			reads := len(c.reads)
 			for _, s := range o.run(30 * time.Minute) {
 				if s != "a1 down" {
@@ -357,9 +352,6 @@ func TestReadAheadCap(t *testing.T) {
 			if len(c.reads) != reads {
 				t.Fatalf("%s: read %d times more while full", full, len(c.reads)-reads)
 			}
-			o.mu.Lock()
-			delete(o.sending, "other")
-			o.mu.Unlock()
 			o.answer = nil
 			if got := o.run(2 * time.Minute); !slices.Equal(got, []string{"a1", "a2", "b1", "b2"}) {
 				t.Fatalf("%s: with room %q", full, got)
@@ -412,7 +404,7 @@ func TestReadAheadRemembers(t *testing.T) {
 				t.Fatalf("after the restart %q, %d timers, not %d", got, len(o.h.Vanishes()), timers)
 			}
 			c.s.Queue(bulky(b, "b1"))
-			if got := o.run(0); len(got) != 1 || len(o.applied) != maxApplied+1 {
+			if got := o.run(10 * time.Second); len(got) != 1 || len(o.applied) != maxApplied+1 {
 				t.Fatalf("then %q, %d IDs", got, len(o.applied))
 			}
 		})
@@ -447,6 +439,139 @@ func TestOldAddonNotReadAhead(t *testing.T) {
 		o.answer = nil
 		if got := o.run(2 * time.Minute); !slices.Equal(got, []string{"a1", "b2", "b3"}) {
 			t.Fatalf("back %q", got)
+		}
+	})
+}
+
+// Outages that overlap, so a post always waits: only the ops past the cursor
+// count towards maxAheadOps, and the IDs of those before it are forgotten,
+// so a healthy chat's posts still go.
+func TestReadAheadOverlap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, fast)
+		c := newBoxConn(t, 0)
+		defer c.stop()
+		b := o.chatID(inB)
+		var down feature.Chat
+		o.answer = func(p feature.Post) string {
+			if p.Chat == down {
+				return "down"
+			}
+			return ""
+		}
+		timers := func(n int) {
+			c.s.Queue(slices.Repeat([]ext.Op{{Op: "timer", Chat: b, Timer: 3600}}, n)...)
+			o.run(time.Minute)
+		}
+		defer o.readBox(c)()
+		down = inA
+		c.s.Queue(bulky(o.chat, "a1"), bulky(o.chat, "a2"))
+		timers(maxAheadOps - 1000)
+		down = inB
+		c.s.Queue(bulky(b, "b1"))
+		if got := o.run(2 * time.Minute); !slices.Contains(got, "a2") {
+			t.Fatalf("back %q", got)
+		}
+		timers(999)
+		c.s.Queue(bulky(o.chat, "a3"))
+		if got := o.run(time.Hour); !slices.Contains(got, "a3") {
+			t.Fatal("a3 waits for b1")
+		}
+		timers(1)
+		if n := len(o.applied); n > maxApplied+1002 || n != len(o.done) {
+			t.Fatalf("%d IDs remembered, %d as a set", n, len(o.done))
+		}
+	})
+}
+
+// At the default rate, a backlog of more pages than its burst has posts all
+// goes, to a slow network and after an outage, and once sent the addon holds
+// no more than the last page of it.
+func TestReadAheadRate(t *testing.T) {
+	for _, outage := range []time.Duration{0, 2 * time.Minute} {
+		synctest.Test(t, func(t *testing.T) {
+			cfg := everything
+			cfg.Rate = rateConfig{40, 10}
+			o := newOutboxTest(t, cfg)
+			c := newBoxConn(t, 0)
+			defer c.stop()
+			defer o.readBox(c)()
+			var want []string
+			for i := range 20 {
+				want = append(want, fmt.Sprint("p", i))
+				c.s.Queue(bulky(o.chat, want[i]))
+			}
+			start := time.Now()
+			o.answer = func(feature.Post) string {
+				time.Sleep(3 * time.Second)
+				if time.Since(start) < outage {
+					return "down"
+				}
+				return ""
+			}
+			got := slices.DeleteFunc(o.run(10*time.Minute), func(s string) bool { return s == "p0 down" })
+			if !slices.Equal(got, want) {
+				t.Fatalf("outage %v: %q\n%s", outage, got, o.log)
+			}
+			if n := len(c.s.Outbox()); n > 2 {
+				t.Fatalf("outage %v: the addon still holds %d ops", outage, n)
+			}
+		})
+	}
+}
+
+// pageConn is an addon that answers a read of a URI with a page of its own.
+type pageConn struct {
+	page  func(uri string) ext.Page
+	reads int
+}
+
+func (c *pageConn) call(_ context.Context, _ string, params any) (json.RawMessage, error) {
+	c.reads++
+	p, _ := json.Marshal(c.page(params.(map[string]string)["uri"]))
+	return json.Marshal(map[string]any{"contents": []map[string]string{{"text": string(p)}}})
+}
+
+func (c *pageConn) notify(context.Context, string, any) error { return nil }
+
+// An addon that always has more has only the last IDs remembered.
+func TestAlwaysMore(t *testing.T) {
+	for _, ahead := range []bool{false, true} {
+		o := newOutboxTest(t, fast)
+		n := 0
+		o.conn = &pageConn{page: func(string) ext.Page {
+			p := ext.Page{More: true}
+			for range 100 {
+				n++
+				p.Ops = append(p.Ops, ext.Op{ID: fmt.Sprint("x.", n), Op: "unwatch", Chat: "c", Watch: "w"})
+			}
+			p.Cursor = p.Ops[99].ID
+			return p
+		}}
+		o.ready(context.Background(), handshake{ahead: ahead})
+		if o.drain(context.Background()) || len(o.applied) > maxApplied+100 || len(o.done) != len(o.applied) {
+			t.Fatalf("ahead %v: %d IDs, %d as a set", ahead, len(o.applied), len(o.done))
+		}
+	}
+}
+
+// An addon that says it can be read ahead but gives the first page again is
+// read once a try, not page after page.
+func TestReadAheadNoProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, fast)
+		o.answer = func(feature.Post) string { return "down" }
+		c := &pageConn{page: func(string) ext.Page {
+			return ext.Page{Cursor: "x.1", More: true, Ops: []ext.Op{{ID: "x.1", Op: "post", Chat: o.chat, Text: "a"}}}
+		}}
+		o.conn = c
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		o.ready(ctx, handshake{ahead: true})
+		o.poke()
+		go o.readOutbox(ctx)
+		if o.run(time.Hour); c.reads > 20 || len(o.pages) != 1 {
+			t.Fatalf("%d reads, %d pages", c.reads, len(o.pages))
 		}
 	})
 }

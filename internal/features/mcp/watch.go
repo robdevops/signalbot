@@ -666,6 +666,13 @@ func (l *limiter) allow(chat string, now time.Time) bool {
 	return true
 }
 
+// full is how long until chat has its whole burst.
+func (l *limiter) full(chat string, now time.Time) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return time.Duration((l.burst - l.fill(chat, now).tokens) * float64(l.every))
+}
+
 // take takes a token for chat, owing it if there is none, and returns how
 // long to wait until it is due.
 func (l *limiter) take(chat string, now time.Time) time.Duration {

@@ -5,7 +5,7 @@
   "description": "The JSON of signalbot's addon extension, for an addon in any language: each object the bot and an addon exchange on top of MCP, under $defs. The keys of the extension start io.github.robdevops.signalbot/. The Go types in addon/types.go are the same messages, and a test keeps the two in step. Each side ignores keys it doesn't know; the objects an addon sends (Watch, Op, Image, Page) forbid them here, so a misspelt key fails validation instead of being ignored.",
   "$defs": {
     "Capability": {
-      "description": "capabilities.experimental[\"io.github.robdevops.signalbot/addon\"] in initialize. The bot offers its chat network and what it can do; an addon answers with the version alone.",
+      "description": "capabilities.experimental[\"io.github.robdevops.signalbot/addon\"] in initialize. The bot offers its chat network and what it can do; an addon answers with the version, and reload and readAhead if it can.",
       "type": "object",
       "properties": {
         "version": {"description": "The extension's version.", "const": 1},
@@ -313,7 +313,7 @@
       "required": ["role", "content", "model"]
     },
     "Held": {
-      "description": "An op the bot hasn't read past yet, as an addon may save it, with its ID, to post it after a restart. Not on the wire.",
+      "description": "An op the bot hasn't let go of yet, though it may have read past it, as an addon may save it, with its ID, to post it after a restart. Not on the wire.",
       "type": "object",
       "properties": {
         "op": {"$ref": "#/$defs/Op"},
