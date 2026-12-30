@@ -135,16 +135,16 @@ func cmdButtons(c chatCommand, value string) [][]feature.Button {
 }
 
 // chart offers the buttons of a feed item's chart, drawn by server's tool
-// with args, Arg's values the choices, under the post of text and pics in
+// with args, arg's values the choices (🔄 when it has none), under the post of text and pics in
 // chat, if it is one message; and remembers the post.
 func (r *reruns) chart(p *feature.Post, server, tool string, args map[string]any, arg string, values []string) {
 	if len(p.Pictures) != 1 || !r.h.Net(p.Chat).Caps.Buttons || !r.oneMessage(feature.Action{Answer: p.Text, Pictures: p.Pictures}, p.Chat) {
 		return
 	}
-	current, _ := args[arg].(string)
-	if !slices.Contains(values, current) {
-		values = nil // no arg, or its value isn't one of them: refresh alone
+	if arg == "" {
+		values = nil // nothing says what the values are of: refresh alone
 	}
+	current, _ := args[arg].(string) // may be none of the values: no button is highlighted
 	p.Markup.Buttons = buttons(values, current)
 	post := rerunPost{Chat: p.Chat, Server: server, Picture: true, Tool: tool, Arguments: args, Arg: arg, Values: values, Text: p.Text}
 	p.OnSent = func(sent []int64, dropped bool) {
@@ -184,7 +184,8 @@ func (r *reruns) toolChart(server, tool, arguments string) func(*feature.Post) {
 // buttons are a post's buttons: one per value, the current one
 // highlighted (Telegram: blue), if they fit; else refresh alone. Pressing
 // the current value draws it again, so it is the refresh where there are
-// values.
+// values. An alert's chart may have a value that isn't one of them: then
+// none is highlighted, and none draws that one again.
 func buttons(values []string, value string) [][]feature.Button {
 	fit := len(values) < maxRows*maxPerRow && !slices.ContainsFunc(values, func(v string) bool { return len(pressValue)+len(v) > maxData })
 	var btns []feature.Button

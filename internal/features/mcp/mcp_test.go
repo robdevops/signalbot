@@ -1825,58 +1825,70 @@ func TestPlainDirectAudience(t *testing.T) {
 }
 
 // On a network with buttons, an alert's chart that names its arg and
-// values has a button per value and no 🔄; a press draws it again with the
-// value and edits the post, the alert's words kept.
+// values has a button per value and no 🔄, whether or not the chart's own
+// value is one of them; one without them has 🔄 alone. A press draws the
+// chart again, with the value if it has one, and edits the post, the
+// alert's words kept.
 func TestFeedChartButtons(t *testing.T) {
 	old := feedEvery
 	feedEvery = 20 * time.Millisecond
 	t.Cleanup(func() { feedEvery = old })
-	fake := &fakeMCP{feed: `{"items":[]}`}
-	h, _, err := register(t, `{"mcpServers":{"eco":{"url":"`+serve(t, fake)+`","feed":{"resource":"feed://items"}}}}`,
-		func(h *featuretest.Host) {
-			h.Bot.Caps.Buttons, h.Bot.Caps.Caption, h.Settings["STATE_DIRECTORY"] = true, 1024, t.TempDir()
+	labels := func(p feature.Post) (out []string) {
+		for _, row := range p.Markup.Buttons {
+			for _, b := range row {
+				out = append(out, starred(b))
+			}
+		}
+		return out
+	}
+	for name, c := range map[string]struct {
+		chart         string
+		before, after []string // the buttons, and those after a press
+		press         string
+	}{
+		"its value among them":     {`"arguments":{"period":"1d"},"arg":"period","values":["1d","7d"]`, []string{"*1d", "7d"}, []string{"1d", "*7d"}, "rerun=7d"},
+		"a value of its own":       {`"arguments":{"period":"53h"},"arg":"period","values":["1d","7d"]`, []string{"1d", "7d"}, []string{"1d", "*7d"}, "rerun=7d"},
+		"no arg or values":         {`"arguments":{"period":"1d"}`, []string{"🔄"}, []string{"🔄"}, pressRefresh},
+		"an arg without values":    {`"arguments":{"period":"1d"},"arg":"period"`, []string{"🔄"}, []string{"🔄"}, pressRefresh},
+		"values without their arg": {`"arguments":{"period":"1d"},"values":["1d","7d"]`, []string{"🔄"}, []string{"🔄"}, pressRefresh},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeMCP{feed: `{"items":[]}`}
+			h, _, err := register(t, `{"mcpServers":{"eco":{"url":"`+serve(t, fake)+`","feed":{"resource":"feed://items"}}}}`,
+				func(h *featuretest.Host) {
+					h.Bot.Caps.Buttons, h.Bot.Caps.Caption, h.Settings["STATE_DIRECTORY"] = true, 1024, t.TempDir()
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			alice := feature.Chat{User: "alice"}
+			h.Message(ctx, feature.Message{Chat: alice, Sender: "a", Text: "/alerts on", Addressed: true})
+			time.Sleep(3 * feedEvery)
+			fake.mu.Lock()
+			fake.feed = `{"items":[{"id":"1","time":"` + time.Now().UTC().Format(time.RFC3339) + `","text":"Heavy rain",` +
+				`"chart":{"tool":"pic",` + c.chart + `}}]}`
+			fake.mu.Unlock()
+			var p []feature.Post
+			for range 200 {
+				if p = h.Posts(); len(p) > 1 {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			alert := p[len(p)-1]
+			if got := labels(alert); alert.Text != "Heavy rain" || len(alert.Pictures) != 1 || !slices.Equal(got, c.before) || alert.OnSent == nil {
+				t.Fatalf("alert %q, %d pictures, buttons %q", alert.Text, len(alert.Pictures), got)
+			}
+			alert.OnSent([]int64{77}, false)
+			if a, ok := h.Press(ctx, feature.Press{Chat: alice, Sent: 77, Data: c.press}); !ok || a != "" {
+				t.Fatalf("press %q %v", a, ok)
+			}
+			edit := h.Posts()[len(h.Posts())-1]
+			if got := labels(edit); edit.Edit != 77 || edit.Text != "Heavy rain" || len(edit.Pictures) != 1 || !slices.Equal(got, c.after) {
+				t.Fatalf("edit %+v, buttons %q", edit, got)
+			}
 		})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	alice := feature.Chat{User: "alice"}
-	h.Message(ctx, feature.Message{Chat: alice, Sender: "a", Text: "/alerts on", Addressed: true})
-	time.Sleep(3 * feedEvery)
-	fake.mu.Lock()
-	fake.feed = `{"items":[{"id":"1","time":"` + time.Now().UTC().Format(time.RFC3339) + `","text":"Heavy rain",` +
-		`"chart":{"tool":"pic","arguments":{"period":"1d"},"arg":"period","values":["1d","7d"]}}]}`
-	fake.mu.Unlock()
-	var p []feature.Post
-	for range 200 {
-		if p = h.Posts(); len(p) > 1 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	alert := p[len(p)-1]
-	var labels []string
-	for _, row := range alert.Markup.Buttons {
-		for _, b := range row {
-			labels = append(labels, starred(b))
-		}
-	}
-	if alert.Text != "Heavy rain" || len(alert.Pictures) != 1 || !slices.Equal(labels, []string{"*1d", "7d"}) || alert.OnSent == nil {
-		t.Fatalf("alert %q, %d pictures, buttons %q", alert.Text, len(alert.Pictures), labels)
-	}
-	alert.OnSent([]int64{77}, false)
-	if a, ok := h.Press(ctx, feature.Press{Chat: alice, Sent: 77, Data: "rerun=7d"}); !ok || a != "" {
-		t.Fatalf("press %q %v", a, ok)
-	}
-	edit := h.Posts()[len(h.Posts())-1]
-	labels = nil
-	for _, row := range edit.Markup.Buttons {
-		for _, b := range row {
-			labels = append(labels, starred(b))
-		}
-	}
-	if edit.Edit != 77 || edit.Text != "Heavy rain" || len(edit.Pictures) != 1 || !slices.Equal(labels, []string{"1d", "*7d"}) {
-		t.Fatalf("edit %+v, buttons %q", edit, labels)
 	}
 }
 
