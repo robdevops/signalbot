@@ -215,6 +215,10 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		}
 		if err != nil {
 			log.Errorf("send failed: pictures: %v", err) // the text still goes
+			// The video before them left the markup to them: it goes alone.
+			if last != nil && len(t.Runes) == 0 && !mk.KeyboardIfStale && len(sent) > 0 {
+				t.Add([]rune("·"), 0)
+			}
 		} else if caption != nil {
 			t = mdstyle.Text{}
 		}

@@ -58,7 +58,7 @@ func (s *Text) Add(rs []rune, st Style) {
 // shows a link under its own text, else "text (url)"; lists, tables and
 // quotes stay as written. Inline markers open and close only at word
 // boundaries, an unmatched one stays literal, and nothing in code or a
-// bare URL is converted.
+// bare URL, nor a "_" in a file name (fileNames), is converted.
 func Parse(md string, keepLinks bool) Text {
 	s := Text{}
 	s.keepLinks = keepLinks
@@ -76,10 +76,10 @@ func Parse(md string, keepLinks bool) Text {
 			}
 		}
 		if h := strings.TrimLeft(line, "#"); len(line)-len(h) <= 6 && h != line && strings.HasPrefix(h, " ") {
-			s.inline([]rune(strings.TrimSpace(h)), Bold)
+			s.line(strings.TrimSpace(h), Bold)
 			continue
 		}
-		s.inline([]rune(line), 0)
+		s.line(line, 0)
 	}
 	return s
 }
@@ -95,17 +95,24 @@ func fenceEnd(lines []string, from int) int {
 	return -1
 }
 
-// inline adds a line's text, converting its code spans, links and styled
-// spans, with st as well.
-func (s *Text) inline(rs []rune, st Style) {
+// line adds a line, converted, with st as well.
+func (s *Text) line(line string, st Style) {
+	rs := []rune(line)
+	s.inline(rs, fileNames(rs), st)
+}
+
+// inline adds a line's text, or part of it, converting its code spans,
+// links and styled spans, with st as well. lit says which runes are no
+// markers.
+func (s *Text) inline(rs []rune, lit []bool, st Style) {
 	for i := 0; i < len(rs); {
-		i += s.span(rs, i, st)
+		i += s.span(rs, lit, i, st)
 	}
 }
 
 // span adds the code span, link or styled span at rs[i], else the rune
 // itself, and returns the runes it took.
-func (s *Text) span(rs []rune, i int, st Style) int {
+func (s *Text) span(rs []rune, lit []bool, i int, st Style) int {
 	switch rs[i] {
 	case '`':
 		n := repeats(rs, i)
@@ -122,10 +129,10 @@ func (s *Text) span(rs []rune, i int, st Style) int {
 				s.Add(url, st)
 			case s.keepLinks:
 				start := len(s.Runes)
-				s.inline(text, st)
+				s.inline(text, lit[i+1:], st)
 				s.Links = append(s.Links, Link{start, len(s.Runes), string(url)})
 			default:
-				s.inline(text, st)
+				s.inline(text, lit[i+1:], st)
 				s.Add([]rune(" ("+string(url)+")"), st)
 			}
 			return n
@@ -138,11 +145,11 @@ func (s *Text) span(rs []rune, i int, st Style) int {
 	}
 	for _, d := range delims {
 		c, n := rune(d.marker[0]), len(d.marker)
-		if !opens(rs, i, c, n) {
+		if lit[i] || !opens(rs, i, c, n) {
 			continue
 		}
-		if j := closes(rs, i+n, c, n); j > 0 {
-			s.inline(rs[i+n:j], st|d.style)
+		if j := closes(rs, lit, i+n, c, n); j > 0 {
+			s.inline(rs[i+n:j], lit[i+n:j], st|d.style)
 			return j + n - i
 		}
 	}
@@ -227,6 +234,59 @@ func bareURL(rs []rune) int {
 	return len(rs)
 }
 
+// fileNames says which runes of rs are a "_" in a file name with Han, kana
+// or Hangul in it, whose "_" no word boundary keeps from being a marker, as
+// it does in an ASCII name. Such text has no spaces, so a name is taken to
+// start where the text before it can't be a name's; a "_" there may still
+// be a marker around the name, as may one after its extension.
+func fileNames(rs []rune) []bool {
+	lit := make([]bool, len(rs))
+	for i := 0; i < len(rs); {
+		if n := bareURL(rs[i:]); n > 0 {
+			i += n
+			continue
+		}
+		if notInName(rs[i]) || rs[i] == '_' {
+			i++
+			continue
+		}
+		start, end, cjk := i, i, false // end is after the last extension
+		for ; i < len(rs) && !notInName(rs[i]) && bareURL(rs[i:]) == 0; i++ {
+			cjk = cjk || WordRune(rs[i]) && !spaced(rs[i])
+			if n := extension(rs, i); n > 0 && cjk {
+				end = i + n
+			}
+		}
+		for j := start; j < end; j++ {
+			lit[j] = rs[j] == '_'
+		}
+	}
+	return lit
+}
+
+// notInName reports whether r ends a file name: white space, a character
+// file systems reserve or Markdown uses, or a sentence's punctuation.
+func notInName(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("*~|`[]<>\":?!,;，、。；：！？…—「」『』“”", r)
+}
+
+// extension is the length of the file extension at rs[i], a dot and 1 to 5
+// ASCII letters and digits, one a letter at least, or 0.
+func extension(rs []rune, i int) int {
+	if rs[i] != '.' || i == 0 || rs[i-1] == '.' {
+		return 0
+	}
+	letter := false
+	j := i + 1
+	for ; j < len(rs) && rs[j] <= unicode.MaxASCII && rs[j] != '_' && WordRune(rs[j]); j++ {
+		letter = letter || unicode.IsLetter(rs[j])
+	}
+	if !letter || j-i-1 > 5 || j < len(rs) && rs[j] != '_' && spaced(rs[j]) {
+		return 0
+	}
+	return j - i
+}
+
 // opens reports whether n of c at rs[i] open a styled span: at the start
 // of a word, followed by text.
 func opens(rs []rune, i int, c rune, n int) bool {
@@ -237,7 +297,7 @@ func opens(rs []rune, i int, c rune, n int) bool {
 // end of a word, skipping code spans; -1 if nowhere. In a run of three,
 // "**" closes at its end, so "***x***" is bold and italic. In a bare URL
 // "_" is the URL's, and so is another marker if the URL goes on after it.
-func closes(rs []rune, from int, c rune, n int) int {
+func closes(rs []rune, lit []bool, from int, c rune, n int) int {
 	url := 0 // where the last bare URL ends, less the punctuation after it
 	for j := from; j < len(rs); {
 		if u := bareURL(rs[j:]); u > 0 && j >= url {
@@ -251,7 +311,7 @@ func closes(rs []rune, from int, c rune, n int) int {
 			if end := codeEnd(rs, j+l, l); end >= 0 {
 				l = end + l - j
 			}
-		case rs[j] == c && (l == n || n == 2 && l == 3 && c != '~' && c != '|') && j > from &&
+		case rs[j] == c && !lit[j] && (l == n || n == 2 && l == 3 && c != '~' && c != '|') && j > from &&
 			!unicode.IsSpace(rs[j-1]) && (j+l == len(rs) || !spaced(rs[j+l])) &&
 			(j >= url || c != '_' && !strings.ContainsRune("/.?&=", rs[j+l])):
 			return j + l - n

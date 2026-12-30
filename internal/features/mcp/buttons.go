@@ -278,6 +278,8 @@ func (a *addon) rebutton(o ext.Op, made func(done bool)) (post *feature.Post, wh
 			made(false)
 			return
 		}
+		last := sent[len(sent)-1]
+		anew := last != p.Sent || len(sent) > 1
 		a.mu.Lock()
 		if j := slices.IndexFunc(a.presses, func(x pressPost) bool { return x.Chat == p.Chat && x.Sent == p.Sent }); j >= 0 {
 			x := &a.presses[j]
@@ -286,7 +288,7 @@ func (a *addon) rebutton(o ext.Op, made func(done bool)) (post *feature.Post, wh
 			} else if !p.Pics {
 				x.Text = text
 			}
-			if last := sent[len(sent)-1]; last != x.Sent || len(sent) > 1 { // sent anew
+			if anew {
 				x.Sent, x.Single, x.At, x.Edits = last, len(sent) == 1, a.now(), 0
 				// and so it is to later replies, reactions and deletes; a
 				// post that wasn't alone still has its first message
@@ -299,6 +301,12 @@ func (a *addon) rebutton(o ext.Op, made func(done bool)) (post *feature.Post, wh
 			}
 		}
 		a.mu.Unlock()
+		if anew { // to the chat's watches it is as a post's
+			a.replied(p.Chat, sent)
+			if len(pics) > 0 {
+				a.guardPosted(p.Chat, sent)
+			}
+		}
 		a.changed()
 		made(true)
 	}})
