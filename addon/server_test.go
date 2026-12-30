@@ -174,7 +174,7 @@ func TestInitializeAndTools(t *testing.T) {
 	c := start(t, s)
 	r := initialize(c, "signal")
 	caps, _ := json.Marshal(r["capabilities"])
-	if r["protocolVersion"] != Protocol || !strings.Contains(string(caps), `"`+KeyAddon+`":{"version":1}`) || !strings.Contains(string(caps), `"subscribe":true`) {
+	if r["protocolVersion"] != Protocol || !strings.Contains(string(caps), `"`+KeyAddon+`":{"readAhead":true,"version":1}`) || !strings.Contains(string(caps), `"subscribe":true`) {
 		t.Fatalf("initialize %v", r)
 	}
 	if info, _ := json.Marshal(r["serverInfo"]); string(info) != `{"name":"game","title":"Game","version":"1"}` {
@@ -214,7 +214,7 @@ func TestReload(t *testing.T) {
 	ran := 0
 	c := start(t, New(Config{Name: "game", Version: "1", Reload: func(context.Context) error { ran++; return fail }}))
 	r := initialize(c, "signal")
-	if caps, _ := json.Marshal(r["capabilities"]); !strings.Contains(string(caps), `"`+KeyAddon+`":{"reload":true,"version":1}`) {
+	if caps, _ := json.Marshal(r["capabilities"]); !strings.Contains(string(caps), `"`+KeyAddon+`":{"readAhead":true,"reload":true,"version":1}`) {
 		t.Fatalf("capabilities %s", caps)
 	}
 	c.result(MethodReload, nil, nil)
@@ -337,6 +337,76 @@ func TestOutbox(t *testing.T) {
 	if resp.Error == nil || resp.Error.Code != codeNotFound {
 		t.Errorf("another resource %+v", resp)
 	}
+}
+
+// A bot that reads ahead gets the page after the second cursor, and only the
+// ops up to the first are let go of. Each cursor counts only if it is this
+// run's: after a restart all still held come back. One op expiring moves
+// no other.
+func TestReadAhead(t *testing.T) {
+	now := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	s := New(Config{Name: "game", Now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }})
+	c := start(t, s)
+	r := initialize(c, "")
+	if caps, _ := json.Marshal(r["capabilities"]); !strings.Contains(string(caps), `"readAhead":true`) {
+		t.Errorf("capabilities %s", caps)
+	}
+	read := func(c *client, uri, want string) string {
+		t.Helper()
+		var r struct{ Contents []resourceContent }
+		c.result("resources/read", uriParams{OutboxURI + "/" + uri}, &r)
+		var p Page
+		json.Unmarshal([]byte(r.Contents[0].Text), &p)
+		got := ""
+		for _, o := range p.Ops {
+			got += strings.TrimSpace(o.Text)
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", uri, got, want)
+		}
+		return p.Cursor
+	}
+	held := func(s *Server, want int) {
+		t.Helper()
+		if n := len(s.Outbox()); n != want {
+			t.Errorf("%d ops held, want %d", n, want)
+		}
+	}
+	post := func(text string) {
+		s.Queue(Op{Op: "post", Chat: "c_one", Text: text + strings.Repeat(" ", pageSize*2/3)})
+	}
+	post("a")
+	mu.Lock()
+	now = now.Add(time.Minute)
+	mu.Unlock()
+	post("b")
+	post("c")
+	one := read(c, "0", "a")
+	two := read(c, "0"+OutboxFrom+one, "b")
+	three := read(c, "0"+OutboxFrom+two, "c")
+	held(s, 3)
+	if again := read(c, "0"+OutboxFrom+three, ""); again != three {
+		t.Errorf("the end moved from %q to %q", three, again)
+	}
+	mu.Lock()
+	now = now.Add(time.Hour - time.Second) // a is held too long
+	mu.Unlock()
+	post("d")
+	four := read(c, "0"+OutboxFrom+three, "d")
+	held(s, 3)
+	read(c, two+OutboxFrom+four, "")
+	held(s, 2)
+
+	s2 := New(Config{Name: "game", Now: s.cfg.Now})
+	s2.Restore(s.Outbox())
+	c = start(t, s2)
+	initialize(c, "")
+	one = read(c, two+OutboxFrom+four, "c")
+	read(c, two+OutboxFrom+one, "d")
+	held(s2, 2)
+	read(c, one, "d") // a bot that doesn't read ahead
+	held(s2, 1)
 }
 
 // Ops saved before a restart come back with their IDs, and a new run's
@@ -1058,11 +1128,11 @@ func TestGalleries(t *testing.T) {
 	if err := big.Queue(Op{Op: "post", Chat: "c_one", Images: set(10, 500)}, Op{Op: "post", Chat: "c_one", Text: "after"}); err != nil {
 		t.Fatal(err)
 	}
-	if p := big.read("0"); len(p.Ops) != 1 || len(p.Ops[0].Images) != 10 || !p.More {
+	if p := big.read("0", "0"); len(p.Ops) != 1 || len(p.Ops[0].Images) != 10 || !p.More {
 		t.Errorf("%d ops, more %v", len(p.Ops), p.More)
 	}
 	offer(Capability{Version: Version})
-	if p := big.read("0"); len(p.Ops) != 2 || len(p.Ops[0].Images) != 2 || len(big.Outbox()[0].Op.Images) != 10 {
+	if p := big.read("0", "0"); len(p.Ops) != 2 || len(p.Ops[0].Images) != 2 || len(big.Outbox()[0].Op.Images) != 10 {
 		t.Errorf("for an older bot: %d ops", len(p.Ops))
 	}
 }

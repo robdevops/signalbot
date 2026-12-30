@@ -39,11 +39,11 @@ type Config struct {
 	Tools                []Tool
 	Now                  func() time.Time // nil is time.Now; tests set it
 	// Changed, if set, is called when a read of the outbox lets go of ops
-	// the bot has read past, or ones held too long, so the addon can save
+	// the bot is done with, or ones held too long, so the addon can save
 	// Outbox(). It isn't called for Queue: Queue's caller knows to save. It
 	// can run on several goroutines at once, so saving must allow that.
 	Changed func()
-	// Keep is how long an op the bot hasn't read past is held, such as
+	// Keep is how long an op the bot hasn't let go of is held, such as
 	// while its network is down; 0 is an hour. The bot tries a post for up
 	// to a day, but forgets one it no longer reads when it restarts.
 	Keep time.Duration
@@ -86,7 +86,7 @@ type Server struct {
 	keyboard     bool // a network of the bot's shows a DM's reply keyboard
 	dmFromGroups bool // a group context may carry the sender's DM
 	subscribed   bool
-	outbox       []held                 // ops the bot hasn't read past, oldest first
+	outbox       []held                 // ops the bot hasn't let go of, oldest first
 	seq          int64                  // the last op's sequence number
 	wire         *wire                  // Run's, while it runs
 	asked        int64                  // the last request's sequence number
@@ -143,7 +143,7 @@ type held struct {
 	seq int64
 }
 
-// The outbox's limits: how long an op unread is kept, and the most a page
+// The outbox's limits: how long an op not let go of is kept, and the most a page
 // holds as sent, well under the 4 MiB line the bot reads.
 const (
 	keepOps  = time.Hour
@@ -623,7 +623,8 @@ func sentSize(o Op) int {
 	return len(quoted) + video
 }
 
-// Outbox is what the bot hasn't read past yet, oldest first, to save.
+// Outbox is what the bot hasn't let go of yet, oldest first, to save. It may
+// have read them, as it lets go of a post only once it is sent.
 func (s *Server) Outbox() []Held {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -997,7 +998,7 @@ func (s *Server) methods() map[string]handler {
 			s.sampling = p.Capabilities.Sampling != nil
 			s.mu.Unlock()
 			r := initializeResult{ProtocolVersion: Protocol, ServerInfo: serverInfo{Name: s.cfg.Name, Title: s.cfg.Title, Version: s.cfg.Version}}
-			r.Capabilities.Experimental = map[string]Capability{KeyAddon: {Version: Version, Reload: s.cfg.Reload != nil}}
+			r.Capabilities.Experimental = map[string]Capability{KeyAddon: {Version: Version, Reload: s.cfg.Reload != nil, ReadAhead: true}}
 			r.Capabilities.Resources.Subscribe = true
 			return r, nil
 		},
@@ -1053,7 +1054,7 @@ func (s *Server) methods() map[string]handler {
 		"resources/templates/list": func(context.Context, json.RawMessage) (any, error) {
 			return struct {
 				Templates []resourceTemplate `json:"resourceTemplates"`
-			}{[]resourceTemplate{{URITemplate: OutboxURI + "/{cursor}", Name: "outbox", MimeType: "application/json"}}}, nil
+			}{[]resourceTemplate{{URITemplate: OutboxURI + "/{cursor}{?from}", Name: "outbox", MimeType: "application/json"}}}, nil
 		},
 		"resources/subscribe":   func(_ context.Context, raw json.RawMessage) (any, error) { return s.subscribe(raw, true) },
 		"resources/unsubscribe": func(_ context.Context, raw json.RawMessage) (any, error) { return s.subscribe(raw, false) },
@@ -1066,7 +1067,11 @@ func (s *Server) methods() map[string]handler {
 			if !ok {
 				return nil, &rpcError{codeNotFound, "resource not found"}
 			}
-			page, err := json.Marshal(s.read(cursor))
+			cursor, from, ahead := strings.Cut(cursor, OutboxFrom)
+			if !ahead {
+				from = cursor
+			}
+			page, err := json.Marshal(s.read(cursor, from))
 			if err != nil {
 				return nil, err
 			}
@@ -1096,26 +1101,31 @@ func (s *Server) subscribe(raw json.RawMessage, on bool) (any, error) {
 	return struct{}{}, nil
 }
 
-// read is the outbox's page after cursor. A cursor of this run lets go of
-// the ops up to it, which the bot has read; any other, such as one from
-// before a restart, gets everything still held.
-func (s *Server) read(cursor string) Page {
+// read is the outbox's page after from, which is cursor unless the bot reads
+// ahead. A cursor of this run lets go of the ops up to it, which the bot is
+// done with; any other, such as one from before a restart, of none, and a
+// page from one like that has everything still held.
+func (s *Server) read(cursor, from string) Page {
 	most, imageSize := s.imageLimits()
 	s.mu.Lock()
-	after, known := s.cursor(cursor)
+	done, known := s.cursor(cursor)
+	after, started := s.cursor(from)
 	now := s.cfg.Now()
 	n := len(s.outbox)
 	s.outbox = slices.DeleteFunc(s.outbox, func(h held) bool {
-		return known && h.seq <= after || now.Sub(h.Queued) > cmp.Or(s.cfg.Keep, keepOps)
+		return known && h.seq <= done || now.Sub(h.Queued) > cmp.Or(s.cfg.Keep, keepOps)
 	})
 	changed := len(s.outbox) != n
 	last := s.seq
-	if known {
+	if started {
 		last = after
 	}
 	page := Page{Ops: []Op{}}
 	size := 0
 	for _, h := range s.outbox {
+		if started && h.seq <= after {
+			continue
+		}
 		if h.Op.Audio.ogg() && !s.ogg {
 			h.Op.Audio = nil // restored, and this bot, an older one, would drop the post for it
 		}

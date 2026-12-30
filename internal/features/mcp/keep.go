@@ -14,8 +14,8 @@ import (
 )
 
 // maxApplied is how many of an addon's last op IDs are kept, so an op read
-// again is never applied twice: more only while the outbox's cursor waits
-// for a post, as every op after it is read again until then.
+// again is never applied twice, besides those of the ops it may still hold,
+// which are read again after a restart (trimApplied).
 const maxApplied = 1000
 
 // addonState is what is saved of an addon: its live watches, the messages
@@ -232,11 +232,33 @@ func (a *addon) remember(id string) {
 	a.applied = append(a.applied, id)
 }
 
-// trimApplied forgets the oldest ops applied past maxApplied. a.mu is held.
+// trimApplied forgets the oldest ops applied past maxApplied, of those the
+// addon was let forget: not one read past the cursor it was last given, nor,
+// until its outbox is read to its end, one from before it started. a.mu is
+// held.
 func (a *addon) trimApplied() {
-	n := max(len(a.applied)-maxApplied, 0)
-	for _, id := range a.applied[:n] {
-		delete(a.done, id)
+	if len(a.applied) <= maxApplied {
+		return
 	}
-	a.applied = slices.Delete(a.applied, 0, n)
+	held := map[string]bool{}
+	maps.Copy(held, a.unseen)
+	for _, p := range append(slices.Clone(a.pages), page{ids: a.past}) {
+		for _, id := range p.ids {
+			held[id] = true
+		}
+	}
+	n := -maxApplied
+	for _, id := range a.applied {
+		if !held[id] {
+			n++
+		}
+	}
+	a.applied = slices.DeleteFunc(a.applied, func(id string) bool {
+		if n <= 0 || held[id] {
+			return false
+		}
+		n--
+		delete(a.done, id)
+		return true
+	})
 }

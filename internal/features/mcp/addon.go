@@ -322,7 +322,7 @@ type addon struct {
 	dirty    chan struct{}         // its outbox has news: read it
 	up       chan struct{}         // it has started again
 	reloads  atomic.Bool           // it takes ext.MethodReload
-	settled  chan struct{}         // its posts read from the outbox have all been sent or dropped
+	settled  chan struct{}         // a post read from the outbox has been sent, failed or given up
 	matches  chan match            // matched messages, for the watch worker
 	posts    *limiter              // its posts, per chat
 	reacts   *limiter              // its reactions, per chat, at the same rate as its posts
@@ -339,7 +339,13 @@ type addon struct {
 	tombs   map[string]time.Time   // unwatches before their watch, by chat pseudonym, "\x00", watch ID: until when
 	over    map[string][]ended     // finished watches' set answers, by chat key; in memory only
 	cursor  string                 // where its outbox was read and delivered up to; "" for the start
-	next    string                 // where the last read of its outbox ended: the cursor once its posts are sent
+	pages   []page                 // what was read past the cursor, oldest first: it moves past each once its posts are sent
+	ahead   bool                   // it takes a read from past the cursor (ext.Capability.ReadAhead)
+	past    []string               // the IDs of ops before the cursor that no read has let it forget yet
+	behind  bool                   // the last read was ahead of the cursor, so it holds more than one page
+	unseen  map[string]bool        // the IDs of ops from before it, or the bot, last started, until its outbox is read to its end: it may hold any
+	starts  int                    // how often it has started
+	held    int                    // the bytes of the posts in sending
 	applied []string               // the IDs of its last ops applied, oldest first
 	done    map[string]bool        // applied, as a set
 	sending map[string]bool        // the IDs of ops held or in a mailbox: posts, and others made in their turn

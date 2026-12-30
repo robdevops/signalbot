@@ -628,8 +628,7 @@ func TestOutboxDelivery(t *testing.T) {
 			t.Fatalf("%s: %s", o.ID, why)
 		}
 	}
-	a.next = "c.5"
-	a.settle()
+	a.pageRead("c.5", []string{"1", "2", "3", "4", "5"})
 	if a.cursor != "" {
 		t.Fatalf("the cursor moved to %q before the posts were sent", a.cursor)
 	}
@@ -997,7 +996,7 @@ func TestOutboxRefused(t *testing.T) {
 			return ""
 		}
 		o.read(t, o.keyed("1"), o.keyed("2"))
-		o.next = "c.2"
+		o.pageRead("c.2", []string{"1", "2"})
 		got := o.run(61 * time.Second)
 		if len(got) != maxPostTries-1 {
 			t.Fatalf("within a minute %q", got)
@@ -1338,23 +1337,6 @@ func TestOutboxRestart(t *testing.T) {
 			t.Fatalf("without a lease %q, sending %v", got, n.sending)
 		}
 	})
-}
-
-// Every op is remembered while the cursor waits for a post, as each is
-// read again until it moves; then only the last maxApplied.
-func TestAppliedKept(t *testing.T) {
-	a, _ := unitAddon(everything)
-	a.sending["p"], a.next = true, "c.1"
-	for i := range maxApplied + 10 {
-		a.remember(strconv.Itoa(i))
-	}
-	if a.settle(); !a.done["0"] {
-		t.Fatal("forgotten while it may be read again")
-	}
-	delete(a.sending, "p")
-	if a.settle(); a.done["0"] || !a.done["10"] || len(a.applied) != maxApplied || a.cursor != "c.1" {
-		t.Fatalf("%d kept, cursor %q", len(a.applied), a.cursor)
-	}
 }
 
 // One reader per addon: a burst of news never makes two reads at once, a

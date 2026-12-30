@@ -5,7 +5,7 @@
   "description": "The JSON of signalbot's addon extension, for an addon in any language: each object the bot and an addon exchange on top of MCP, under $defs. The keys of the extension start io.github.robdevops.signalbot/. The Go types in addon/types.go are the same messages, and a test keeps the two in step. Each side ignores keys it doesn't know; the objects an addon sends (Watch, Op, Image, Page) forbid them here, so a misspelt key fails validation instead of being ignored.",
   "$defs": {
     "Capability": {
-      "description": "capabilities.experimental[\"io.github.robdevops.signalbot/addon\"] in initialize. The bot offers its chat network and what it can do; an addon answers with the version alone.",
+      "description": "capabilities.experimental[\"io.github.robdevops.signalbot/addon\"] in initialize. The bot offers its chat network and what it can do; an addon answers with the version, and reload and readAhead if it can.",
       "type": "object",
       "properties": {
         "version": {"description": "The extension's version.", "const": 1},
@@ -26,7 +26,8 @@
         "editImages": {"description": "The bot's: a buttons op may have images, which replace those of the post in place, in a chat whose context has editImages. A bot without it changes the buttons alone, so send them only to a bot that offers it.", "type": "boolean"},
         "maxImages": {"description": "The bot's: the most images one post, or a direct command's answer, may have on any of its networks; the context's maxImages is a chat's own. A bot without it takes 2.", "type": "integer", "minimum": 1},
         "imageBytes": {"description": "The bot's: the most a post's or an answer's images may be in all, in bytes before base64. A bot without it takes 2 MiB.", "type": "integer", "minimum": 1},
-        "reload": {"description": "The addon's: it takes the request io.github.robdevops.signalbot/reload, which the bot makes when it is itself told to reload (systemctl reload), to read again what it keeps. The request has no params, and its result is an empty object once the reload is done.", "type": "boolean"}
+        "reload": {"description": "The addon's: it takes the request io.github.robdevops.signalbot/reload, which the bot makes when it is itself told to reload (systemctl reload), to read again what it keeps. The request has no params, and its result is an empty object once the reload is done.", "type": "boolean"},
+        "readAhead": {"description": "The addon's: it takes a read of signalbot://outbox/{cursor}?from={from}, which lets it forget the ops up to cursor alone, and gives the page after from, a later page's cursor: so a post the bot can't send yet doesn't keep the bot from reading on. Its cursors are only letters, digits, '.', '-' and '_'. The bot reads an addon without it from the cursor alone, one page at a time.", "type": "boolean"}
       },
       "required": ["version"]
     },
@@ -260,7 +261,7 @@
       "additionalProperties": false
     },
     "Page": {
-      "description": "The text of resources/read of signalbot://outbox/{cursor}: the ops after cursor. The bot reads from \"0\" at first and then from each page's cursor; an addon gives everything it still holds for a cursor it doesn't know, such as one from before it restarted. A page is at most 3 MiB, under the 4 MiB line the bot reads.",
+      "description": "The text of resources/read of signalbot://outbox/{cursor}: the ops after cursor, which lets the addon forget those up to it. The bot reads from \"0\" at first and then from a page's cursor, once each of that page's posts is sent or given up; until then, from an addon whose capability has readAhead, it reads the pages after it at signalbot://outbox/{cursor}?from={from}: the ops after from, forgetting only those up to cursor, the last such page's. Of the two, an addon may know one and not the other. An addon gives everything it still holds for a cursor it doesn't know, such as one from before it restarted. A page is at most 3 MiB, under the 4 MiB line the bot reads.",
       "type": "object",
       "properties": {
         "cursor": {"description": "Where the next read starts; opaque to the bot.", "type": "string", "minLength": 1},
@@ -312,7 +313,7 @@
       "required": ["role", "content", "model"]
     },
     "Held": {
-      "description": "An op the bot hasn't read past yet, as an addon may save it, with its ID, to post it after a restart. Not on the wire.",
+      "description": "An op the bot hasn't let go of yet, though it may have read past it, as an addon may save it, with its ID, to post it after a restart. Not on the wire.",
       "type": "object",
       "properties": {
         "op": {"$ref": "#/$defs/Op"},
