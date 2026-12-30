@@ -575,6 +575,44 @@ func TestSwapSentAnew(t *testing.T) {
 	}
 }
 
+// A buttons op's picture or video, or its text, sent in a new message is
+// known to the chat's watches as a post is, for replies and reactions, and
+// a picture for the guard; an edit in place adds nothing.
+func TestSwapSentAnewWatched(t *testing.T) {
+	next := [][]ext.Button{{{Label: "Next", Data: "3"}}}
+	for name, tc := range map[string]struct {
+		op         ext.Op
+		sent, pics []int64
+		anew       []int64
+	}{
+		"a picture":  {ext.Op{Images: []ext.Image{{Data: tinyPNG(), MimeType: "image/png"}}}, []int64{501, 502}, []int64{502}, []int64{502}},
+		"a video":    {ext.Op{Video: &ext.Video{Data: base64.StdEncoding.EncodeToString([]byte("pond")), MimeType: "video/mp4"}}, []int64{501, 502}, nil, []int64{502}},
+		"text alone": {ext.Op{Text: "The pond"}, []int64{501, 502}, nil, []int64{502}},
+		"in place":   {ext.Op{Images: []ext.Image{{Data: tinyPNG(), MimeType: "image/png"}}}, []int64{501}, nil, []int64{501}},
+	} {
+		a, h := buttonAddon(&pressConn{result: `{"content":[]}`}, true)
+		h.Bot.Caps = feature.Caps{Buttons: true, EditMedia: true, EditVideo: true, Video: 16}
+		a.cfg.Post, a.cfg.Watch, a.cfg.watchMax = true, true, 24*time.Hour
+		a.posts = newLimiter(rateConfig{PerMinute: 60, Burst: 20})
+		a.lease(inA)
+		w := a.watch(t.Context(), said(inA, "alice-id", 1, "/map"), ext.Watch{ID: "map", Until: time.Now().Add(time.Hour).Format(time.RFC3339), Tool: "cmd", Replies: true, Reactions: true, Guard: "No hints"})
+		if w == nil {
+			t.Fatal("watch refused")
+		}
+		chat := a.chatID(inA)
+		a.apply(ext.Op{ID: "1", Op: "post", Chat: chat, Text: "The map", Buttons: next, OnPress: "press"})
+		h.Posts()[0].OnSent([]int64{501}, false)
+		tc.op.ID, tc.op.Op, tc.op.Chat, tc.op.Post, tc.op.Buttons = "2", "buttons", chat, "1", next
+		if why := a.apply(tc.op); why != "" {
+			t.Fatal(why)
+		}
+		h.Posts()[1].OnSent(tc.anew, false)
+		if !slices.Equal(w.Sent, tc.sent) || !slices.Equal(w.Pictures, tc.pics) {
+			t.Errorf("%s: sent %v, pictures %v", name, w.Sent, w.Pictures)
+		}
+	}
+}
+
 // The context says how the chat's disappearing-messages timer is, where its
 // network has them, but not for a press, which doesn't tell.
 func TestContextTimer(t *testing.T) {
