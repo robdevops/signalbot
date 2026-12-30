@@ -351,6 +351,7 @@ type addon struct {
 	sending map[string]bool        // the IDs of ops held or in a mailbox: posts, and others made in their turn
 	charged map[string]bool        // post ops counted against the rate before the bot restarted, by ID
 	trouble map[string]trouble     // how sending goes in a chat where a post was dropped, until none waits there, by its pseudonym
+	outages map[string]outage      // in a chat whose last post waiting was given up to make room, by its pseudonym
 	typing  map[string]*typingOn   // by chat pseudonym: the typing a typing op started there
 	waiting map[string][]*outgoing // by chat pseudonym, while a post of its waits in the chat's mailbox: those held to send after it, in turn
 	posted  map[string]posted      // the post ops it sent, by ID, for a later post's replyTo
@@ -382,7 +383,7 @@ func newAddon(server, title string, cfg addonConfig, secret []byte, c conn, bot 
 		matches: make(chan match, maxMatches), posts: newLimiter(cfg.Rate), reacts: newLimiter(cfg.Rate), calls: newLimiter(watchRate), asks: hourly(cfg.Model), cmds: map[string]commandRun{},
 		refs: map[string]ref{}, names: map[string]seen{}, watches: map[string][]*watch{}, claims: map[claimKey]claim{},
 		leases: map[string]lease{}, tombs: map[string]time.Time{}, done: map[string]bool{},
-		sending: map[string]bool{}, charged: map[string]bool{}, trouble: map[string]trouble{}, waiting: map[string][]*outgoing{}, typing: map[string]*typingOn{}, posted: map[string]posted{},
+		sending: map[string]bool{}, charged: map[string]bool{}, trouble: map[string]trouble{}, outages: map[string]outage{}, waiting: map[string][]*outgoing{}, typing: map[string]*typingOn{}, posted: map[string]posted{},
 		offers: map[string]*offer{}, editables: map[string]editRef{}}
 }
 

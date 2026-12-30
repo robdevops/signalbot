@@ -345,6 +345,9 @@ func (a *addon) shed() bool {
 		return true
 	}
 	stopped := t.again.Stop() // else it is being tried: that settles it
+	if stopped {
+		a.outages[id] = outage{t.since, now}
+	}
 	a.mu.Unlock()
 	if stopped {
 		a.giveUp(id, t.out)
@@ -408,6 +411,11 @@ type trouble struct {
 	out           *outgoing   // what is tried again
 	again         *time.Timer // and when
 }
+
+// outage is that of a chat whose last waiting post was given up to make
+// room (shed): since when, and when that was. Its next post, if it fails too
+// within maxFull, is part of it, or each would stop the other chats anew.
+type outage struct{ since, shed time.Time }
 
 // apply does what o asks, once, and returns why it was dropped, if it was.
 // A post, an edit, a delete or a buttons op counts as applied only once it
@@ -970,6 +978,7 @@ func (a *addon) mailLate(id string, out *outgoing) {
 func (a *addon) answered(id string, ok bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	delete(a.outages, id)
 	if t, had := a.trouble[id]; had {
 		if ok {
 			t.refused = 0
@@ -1051,6 +1060,9 @@ func (a *addon) again(id string, out *outgoing, down bool) bool {
 	if down {
 		if t.down == 0 {
 			t.since, first = now, true
+			if o, ok := a.outages[id]; ok && now.Sub(o.shed) < maxFull {
+				t.since, first = o.since, false
+			}
 		}
 		wait = min(postRetry<<min(t.down, 10), maxDownRetry)
 		t.down++
@@ -1058,6 +1070,7 @@ func (a *addon) again(id string, out *outgoing, down bool) bool {
 		wait = postRetry << min(t.refused, maxPostTries)
 		t.refused, t.down = t.refused+1, 0
 	}
+	delete(a.outages, id) // t has it from here, or the network answered
 	over := down && now.Sub(t.since) >= maxDown || !down && t.refused >= maxPostTries
 	if !over {
 		t.out, t.again = out, time.AfterFunc(wait, func() { a.retry(id, out) })
@@ -1163,7 +1176,9 @@ func (a *addon) trimPosted() {
 func (a *addon) sent(log logx.L, out *outgoing, ok bool) {
 	a.mu.Lock()
 	if ok && out.edit == "" && out.del == "" && !out.buttons && !out.react { // those say so themselves (answered)
-		if id := a.chatID(out.Chat); a.trouble[id] != (trouble{}) {
+		id := a.chatID(out.Chat)
+		delete(a.outages, id)
+		if a.trouble[id] != (trouble{}) {
 			a.trouble[id] = trouble{}
 		}
 	}

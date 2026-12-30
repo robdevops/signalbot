@@ -417,6 +417,67 @@ func TestReadAheadLongOutage(t *testing.T) {
 	})
 }
 
+// Large posts for several chats of a network that is down, none held behind
+// another, stop the others once, not again after each round given up. An
+// outage that starts later, once a post went or a while after, is a new one.
+func TestReadAheadManyDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := everything
+		cfg.Rate = rateConfig{40, 10}
+		o := newOutboxTest(t, cfg)
+		o.h.Bot.Caps.Video = feature.MaxVideo
+		c := newBoxConn(t, 0)
+		defer c.stop()
+		var chats []string
+		for i := range 2 {
+			chat := feature.Chat{GroupID: fmt.Sprint("down", i)}
+			o.lease(chat)
+			chats = append(chats, o.chatID(chat))
+		}
+		up := false
+		o.answer = func(p feature.Post) string {
+			if p.Chat != inB && !up {
+				return "down"
+			}
+			return ""
+		}
+		defer o.readBox(c)()
+		media := clip(maxAheadBytes / 2)
+		queue := func() {
+			for _, chat := range chats {
+				c.s.Queue(ext.Op{Op: "typing", Chat: chat}, ext.Op{Op: "post", Chat: chat, Text: "a", Video: media})
+			}
+			c.s.Queue(ext.Op{Op: "post", Chat: o.chatID(inB), Text: "b"})
+		}
+		for m := 0; m < 40; m += 10 {
+			queue()
+			if got := notDown(o.run(10 * time.Minute)); m > 10 && !slices.Equal(got, []string{"b"}) {
+				t.Fatalf("minute %d: %q", m, got)
+			}
+		}
+		for _, sends := range []bool{true, false} { // whether each chat's network takes a post between the two
+			up = true
+			if sends {
+				o.run(2 * time.Minute)
+				for _, chat := range chats {
+					c.s.Queue(ext.Op{Op: "post", Chat: chat, Text: "a"})
+				}
+				o.run(2 * time.Minute)
+			} else {
+				o.run(maxFull)
+			}
+			up = false
+			queue()
+			if got := notDown(o.run(maxFull - time.Minute)); len(got) != 0 {
+				t.Fatalf("sends %v: a new outage: %q", sends, got)
+			}
+			if got := notDown(o.run(2 * time.Minute)); !slices.Equal(got, []string{"b"}) {
+				t.Fatalf("sends %v: then %q", sends, got)
+			}
+		}
+	})
+}
+
 // Past maxAheadOps ops read ahead, the cursor moves on past a post that
 // waits, which goes in the end all the same, and once, over a restart of the
 // addon too; the IDs remembered are bounded.
