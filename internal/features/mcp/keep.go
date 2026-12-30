@@ -14,8 +14,9 @@ import (
 )
 
 // maxApplied is how many of an addon's last op IDs are kept, so an op read
-// again is never applied twice: more only while the outbox's cursor waits
-// for a post, as every op after it is read again until then.
+// again is never applied twice: more, up to maxAheadOps or a page over it,
+// only until a read lets the addon forget them all, as every op it still
+// holds is read again after a restart.
 const maxApplied = 1000
 
 // addonState is what is saved of an addon: its live watches, the messages

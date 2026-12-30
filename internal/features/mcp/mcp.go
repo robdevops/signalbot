@@ -458,6 +458,7 @@ type handshake struct {
 	addon        bool   // it speaks signalbot's extension, at the bot's version
 	subscribe    bool   // it takes resource subscriptions
 	reload       bool   // an addon that takes ext.MethodReload
+	ahead        bool   // an addon that takes ext.OutboxFrom
 }
 
 // botInfo is what the bot tells a server of itself in the handshake.
@@ -533,6 +534,7 @@ func initialize(ctx context.Context, c conn, self botInfo) (handshake, error) {
 		version:      txt.Clamp(txt.SafeName(r.ServerInfo.Version), 60),
 		addon:        addon,
 		reload:       addon && offered.Reload,
+		ahead:        addon && offered.ReadAhead,
 		subscribe:    r.Capabilities.Resources.Subscribe,
 	}, c.notify(ctx, "notifications/initialized", nil)
 }

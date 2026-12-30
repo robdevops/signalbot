@@ -24,6 +24,16 @@ import (
 // more can't keep the reader.
 const maxPages = 100
 
+// How far the outbox is read ahead of posts still waiting to be sent, so
+// one chat's outage doesn't stop the others: the next page is read while
+// those waiting are under maxAheadBytes, which has room for a stuck video,
+// and fewer than maxAheadOps IDs are remembered, as each op past the cursor
+// is read again after a restart. A page can take it over either.
+const (
+	maxAheadBytes = 24 << 20
+	maxAheadOps   = 5000
+)
+
 // Reading the outbox again: after a failed read, from retryDelay, doubling
 // to maxRetryDelay while reads keep failing. Tests shorten retryDelay.
 var retryDelay = 10 * time.Second
@@ -47,6 +57,13 @@ const (
 // the bot wasn't listening.
 func (a *addon) ready(ctx context.Context, hs handshake) {
 	a.reloads.Store(hs.reload)
+	a.mu.Lock()
+	a.ahead = hs.ahead
+	// It may hold every op again, from before the cursor too: read from
+	// there, with every ID kept until all have been read.
+	a.pages, a.caught = nil, false
+	a.starts++
+	a.mu.Unlock()
 	select {
 	case a.up <- struct{}{}:
 	default:
@@ -106,12 +123,14 @@ func errNotFound(err error) bool {
 // it all. What is dropped is counted in one warning.
 //
 // Delivery is at least once: the cursor, which lets the addon forget the
-// ops before it, moves past a post only once the post is sent. Until then
-// a read starts from before it, and skips it while it waits; one dropped
+// ops before it, moves past a post only once the post is sent. One dropped
 // before it was sent, such as while the bot stops or before the network is
 // up, is posted again, and the chat's later ones wait behind it, so they
-// arrive in order (again). A page with more after it waits for
-// its posts, since reading the next lets the addon forget them.
+// arrive in order (again). Meanwhile the pages after it are read
+// ahead, each read naming the cursor and where its page starts, while there
+// is room; after a restart all of them are read again, and what was applied
+// is skipped. An older addon takes the cursor alone: each read starts there,
+// and a page with more after it waits for its posts.
 func (a *addon) drain(ctx context.Context) bool {
 	dropped := map[string]int{}
 	defer func() {
@@ -130,15 +149,26 @@ func (a *addon) drain(ctx context.Context) bool {
 		}
 		logx.Warnf("addon %s: dropped %d %s: %s", a.server, n, unit, strings.Join(parts, ", "))
 	}()
-	a.mu.Lock()
-	a.next = "" // only this read's end may become the cursor
-	a.mu.Unlock()
-	for range maxPages {
+	for i := range maxPages {
+		a.mu.Lock()
+		ahead := a.ahead
+		a.mu.Unlock()
+		if (ahead || i > 0) && !a.wait(ctx) {
+			return false
+		}
 		a.mu.Lock()
 		cursor := cmp.Or(a.cursor, "0")
+		from, uri := cursor, ext.OutboxURI+"/"+cursor
+		if n := len(a.pages); a.ahead && n > 0 {
+			from = a.pages[n-1].end
+			uri += ext.OutboxFrom + from
+		}
+		// This read lets go of every op applied so far, so none is read again.
+		trim := a.caught && len(a.sending) == 0
+		starts := a.starts
 		a.mu.Unlock()
 		rctx, cancel := context.WithTimeout(ctx, callTimeout)
-		res, err := a.conn.call(rctx, "resources/read", map[string]string{"uri": ext.OutboxURI + "/" + cursor})
+		res, err := a.conn.call(rctx, "resources/read", map[string]string{"uri": uri})
 		cancel()
 		var r struct {
 			Contents []struct {
@@ -157,39 +187,52 @@ func (a *addon) drain(ctx context.Context) bool {
 			logx.Warnf("MCP server %s: its outbox was malformed (%d bytes)", a.server, len(res))
 			return false
 		}
+		a.mu.Lock()
+		restarted := a.starts != starts
+		if trim && !restarted {
+			a.trimApplied()
+		}
+		a.mu.Unlock()
+		if restarted { // the page is the last run's: read again, from the cursor
+			return false
+		}
+		var ids []string
 		for _, o := range p.Ops {
 			if why := a.apply(o); why != "" {
 				dropped[why]++
 			}
+			ids = append(ids, o.ID)
 		}
 		res, r.Contents, p.Ops = nil, nil, nil // a video's page is large, and its posts may take a while
 		a.mu.Lock()
-		a.next = cmp.Or(p.Cursor, cursor)
-		if !p.More {
-			clear(a.charged) // any left are no longer in the outbox
+		if a.starts == starts {
+			if !a.ahead {
+				a.pages = nil // read again from the cursor, so this page has them all
+			}
+			a.pageRead(cmp.Or(p.Cursor, from), ids)
+			if !p.More {
+				a.caught = true
+				clear(a.charged) // any left are no longer in the outbox
+			}
 		}
-		a.settle()
 		a.mu.Unlock()
 		a.changed()
 		if !p.More {
 			return true
 		}
-		if !a.wait(ctx) {
-			return false
-		}
 	}
 	return false
 }
 
-// wait waits until every post read from the outbox has been sent or
-// dropped, and reports whether the cursor then moved past them.
+// wait waits until there is room to read another page, and reports whether
+// there is: false if ctx ended.
 func (a *addon) wait(ctx context.Context) bool {
 	for {
 		a.mu.Lock()
-		n, moved := len(a.sending), a.next == ""
+		room := len(a.sending) == 0 || a.ahead && a.held < maxAheadBytes && len(a.applied)+len(a.sending) < maxAheadOps
 		a.mu.Unlock()
-		if n == 0 {
-			return moved
+		if room {
+			return true
 		}
 		select {
 		case <-ctx.Done():
@@ -199,13 +242,30 @@ func (a *addon) wait(ctx context.Context) bool {
 	}
 }
 
-// settle moves the cursor to where the last read ended, once every post it
-// read has been sent or given up; the ops before that aren't read again,
-// so only the last few are remembered. a.mu is held.
+// page is one read of the outbox past the cursor: where it ended, and the
+// IDs of its ops that were still to be made then.
+type page struct {
+	end     string
+	waiting []string
+}
+
+// pageRead records a page read, of the ops ids, up to end. a.mu is held.
+func (a *addon) pageRead(end string, ids []string) {
+	ids = slices.DeleteFunc(ids, func(id string) bool { return !a.sending[id] })
+	if n := len(a.pages); n > 0 && len(ids) == 0 {
+		a.pages[n-1].end = end // nothing to wait for but the page before
+	} else {
+		a.pages = append(a.pages, page{end, ids})
+	}
+	a.settle()
+}
+
+// settle moves the cursor past each page, from the oldest, whose every op
+// has been made or given up. a.mu is held.
 func (a *addon) settle() {
-	if len(a.sending) == 0 && a.next != "" {
-		a.cursor, a.next = a.next, ""
-		a.trimApplied()
+	for len(a.pages) > 0 && !slices.ContainsFunc(a.pages[0].waiting, func(id string) bool { return a.sending[id] }) {
+		a.cursor = a.pages[0].end
+		a.pages = a.pages[1:]
 	}
 }
 
@@ -544,6 +604,7 @@ type outgoing struct {
 	offer    *offer   // the DM pass offered in its DM, which its sending, or its report, may give
 	texts    []string // each op's text, in turn, as merged into Text
 	tries    int      // how often it was dropped
+	size     int      // its bytes in memory, counted in addon.held until it is made
 	// edit is not a post but an edit op's: the ID of the post op whose
 	// text it replaces with Text; editOp is the edit op itself.
 	edit   string
@@ -581,6 +642,25 @@ func (o *outgoing) fits(p *outgoing) bool {
 		utf8.RuneCountInString(merged(o.Text, p.Text)) <= maxAnswer
 }
 
+// bytes is about how much memory o takes: its text and media, and its op's,
+// if it is made from that.
+func (o *outgoing) bytes() int {
+	n := len(o.Text) + len(o.Audio) + len(o.editOp.Text)
+	for _, p := range o.Pictures {
+		n += len(p.Data) + len(p.Sticker)
+	}
+	if o.Video != nil {
+		n += len(o.Video.Data)
+	}
+	for _, im := range o.editOp.Images {
+		n += len(im.Data)
+	}
+	if v := o.editOp.Video; v != nil {
+		n += len(v.Data)
+	}
+	return n
+}
+
 // sticker reports whether o goes as a sticker, its text after it.
 func (o *outgoing) sticker() bool { return len(o.Pictures) == 1 && o.Pictures[0].Sticker != nil }
 
@@ -598,6 +678,10 @@ func (a *addon) send(id string, out *outgoing) (why string) {
 	for _, op := range out.ops {
 		a.sending[op] = true
 	}
+	if len(out.ops) > 0 { // not typing, which nothing waits for
+		out.size = out.bytes()
+		a.held += out.size
+	}
 	if held, waiting := a.waiting[id]; waiting {
 		if n := len(held); n > 0 && held[n-1].fits(out) {
 			last := held[n-1]
@@ -605,6 +689,7 @@ func (a *addon) send(id string, out *outgoing) (why string) {
 			last.Pictures = append(last.Pictures, out.Pictures...)
 			last.ops = append(last.ops, out.ops...)
 			last.texts = append(last.texts, out.texts...)
+			last.size += out.size
 		} else {
 			a.waiting[id] = append(held, out)
 		}
@@ -936,16 +1021,14 @@ func (a *addon) sent(log logx.L, out *outgoing, ok bool) {
 		delete(a.sending, id)
 		a.remember(id)
 	}
+	a.held -= out.size
 	a.settle()
-	settled := len(a.sending) == 0
 	a.mu.Unlock()
 	a.changed()
 	if !ok && out.report == "" && !out.typing { // with a report, the addon is told
 		log.Warnf("addon %s: %d posts dropped: not sent after %d tries", a.server, len(out.ops), max(out.tries, 1))
 	}
-	if settled {
-		a.signalSettled()
-	}
+	a.signalSettled()
 }
 
 // report queues the call of a post op's report tool with r, for the watch
@@ -965,8 +1048,8 @@ func (a *addon) report(r ext.Report, chat feature.Chat, tool string, of *offer) 
 	}
 }
 
-// signalSettled tells a read waiting for its posts that none is being
-// sent.
+// signalSettled tells a read waiting for room that a post was sent or
+// given up.
 func (a *addon) signalSettled() {
 	select {
 	case a.settled <- struct{}{}:

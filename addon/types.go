@@ -19,12 +19,15 @@ import (
 )
 
 // The protocol: the MCP version, the prefix of every key of the extension,
-// the extension's version, and the outbox's URI.
+// the extension's version, the outbox's URI, and what goes between the
+// cursor and where to read from in a read ahead (Capability.ReadAhead).
 const (
 	Protocol  = "2025-06-18"
 	Vendor    = "io.github.robdevops.signalbot/"
 	Version   = 1
 	OutboxURI = "signalbot://outbox"
+
+	OutboxFrom = "?from="
 )
 
 // MethodReload is the request the bot makes of an addon that offers
@@ -63,7 +66,7 @@ const (
 
 // Capability is the extension's entry in capabilities.experimental under
 // KeyAddon. The bot offers its chat network and what it can do; an addon
-// answers with the version, and Reload if it can.
+// answers with the version, and Reload and ReadAhead if it can.
 type Capability struct {
 	Version        int      `json:"version"`
 	Network        string   `json:"network,omitempty"`        // the bot's chat network, as it names itself: "signal", "telegram"; on several, the first
@@ -131,6 +134,13 @@ type Capability struct {
 	ImageBytes int `json:"imageBytes,omitempty"`
 	// Reload is the addon's: it takes MethodReload (Config.Reload).
 	Reload bool `json:"reload,omitempty"`
+	// ReadAhead is the addon's: it takes a read of
+	// OutboxURI/<cursor>?from=<cursor>, which lets go of the ops up to the
+	// first cursor alone and gives the page after the second, so a post the
+	// bot can't send yet doesn't keep it from reading on. Its cursors are
+	// letters, digits, ".", "-" and "_". A Server always does; the bot reads
+	// an addon without it (older) from the cursor alone.
+	ReadAhead bool `json:"readAhead,omitempty"`
 }
 
 // The text styles a network may show from a post's Markdown
@@ -561,14 +571,15 @@ type StickerPack struct {
 	Number int    `json:"number"` // the sticker's number in it, from 0
 }
 
-// Page is what reading the outbox at OutboxURI + "/" + cursor returns.
+// Page is what reading the outbox at OutboxURI + "/" + cursor returns, with
+// OutboxFrom and a later cursor after it to read ahead.
 type Page struct {
 	Cursor string `json:"cursor"`
 	More   bool   `json:"more"`
 	Ops    []Op   `json:"ops"`
 }
 
-// Held is an op the bot hasn't read past yet, as an addon saves it to post
+// Held is an op the bot hasn't let go of yet, as an addon saves it to post
 // it after a restart (Server.Outbox, Server.Restore).
 type Held struct {
 	Op     Op        `json:"op"`
