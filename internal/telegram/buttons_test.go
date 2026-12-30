@@ -458,3 +458,18 @@ func TestEditAnewSilent(t *testing.T) {
 		}
 	}
 }
+
+// A picture Telegram refuses after a video, with no text, leaves the
+// buttons to a message of their own.
+func TestButtonsOutliveRefusedPicture(t *testing.T) {
+	captureLogs(t)
+	f := newFake(t)
+	f.results["sendVideo"] = `{"message_id":601}`
+	f.errs["sendPhoto"] = `{"ok":false,"error_code":400,"description":"Bad Request: wrong file"}`
+	mk := feature.Markup{Buttons: [][]feature.Button{{{Label: "Next", Data: "next"}}}}
+	ids := connected(f.client()).Send(feature.Chat{GroupID: groupS}, "", []feature.Picture{{Data: []byte("\x89PNG\r\n\x1a\n")}}, nil, 0, &feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}}, mk)
+	m := f.callsTo("sendMessage")
+	if !reflect.DeepEqual(ids, []int64{601, 500}) || len(m) != 1 || m[0].Params["text"] != "·" || m[0].Params["reply_markup"] == nil {
+		t.Errorf("ids %v, sendMessage %+v", ids, m)
+	}
+}
