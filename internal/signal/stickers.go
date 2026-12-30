@@ -23,13 +23,18 @@ const (
 	packAddAgain = 10 * time.Minute // how long after a pack couldn't be added it is tried again
 )
 
+// packAwayAgain is packAddAgain where Signal couldn't be reached: less than
+// a post waits between tries in a long outage, so it goes as a sticker after
+// it, but enough that not every post asks. Tests shorten it.
+var packAwayAgain = 30 * time.Second
+
 // stickers is the sticker packs the bot sends from. Its zero value saves none.
 type stickers struct {
 	doc *state.Doc // saved; nil if it can't be
 
 	mu     sync.Mutex // held while a pack is added to signal-cli, too
 	saved  savedStickers
-	missed map[string]time.Time // when each pack couldn't be added
+	missed map[string]time.Time // until when each pack that couldn't be added isn't tried again
 }
 
 // savedStickers is signal-stickers.json.
@@ -84,7 +89,7 @@ func (c *Client) addPack(pack feature.StickerPack, again bool) bool {
 	if has && !again {
 		return true
 	}
-	if time.Since(s.missed[pack.ID]) < packAddAgain {
+	if time.Now().Before(s.missed[pack.ID]) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), packWait)
@@ -96,15 +101,20 @@ func (c *Client) addPack(pack feature.StickerPack, again bool) bool {
 		s.missed = map[string]time.Time{}
 	}
 	if err != nil {
-		if !errors.Is(err, errNotConnected) { // else it wasn't asked: it is once signal-cli is back
-			s.missed[pack.ID] = time.Now()
+		switch why := kind(err); {
+		case errors.Is(err, errNotConnected), why == feature.Unsure && !errors.Is(err, context.DeadlineExceeded):
+			// signal-cli is gone: until it is back, asking fails at once
+		case why == feature.Down:
+			s.missed[pack.ID] = time.Now().Add(packAwayAgain)
+		default: // refused, or too slow, which each post would wait for
+			s.missed[pack.ID] = time.Now().Add(packAddAgain)
 		}
 		log.Warnf("a sticker pack couldn't be added to signal-cli, so its stickers go as pictures: %v", err)
 		return false
 	}
 	delete(s.missed, pack.ID)
 	if again {
-		s.missed[pack.ID] = time.Now() // not twice in a row: if the next send fails too, wait
+		s.missed[pack.ID] = time.Now().Add(packAddAgain) // not twice in a row: if the next send fails too, wait
 	}
 	if !has {
 		s.saved.Added = append(s.saved.Added, pack.ID)

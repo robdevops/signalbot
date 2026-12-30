@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/state"
@@ -144,5 +145,42 @@ func TestStickerPackAway(t *testing.T) {
 	c.Send(alice, "", pic, nil, 0, nil, feature.Markup{})
 	if names, pictures := stickersSent(f); len(names) != 1 || pictures != 0 {
 		t.Errorf("stickers %v, %d pictures", names, pictures)
+	}
+}
+
+// A pack that couldn't be added as signal-cli went away while asked, or
+// couldn't reach Signal, is asked for again soon; one refused isn't.
+func TestStickerPackAskedAgain(t *testing.T) {
+	defer func(d time.Duration) { packAwayAgain = d }(packAwayAgain)
+	packAwayAgain = 0
+	pic := emblem(&feature.StickerPack{ID: packID, Key: packKey, Number: 4})
+	for _, tc := range []struct {
+		name, answer string
+		stickers     int
+	}{
+		{"connection dropped", "drop", 1},
+		{"Signal away", away, 1},
+		{"refused", `error {"code":-1,"message":"Invalid sticker pack"}`, 0},
+	} {
+		captureLogs(t)
+		f := newFake(t)
+		c := newClient(f.sock, allowAll(), nil)
+		c.backoff = 10 * time.Millisecond
+		_, conn := run(t, c, f)
+		f.hook("addStickerPack", func(map[string]any) string {
+			if tc.answer == "drop" {
+				conn.Close()
+				return "silence"
+			}
+			return tc.answer
+		})
+		c.Send(alice, "", pic, nil, 0, nil, feature.Markup{})
+		f.hook("addStickerPack", func(map[string]any) string { return `{}` })
+		c.awayAt.Store(0)
+		eventually(t, "signal-cli back", func() bool { return c.Up(t.Context()) })
+		c.Send(alice, "", pic, nil, 0, nil, feature.Markup{})
+		if names, _ := stickersSent(f); len(names) != tc.stickers {
+			t.Errorf("%s: stickers %v", tc.name, names)
+		}
 	}
 }
