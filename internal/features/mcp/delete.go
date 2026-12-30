@@ -30,7 +30,7 @@ func (a *addon) delete(o ext.Op) (why string) {
 	case a.host == nil || !a.host.Net(chat).Caps.Delete:
 		return "deletes where the network can't"
 	}
-	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat}, ops: []string{o.ID}, del: o.Post, editOp: o})
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat}, ops: []string{o.ID}, del: o.Post})
 	return ""
 }
 

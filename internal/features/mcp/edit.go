@@ -157,7 +157,7 @@ func (a *addon) edit(o ext.Op) (why string) {
 		}
 		return why
 	}
-	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat, Text: text}, ops: []string{o.ID}, edit: o.Post, editOp: o, report: o.Report})
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat, Text: text}, ops: []string{o.ID}, edit: o.Post, report: o.Report})
 	return ""
 }
 
@@ -202,7 +202,7 @@ func (a *addon) mailEdit(id string, out *outgoing) {
 			a.answered(id, edited)
 		}
 		if out.report != "" {
-			rep := ext.Report{Op: out.editOp.ID, Chat: id, Sent: edited}
+			rep := ext.Report{Op: out.ops[0], Chat: id, Sent: edited}
 			switch {
 			case failed:
 				rep.Reason = ext.ReportFailed

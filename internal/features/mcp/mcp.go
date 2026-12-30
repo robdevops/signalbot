@@ -778,7 +778,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			h.IntroLine("**" + label + "**: " + strings.Join(own, ", "))
 		}
 		if a != nil {
-			c.(*stdioConn).ready = a.ready
+			c.(*stdioConn).ready, c.(*stdioConn).exited = a.ready, a.exited
 			a.ready(ctx, hs)
 			h.Go(a.work)
 			h.Go(a.readOutbox)

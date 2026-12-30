@@ -80,6 +80,7 @@ type stdioConn struct {
 	state   string                           // an addon's default <prefix>STATE_DIR; "" for none
 	updated chan struct{}                    // an addon's: marked, without waiting, when it says a resource was updated
 	ready   func(context.Context, handshake) // an addon's: called each time it has started again and initialized
+	exited  func()                           // an addon's: called each time it has exited, before it is started again
 
 	nextID  atomic.Int64
 	mu      sync.Mutex // guards stdin, pending, done, stop, life, serve, serving and the stderr counts
@@ -402,6 +403,9 @@ func (c *stdioConn) supervise(ctx context.Context) {
 			<-done
 			return
 		case <-done:
+		}
+		if c.exited != nil {
+			c.exited()
 		}
 		logx.Warnf("MCP server %s exited; restarting in %s", c.name, backoff)
 		select {

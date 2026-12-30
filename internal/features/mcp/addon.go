@@ -344,13 +344,13 @@ type addon struct {
 	past    []string               // the IDs of ops before the cursor that no read has let it forget yet
 	behind  bool                   // the last read was ahead of the cursor, so it holds more than one page
 	unseen  map[string]bool        // the IDs of ops from before it, or the bot, last started, until its outbox is read to its end: it may hold any
-	starts  int                    // how often it has started
-	held    int                    // the bytes of the posts in sending
+	runs    int                    // how often it has exited or started
+	held    int                    // about the bytes of the posts in sending
 	applied []string               // the IDs of its last ops applied, oldest first
 	done    map[string]bool        // applied, as a set
 	sending map[string]bool        // the IDs of ops held or in a mailbox: posts, and others made in their turn
 	charged map[string]bool        // post ops counted against the rate before the bot restarted, by ID
-	trouble map[string]trouble     // how sending goes in a chat where the last post was dropped, by its pseudonym
+	trouble map[string]trouble     // how sending goes in a chat where a post was dropped, until none waits there, by its pseudonym
 	typing  map[string]*typingOn   // by chat pseudonym: the typing a typing op started there
 	waiting map[string][]*outgoing // by chat pseudonym, while a post of its waits in the chat's mailbox: those held to send after it, in turn
 	posted  map[string]posted      // the post ops it sent, by ID, for a later post's replyTo

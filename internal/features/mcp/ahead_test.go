@@ -321,46 +321,223 @@ func TestReadAheadEdits(t *testing.T) {
 	}
 }
 
-// Past maxAheadBytes of posts waiting, or maxAheadOps ops, the next page
-// waits, unread, till there is room; then all goes, and only the last
-// maxApplied IDs are kept.
-func TestReadAheadCap(t *testing.T) {
-	video := &ext.Video{MimeType: "video/mp4", Data: base64.StdEncoding.EncodeToString(make([]byte, maxAheadBytes/2))}
-	for _, full := range []string{"bytes", "ops"} {
+// clip is a video of n bytes, which counts towards maxAheadBytes on a
+// network that takes videos.
+func clip(n int) *ext.Video {
+	return &ext.Video{MimeType: "video/mp4", Data: base64.StdEncoding.EncodeToString(make([]byte, n))}
+}
+
+// aDown answers posts in inA with "down" until up is set.
+func aDown(up *bool) func(feature.Post) string {
+	return func(p feature.Post) string {
+		if p.Chat == inA && !*up {
+			return "down"
+		}
+		return ""
+	}
+}
+
+func notDown(texts []string) []string {
+	return slices.DeleteFunc(texts, func(s string) bool { return strings.HasSuffix(s, " down") })
+}
+
+// Past maxAheadBytes of posts waiting, the next page waits, unread, till
+// the network has been down for maxFull: then a post is given up, one held
+// behind another or, with none, one being tried, and all goes on.
+func TestReadAheadFull(t *testing.T) {
+	inC := feature.Chat{GroupID: "C"}
+	for _, second := range []feature.Chat{inA, inC} { // the chat of the second large post
 		synctest.Test(t, func(t *testing.T) {
 			o := newOutboxTest(t, fast)
 			o.h.Bot.Caps.Video = feature.MaxVideo
+			o.lease(inC)
 			c := newBoxConn(t, 0)
 			defer c.stop()
-			o.answer = func(feature.Post) string { return "down" }
-			defer o.readBox(c)()
-			if full == "bytes" {
-				c.s.Queue(ext.Op{Op: "post", Chat: o.chat, Text: "a1", Video: video}, ext.Op{Op: "post", Chat: o.chat, Text: "a2", Video: video})
-			} else {
-				c.s.Queue(bulky(o.chat, "a1"), bulky(o.chat, "a2"))
-				c.s.Queue(slices.Repeat([]ext.Op{{Op: "timer", Chat: o.chat, Timer: 3600}}, maxAheadOps-3)...)
-				c.s.Queue(ext.Op{Op: "timer", Chat: o.chat, Timer: 3600, Video: &ext.Video{MimeType: "video/mp4", Data: filler.Data + filler.Data}}) // a page alone
+			up := false
+			o.answer = func(p feature.Post) string {
+				if p.Chat != inB && !up {
+					return "down"
+				}
+				return ""
 			}
-			c.s.Queue(bulky(o.chatID(inB), "b1"), bulky(o.chatID(inB), "b2"))
+			defer o.readBox(c)()
+			b := o.chatID(inB)
+			c.s.Queue(ext.Op{Op: "post", Chat: o.chat, Text: "1", Video: clip(maxAheadBytes / 2)},
+				ext.Op{Op: "post", Chat: o.chatID(second), Text: "2", Video: clip(maxAheadBytes / 2)}, bulky(b, "b1"), bulky(b, "b2"))
 			o.run(10 * time.Second)
 			reads := len(c.reads)
-			for _, s := range o.run(30 * time.Minute) {
-				if s != "a1 down" {
-					t.Fatalf("%s: %q", full, s)
-				}
+			if got := notDown(o.run(maxFull - time.Minute)); len(got) != 0 || len(c.reads) != reads {
+				t.Fatalf("while full %q, read %d times more", got, len(c.reads)-reads)
 			}
-			if len(c.reads) != reads {
-				t.Fatalf("%s: read %d times more while full", full, len(c.reads)-reads)
+			if got := notDown(o.run(5 * time.Minute)); !slices.Equal(got, []string{"b1", "b2"}) || strings.Count(o.log.String(), "1 posts dropped") != 1 {
+				t.Fatalf("then %q\n%s", got, o.log)
 			}
-			o.answer = nil
-			if got := o.run(2 * time.Minute); !slices.Equal(got, []string{"a1", "a2", "b1", "b2"}) {
-				t.Fatalf("%s: with room %q", full, got)
-			}
-			if o.held != 0 || len(o.applied) > maxApplied+4 {
-				t.Fatalf("%s: %d bytes, %d IDs", full, o.held, len(o.applied))
+			up = true
+			c.s.Queue(ext.Op{Op: "post", Chat: o.chat, Text: "3"})
+			if got := o.run(2 * time.Minute); len(got) != 2 || !slices.Contains(got, "3") || o.held != 0 || len(o.trouble) != 0 {
+				t.Fatalf("back %q; %d bytes, trouble %v", got, o.held, o.trouble)
 			}
 		})
 	}
+}
+
+// A chat down for hours, with far more for it than there is room for,
+// doesn't stop another at the default rate; it gets its last posts, in order.
+func TestReadAheadLongOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := everything
+		cfg.Rate = rateConfig{40, 10}
+		o := newOutboxTest(t, cfg)
+		o.h.Bot.Caps.Video = feature.MaxVideo
+		c := newBoxConn(t, 0)
+		defer c.stop()
+		up := false
+		o.answer = aDown(&up)
+		defer o.readBox(c)()
+		media, n := clip(2<<20), 0
+		for m := range 50 {
+			for range 2 {
+				c.s.Queue(ext.Op{Op: "post", Chat: o.chat, Text: fmt.Sprintf("a%04d", n), Video: media})
+				n++
+			}
+			b := fmt.Sprint("b", m)
+			c.s.Queue(ext.Op{Op: "post", Chat: o.chatID(inB), Text: b})
+			if got := notDown(o.run(time.Minute)); m > 20 && !slices.Equal(got, []string{b}) {
+				t.Fatalf("minute %d: %q", m, got)
+			}
+			if o.held > maxAheadBytes+3<<20 {
+				t.Fatalf("minute %d: %d bytes held", m, o.held)
+			}
+		}
+		up = true
+		got := o.run(5 * time.Minute)
+		if len(got) < 8 || !slices.IsSorted(got) || len(slices.Compact(slices.Clone(got))) != len(got) || got[len(got)-1] != fmt.Sprintf("a%04d", n-1) {
+			t.Fatalf("back %q", got)
+		}
+	})
+}
+
+// Past maxAheadOps ops read ahead, the cursor moves on past a post that
+// waits, which goes in the end all the same, and once, over a restart of the
+// addon too; the IDs remembered are bounded.
+func TestReadAheadManyOps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, fast)
+		c := newBoxConn(t, 0)
+		defer c.stop()
+		up := false
+		o.answer = aDown(&up)
+		defer o.readBox(c)()
+		b := o.chatID(inB)
+		c.s.Queue(bulky(o.chat, "a1"), bulky(o.chat, "a2"))
+		timers := 0
+		for i := range 8 {
+			c.s.Queue(slices.Repeat([]ext.Op{{Op: "timer", Chat: b, Timer: 3600}}, maxAheadOps/4)...)
+			timers += maxAheadOps / 4
+			text := fmt.Sprint("b", i)
+			c.s.Queue(bulky(b, text))
+			if got := notDown(o.run(10 * time.Second)); !slices.Equal(got, []string{text}) {
+				t.Fatalf("%s: %q", text, got)
+			}
+			if n := len(o.applied); n > maxAheadOps*3/2+maxApplied {
+				t.Fatalf("%s: %d IDs", text, n)
+			}
+		}
+		c.restart()
+		o.greet(c)
+		if got := notDown(o.run(10 * time.Minute)); len(got) != 0 {
+			t.Fatalf("after the restart %q", got)
+		}
+		up = true
+		if got := o.run(2 * time.Minute); !slices.Equal(got, []string{"a1", "a2"}) || len(o.h.Vanishes()) != timers {
+			t.Fatalf("back %q, %d timers", got, len(o.h.Vanishes()))
+		}
+		if len(o.applied) > maxApplied+maxAheadOps/4+1 || len(o.pages) != 0 {
+			t.Fatalf("%d IDs, pages %v", len(o.applied), o.pages)
+		}
+	})
+}
+
+// After an outage, while a chat's backlog goes out slowly, another chat's
+// news is still read at once.
+func TestReadAheadBacklog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, fast)
+		o.h.Bot.Caps.Video = feature.MaxVideo
+		c := newBoxConn(t, 0)
+		defer c.stop()
+		o.answer = func(feature.Post) string { return "down" }
+		defer o.readBox(c)()
+		for i := range 9 {
+			c.s.Queue(ext.Op{Op: "post", Chat: o.chat, Text: fmt.Sprint("a", i), Video: clip(2 << 20)})
+		}
+		o.run(5 * time.Minute)
+		o.answer = func(p feature.Post) string {
+			if p.Text == "a1" {
+				c.s.Queue(ext.Op{Op: "post", Chat: o.chatID(inB), Text: "b"})
+			}
+			time.Sleep(20 * time.Second)
+			return ""
+		}
+		got := o.run(5 * time.Minute)
+		if i := slices.Index(got, "b"); i < 0 || i > 3 || len(got) != 10 || len(o.trouble) != 0 {
+			t.Fatalf("b at %d of %q, trouble %v", i, got, o.trouble)
+		}
+	})
+}
+
+// A restarted addon read before its handshake is over, which gives all it
+// holds, has none of it done again.
+func TestReadBeforeHandshake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, fast)
+		c := newBoxConn(t, 0)
+		defer c.stop()
+		up := false
+		o.answer = aDown(&up)
+		defer o.readBox(c)()
+		b := o.chatID(inB)
+		c.s.Queue(bulky(o.chat, "a1"), bulky(b, "b1"), bulky(b, "b2"))
+		c.s.Queue(slices.Repeat([]ext.Op{{Op: "timer", Chat: b, Timer: 3600}}, 2*maxApplied)...)
+		if got := notDown(o.run(10 * time.Second)); len(got) != 2 {
+			t.Fatalf("during the outage %q", got)
+		}
+		held := c.s.Outbox()
+		c.stop()
+		o.exited()
+		up = true
+		if got := notDown(o.run(2 * time.Minute)); !slices.Equal(got, []string{"a1"}) {
+			t.Fatalf("back %q", got)
+		}
+		c.start(held)
+		o.poke()
+		got := o.run(time.Minute)
+		o.greet(c)
+		if got = append(got, o.run(time.Minute)...); len(got) != 0 || len(o.h.Vanishes()) != 2*maxApplied {
+			t.Fatalf("done again: %q, %d timers", got, len(o.h.Vanishes()))
+		}
+	})
+}
+
+// An op that waits keeps nothing it doesn't use, and counts what it does.
+func TestOutgoingBytes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOutboxTest(t, fast)
+		o.h.Bot.Caps = feature.Caps{Edit: true, Delete: true}
+		junk := &ext.Audio{Data: strings.Repeat("A", 1<<20)}
+		o.read(t, o.keyed("1"),
+			ext.Op{ID: "2", Op: "edit", Chat: o.chat, Post: "1", Text: "x", Audio: junk},
+			ext.Op{ID: "3", Op: "react", Chat: o.chat, Post: "1", Emoji: "x", Audio: junk},
+			ext.Op{ID: "4", Op: "buttons", Chat: o.chat, Post: "1", Audio: junk, Buttons: [][]ext.Button{{{Label: strings.Repeat("A", 1<<20)}}}})
+		for _, out := range o.waiting[o.chat] {
+			if out.editOp.Audio != nil {
+				t.Errorf("%v keeps its audio", out.ops)
+			}
+		}
+		if o.held < 1<<20 || o.held > 1<<20+8<<10 {
+			t.Errorf("%d bytes held", o.held)
+		}
+	})
 }
 
 // More ops applied than are otherwise remembered, which the addon wasn't

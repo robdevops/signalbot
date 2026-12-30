@@ -26,14 +26,19 @@ const maxPages = 100
 
 // How far the outbox is read ahead of posts still waiting to be sent, so
 // one chat's outage doesn't stop the others: the next page is read while
-// those waiting are under maxAheadBytes, which has room for a stuck video,
-// and fewer than maxAheadOps ops were read past the cursor, as the IDs of
-// all those are remembered: they are read again after a restart. A page can
-// take it over either.
+// those waiting are under maxAheadBytes, which has room for a stuck video.
+// At that, a chat whose network has been down for maxFull makes room (shed):
+// well within the hour an addon holds ops, or the other chats' would be lost.
+// At maxAheadOps ops read past the cursor, whose IDs are all remembered, it
+// moves on past the oldest page, sent or not. A page can take it over either.
 const (
 	maxAheadBytes = 24 << 20
 	maxAheadOps   = 5000
+	maxFull       = 15 * time.Minute
 )
+
+// opSize is about what an op takes in memory besides its text and media.
+const opSize = 1 << 10
 
 // aPage is about how many bytes of media fill one page of the outbox, in
 // base64: with that many waiting, news waits for them as a page with more
@@ -63,13 +68,9 @@ const (
 // the bot wasn't listening.
 func (a *addon) ready(ctx context.Context, hs handshake) {
 	a.reloads.Store(hs.reload)
+	a.exited()
 	a.mu.Lock()
 	a.ahead = hs.ahead
-	// It may hold every op again, from before the cursor too: read from
-	// there, with every ID kept until all have been read.
-	a.pages, a.past, a.unseen = nil, nil, maps.Clone(a.done)
-	maps.Copy(a.unseen, a.sending)
-	a.starts++
 	a.mu.Unlock()
 	select {
 	case a.up <- struct{}{}:
@@ -86,6 +87,18 @@ func (a *addon) ready(ctx context.Context, hs handshake) {
 		return
 	}
 	a.poke()
+}
+
+// exited notes that the addon's process ended, before another starts, as
+// that may be read before it is ready. The next may hold every op again,
+// from before the cursor too: it is read from there, with every ID kept
+// until all have been read.
+func (a *addon) exited() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.pages, a.past, a.unseen = nil, nil, maps.Clone(a.done)
+	maps.Copy(a.unseen, a.sending)
+	a.runs++
 }
 
 // poke marks the outbox as having news, without waiting.
@@ -164,6 +177,11 @@ func (a *addon) drain(ctx context.Context) bool {
 			return false
 		}
 		a.mu.Lock()
+		for a.ahead && a.aheadOps() >= maxAheadOps {
+			// The addon forgets a post still waiting there, so only a restart
+			// of the bot loses it, and by then the addon has mostly dropped it.
+			a.pass()
+		}
 		cursor := cmp.Or(a.cursor, "0")
 		from, uri := cursor, ext.OutboxURI+"/"+cursor
 		if n := len(a.pages); a.ahead && n > 0 {
@@ -172,7 +190,7 @@ func (a *addon) drain(ctx context.Context) bool {
 		}
 		a.behind = from != cursor
 		past := len(a.past) // the ops this read lets the addon forget
-		starts := a.starts
+		runs := a.runs
 		a.mu.Unlock()
 		rctx, cancel := context.WithTimeout(ctx, callTimeout)
 		res, err := a.conn.call(rctx, "resources/read", map[string]string{"uri": uri})
@@ -195,7 +213,7 @@ func (a *addon) drain(ctx context.Context) bool {
 			return false
 		}
 		a.mu.Lock()
-		restarted := a.starts != starts
+		restarted := a.runs != runs
 		if !restarted {
 			a.past = a.past[past:]
 			a.trimApplied()
@@ -214,7 +232,7 @@ func (a *addon) drain(ctx context.Context) bool {
 		res, r.Contents, p.Ops = nil, nil, nil                  // a video's page is large, and its posts may take a while
 		stuck := p.More && (p.Cursor == "" || p.Cursor == from) // the next read would give this page again
 		a.mu.Lock()
-		if a.starts == starts && !stuck {
+		if a.runs == runs && !stuck {
 			if !a.ahead {
 				a.pages = nil // read again from the cursor, so this page has them all
 			}
@@ -237,14 +255,17 @@ func (a *addon) drain(ctx context.Context) bool {
 	return false
 }
 
-// wait waits until there is room to read another page, and reports whether
-// there is: false if ctx ended. more is that the page follows another, not
-// news.
+// wait waits until there is room to read another page, made if need be
+// (shed), and reports whether there is: false if ctx ended. more is that the
+// page follows another, not news.
 func (a *addon) wait(ctx context.Context, more bool) bool {
 	for {
 		ok, in := a.room(more)
 		if ok {
 			return true
+		}
+		if a.shed() {
+			continue
 		}
 		var due <-chan time.Time
 		if in > 0 {
@@ -263,18 +284,15 @@ func (a *addon) wait(ctx context.Context, more bool) bool {
 // is in the way, how long till it may. Posts are counted against the rate
 // as they are read, and dropped over it, so a backlog of pages is read no
 // faster than if each waited for the last one's posts: it is read ahead
-// only of chats where sending fails, each with its whole burst back.
+// only of chats where sending fails, or did and posts still wait from then,
+// each with its whole burst back.
 func (a *addon) room(more bool) (ok bool, in time.Duration) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	ops := 0
-	for _, p := range a.pages {
-		ops += len(p.ids)
-	}
 	switch {
 	case len(a.sending) == 0:
 		return true, 0
-	case !a.ahead || a.held >= maxAheadBytes || ops >= maxAheadOps:
+	case !a.ahead || a.held >= maxAheadBytes:
 		return false, 0
 	case !more && a.held < aPage:
 		return true, 0
@@ -288,6 +306,51 @@ func (a *addon) room(more bool) (ok bool, in time.Duration) {
 		}
 	}
 	return in == 0, in
+}
+
+// shed gives up a post, if those waiting fill maxAheadBytes, of the chat
+// that holds the most of the ones whose network has been down for maxFull, so
+// that chat's outage doesn't stop the others, and reports whether it did.
+func (a *addon) shed() bool {
+	now := a.now()
+	a.mu.Lock()
+	if !a.ahead || a.held < maxAheadBytes || a.host.Stopping() {
+		a.mu.Unlock()
+		return false
+	}
+	var id string
+	most := 0
+	for c, held := range a.waiting {
+		t := a.trouble[c]
+		if t.down == 0 || now.Sub(t.since) < maxFull {
+			continue
+		}
+		n := t.out.size
+		for _, out := range held {
+			n += out.size
+		}
+		if n > most {
+			id, most = c, n
+		}
+	}
+	held, t := a.waiting[id], a.trouble[id]
+	switch {
+	case most == 0:
+		a.mu.Unlock()
+		return false
+	case len(held) > 0: // the oldest but the one being tried
+		a.waiting[id] = held[1:]
+		a.mu.Unlock()
+		a.giveUp(id, held[0])
+		return true
+	}
+	stopped := t.again.Stop() // else it is being tried: that settles it
+	a.mu.Unlock()
+	if stopped {
+		a.giveUp(id, t.out)
+		a.mailNext(id)
+	}
+	return stopped
 }
 
 // page is one read of the outbox past the cursor: where it ended, and the
@@ -312,9 +375,22 @@ func (a *addon) pageRead(end string, ids []string) {
 // has been made or given up. a.mu is held.
 func (a *addon) settle() {
 	for len(a.pages) > 0 && !a.waits(a.pages[0].ids) {
-		a.cursor, a.past = a.pages[0].end, append(a.past, a.pages[0].ids...)
-		a.pages = a.pages[1:]
+		a.pass()
 	}
+}
+
+// pass moves the cursor past the oldest page. a.mu is held.
+func (a *addon) pass() {
+	a.cursor, a.past = a.pages[0].end, append(a.past, a.pages[0].ids...)
+	a.pages = a.pages[1:]
+}
+
+// aheadOps is how many ops were read past the cursor. a.mu is held.
+func (a *addon) aheadOps() (n int) {
+	for _, p := range a.pages {
+		n += len(p.ids)
+	}
+	return n
 }
 
 // waits reports whether any of the ops ids is still to be made. a.mu is held.
@@ -323,11 +399,14 @@ func (a *addon) waits(ids []string) bool {
 }
 
 // trouble is how sending has gone in a chat since a post last went out
-// there, or none waited: how often in a row the network refused one, or
-// couldn't be reached, and since when it couldn't.
+// there: how often in a row the network refused one, or couldn't be reached,
+// and since when it couldn't. A chat keeps one, if with nothing counted,
+// until none waits there.
 type trouble struct {
 	refused, down int
 	since         time.Time
+	out           *outgoing   // what is tried again
+	again         *time.Timer // and when
 }
 
 // apply does what o asks, once, and returns why it was dropped, if it was.
@@ -379,7 +458,8 @@ func (a *addon) apply(o ext.Op) (why string) {
 		return why
 	case "react":
 		if early {
-			return a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, ops: []string{o.ID}, react: true, editOp: o})
+			return a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, ops: []string{o.ID}, react: true,
+				editOp: ext.Op{Chat: o.Chat, Ref: o.Ref, Post: o.Post, Emoji: o.Emoji}})
 		}
 		return a.doReact(o)
 	case "timer":
@@ -389,6 +469,7 @@ func (a *addon) apply(o ext.Op) (why string) {
 	case "unwatch":
 		a.unwatch(o.Chat, o.Watch)
 	case "buttons":
+		o.Audio, o.Keyboard = nil, nil // not used, so not kept while it waits
 		return a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, ops: []string{o.ID}, buttons: true, editOp: o})
 	case "edit", "delete":
 		if o.Op == "edit" {
@@ -659,14 +740,14 @@ type outgoing struct {
 	tries    int      // how often it was dropped
 	size     int      // its bytes in memory, counted in addon.held until it is made
 	// edit is not a post but an edit op's: the ID of the post op whose
-	// text it replaces with Text; editOp is the edit op itself.
-	edit   string
-	editOp ext.Op
+	// text it replaces with Text.
+	edit string
 	// del is not a post but a delete op's: the ID of the post op it deletes.
 	del string
 	// buttons and react are not posts but editOp's, a buttons or a react
 	// op, made in its turn in the chat.
 	buttons, react bool
+	editOp         ext.Op
 }
 
 // fits reports whether p can join o in one post: their pictures, and
@@ -695,10 +776,10 @@ func (o *outgoing) fits(p *outgoing) bool {
 		utf8.RuneCountInString(merged(o.Text, p.Text)) <= maxAnswer
 }
 
-// bytes is about how much memory o takes: its text and media, and its op's,
-// if it is made from that.
+// bytes is about how much memory o takes, with its text and media, and its
+// op's, if it is made from that.
 func (o *outgoing) bytes() int {
-	n := len(o.Text) + len(o.Audio) + len(o.editOp.Text)
+	n := opSize + len(o.Text) + len(o.Audio) + len(o.editOp.Text)
 	for _, p := range o.Pictures {
 		n += len(p.Data) + len(p.Sticker)
 	}
@@ -710,6 +791,11 @@ func (o *outgoing) bytes() int {
 	}
 	if v := o.editOp.Video; v != nil {
 		n += len(v.Data)
+	}
+	for _, row := range o.editOp.Buttons {
+		for _, b := range row {
+			n += len(b.Label) + len(b.Data)
+		}
 	}
 	return n
 }
@@ -884,11 +970,10 @@ func (a *addon) mailLate(id string, out *outgoing) {
 func (a *addon) answered(id string, ok bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	t, had := a.trouble[id]
-	switch {
-	case ok || had && t.refused == 0:
-		delete(a.trouble, id)
-	case had:
+	if t, had := a.trouble[id]; had {
+		if ok {
+			t.refused = 0
+		}
 		a.trouble[id] = trouble{refused: t.refused}
 	}
 }
@@ -960,7 +1045,7 @@ func (a *addon) again(id string, out *outgoing, down bool) bool {
 		return false
 	}
 	a.mu.Lock()
-	t := a.trouble[id]
+	t, chat := a.trouble[id], out.Chat
 	var wait time.Duration
 	first := false
 	if down {
@@ -973,16 +1058,19 @@ func (a *addon) again(id string, out *outgoing, down bool) bool {
 		wait = postRetry << min(t.refused, maxPostTries)
 		t.refused, t.down = t.refused+1, 0
 	}
+	over := down && now.Sub(t.since) >= maxDown || !down && t.refused >= maxPostTries
+	if !over {
+		t.out, t.again = out, time.AfterFunc(wait, func() { a.retry(id, out) })
+	}
 	a.trouble[id] = t
 	a.mu.Unlock()
 	a.signalSettled()
-	if down && now.Sub(t.since) >= maxDown || !down && t.refused >= maxPostTries {
+	if over {
 		return false
 	}
-	if first {
-		a.logFor(out.Chat).Warnf("addon %s: posts wait: the network can't be reached, or there is no room", a.server)
+	if first { // out may be on its way again
+		a.logFor(chat).Warnf("addon %s: posts wait: the network can't be reached, or there is no room", a.server)
 	}
-	time.AfterFunc(wait, func() { a.retry(id, out) })
 	return true
 }
 
@@ -993,6 +1081,12 @@ func (a *addon) retry(id string, out *outgoing) {
 		a.mailLate(id, out)
 		return
 	}
+	a.giveUp(id, out)
+	a.mailNext(id)
+}
+
+// giveUp gives up out, which waited in the chat whose pseudonym is id.
+func (a *addon) giveUp(id string, out *outgoing) {
 	if out.offer != nil {
 		a.postDone(out.offer)
 	}
@@ -1000,7 +1094,6 @@ func (a *addon) retry(id string, out *outgoing) {
 		a.report(ext.Report{Op: out.ops[0], Chat: id, Reason: ext.ReportFailed}, out.Chat, out.report, nil)
 	}
 	a.sent(a.logFor(out.Chat), out, false)
-	a.mailNext(id)
 }
 
 // posted is a post op the addon sent: the pseudonym of its chat, the first
@@ -1070,7 +1163,9 @@ func (a *addon) trimPosted() {
 func (a *addon) sent(log logx.L, out *outgoing, ok bool) {
 	a.mu.Lock()
 	if ok && out.edit == "" && out.del == "" && !out.buttons && !out.react { // those say so themselves (answered)
-		delete(a.trouble, a.chatID(out.Chat))
+		if id := a.chatID(out.Chat); a.trouble[id] != (trouble{}) {
+			a.trouble[id] = trouble{}
+		}
 	}
 	for _, id := range out.ops {
 		delete(a.sending, id)
