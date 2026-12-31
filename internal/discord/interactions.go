@@ -100,7 +100,7 @@ func (c *Client) interaction(d json.RawMessage) bot.Received {
 		go c.respond(ix, e.ID, 6)
 		return nil
 	}
-	ch := chatOf(e.GuildID, e.ChannelID, who.ID)
+	ch := c.chatOf(e.GuildID, e.ChannelID, who.ID)
 	by := feature.Person{ID: prefix + who.ID, Name: nameOf(who, e.Member), Handle: handleOf(who)}
 	c.mu.Lock()
 	if e.GuildID == "" {

@@ -2176,22 +2176,47 @@ func TestDMLink(t *testing.T) {
 	}
 }
 
-// Within is a thread's channel, as the gateway said; "" for a channel, a
-// DM, and a thread known only from a message in it.
-func TestWithin(t *testing.T) {
-	c := connected(newFake(t).client())
+// A thread's ID starts with its channel's, as the gateway said; a
+// channel's, and a thread's known only from a message in it, is its own.
+// What the bot does in a chat goes to the thread by either.
+func TestThreadID(t *testing.T) {
+	f := newFake(t)
+	c := connected(f.client())
 	const threadID, catID = "1300000000000000001", "1300000000000000002"
 	c.events("GUILD_CREATE", json.RawMessage(`{"id":"`+guild+`","name":"Test server","channels":[{"id":"`+chanID+`","name":"general","type":0,"parent_id":"`+catID+`"},`+
 		`{"id":"`+catID+`","name":"Text","type":4}],"threads":[{"id":"`+threadID+`","name":"a story","type":11,"parent_id":"`+chanID+`"}]}`))
-	for chat, want := range map[feature.Chat]string{
-		{GroupID: prefix + threadID}:              group,
-		{GroupID: group}:                          "",
-		{User: prefix + alice}:                    "",
-		{GroupID: prefix + "1300000000000000009"}: "",
+	for id, want := range map[string]string{
+		threadID:              group + "/" + threadID,
+		chanID:                group,
+		"1300000000000000009": prefix + "1300000000000000009",
 	} {
-		if got := c.Within(chat); got != want {
-			t.Errorf("Within(%+v) = %q", chat, got)
+		got := c.chatOf(guild, id, alice).GroupID
+		if back, ok := channelID(got); got != want || back != id || !ok {
+			t.Errorf("%s: %q, back %q", id, got, back)
 		}
+	}
+
+	// An archived thread, revived: its message may come before its channel.
+	const old = "1300000000000000003"
+	revived := func(msg string) feature.Chat {
+		return load(t, one(t, c.events("MESSAGE_CREATE", json.RawMessage(`{"id":"`+msg+`","channel_id":"`+old+`","guild_id":"`+guild+`",`+fromA+`,"content":"<@`+botID+`> hi","mentions":[{"id":"`+botID+`"}]}`)))).Chat
+	}
+	short := revived("1200000000000000001")
+	c.events("THREAD_UPDATE", json.RawMessage(`{"id":"`+old+`","guild_id":"`+guild+`","name":"old","type":11,"parent_id":"`+chanID+`"}`))
+	full := revived("1200000000000000002")
+	if short.GroupID != prefix+old || full.GroupID != group+"/"+old {
+		t.Errorf("revived: %q, then %q", short.GroupID, full.GroupID)
+	}
+	for i, ch := range []feature.Chat{short, full} {
+		if sent := c.Send(ch, "hello", nil, nil, 0, &feature.Clips{}, feature.Markup{}); len(sent) != 1 || len(f.callsTo("POST /channels/"+old+"/messages")) != i+1 {
+			t.Errorf("%s: sent %v by %q", ch.GroupID, sent, f.routes())
+		}
+	}
+	if got := one(t, c.events("THREAD_DELETE", json.RawMessage(`{"id":"`+old+`","guild_id":"`+guild+`"}`))); got.(bot.GroupChanged).Chat != full {
+		t.Errorf("deleted: %+v", got)
+	}
+	if c.Reachable(context.Background(), full) {
+		t.Error("a deleted thread is reachable")
 	}
 }
 

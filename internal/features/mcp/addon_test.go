@@ -293,13 +293,13 @@ func TestCoreSettingsAreTheDocs(t *testing.T) {
 }
 
 func TestAddonLoad(t *testing.T) {
-	s, err := load(writeConfig(t, `{"mcpServers":{"game":`+addonServer("addon", `{"chats":["`+groupA+`","`+telegram+`","`+discordCh+`","`+slackCh+`","slack:G0PRIVATE1"],"dms":true}`, direct)+`,`+
+	s, err := load(writeConfig(t, `{"mcpServers":{"game":`+addonServer("addon", `{"chats":["`+groupA+`","`+telegram+`","`+discordCh+`","`+discordCh+`/323456789012345678","`+slackCh+`","slack:G0PRIVATE1"],"dms":true}`, direct)+`,`+
 		`"all":`+addonServer("addon", `{"chats":["all"],"watch_max":"48h","handles":true,"rate":{"per_minute":6},"model":{"per_hour":5}}`, "")+`,`+
 		`"ask":`+addonServer("addon", `{"model":{}}`, "")+`}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := s["game"].Addon; a == nil || !a.DMs || len(a.Chats) != 5 || a.watchMax != time.Hour || a.Rate != (rateConfig{40, 10}) || a.Model != nil ||
+	if a := s["game"].Addon; a == nil || !a.DMs || len(a.Chats) != 6 || a.watchMax != time.Hour || a.Rate != (rateConfig{40, 10}) || a.Model != nil ||
 		!s["game"].ChatCommands["play"].Direct {
 		t.Fatalf("game: %+v", s["game"])
 	}

@@ -99,11 +99,12 @@ func envPrefix(server string) string {
 
 // The IDs the addon block's chats may list besides Signal's: a Telegram
 // group's, a negative number; a Discord channel's, its snowflake after
-// discord:; and a Slack channel's, a public (C…) or private (G…) one,
-// after slack:. Each is as the bot writes the chat's GroupID.
+// discord:, or a thread's, after its channel's and "/"; and a Slack
+// channel's, a public (C…) or private (G…) one, after slack:. Each is as
+// the bot writes the chat's GroupID.
 var (
 	telegramGroup  = regexp.MustCompile(`^-[0-9]{1,20}$`)
-	discordChannel = regexp.MustCompile(`^discord:[0-9]{17,20}$`)
+	discordChannel = regexp.MustCompile(`^discord:[0-9]{17,20}(/[0-9]{17,20})?$`)
 	slackChannel   = regexp.MustCompile(`^slack:[CG][A-Z0-9]{8,20}$`)
 
 	// A Discord or Slack channel's ID without its prefix, for a hint.
@@ -403,32 +404,10 @@ func (a *addon) allows(chat feature.Chat) bool {
 	return slices.Contains(a.cfg.Chats, "all") || slices.Contains(a.cfg.Chats, chat.GroupID) || slices.Contains(a.cfg.Chats, a.groupOf(chat))
 }
 
-// mayAllow reports whether the addon may be used in chat, or may be once
-// its network says what chat is in: a Discord thread is known to be in a
-// channel only once the gateway has said so, which at startup, when the
-// saved state is restored, it hasn't yet. What is kept on that doubt is
-// checked with allows again when used, so an unlisted thread's watch or
-// button only waits out its time.
-func (a *addon) mayAllow(chat feature.Chat) bool {
-	if a.allows(chat) {
-		return true
-	}
-	if !strings.HasPrefix(chat.GroupID, "discord:") || a.host == nil || a.host.Within(chat) != "" {
-		return false
-	}
-	return slices.ContainsFunc(a.cfg.Chats, discordChannel.MatchString)
-}
-
 // groupOf is the group chat, a group chat, is part of, as the addon
 // block's chats would list it: a Telegram topic's group, a Slack thread's
-// channel, a Discord thread's channel (Host.Within, while Discord has
-// said it); else chat's own.
+// channel, a Discord thread's channel; else chat's own.
 func (a *addon) groupOf(chat feature.Chat) string {
-	if a.host != nil {
-		if g := a.host.Within(chat); g != "" {
-			return g
-		}
-	}
 	group, _, _ := strings.Cut(chat.GroupID, "/")
 	return group
 }

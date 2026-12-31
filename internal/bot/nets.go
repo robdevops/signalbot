@@ -48,13 +48,6 @@ type Answerer interface {
 	Answered(chat feature.Chat)
 }
 
-// Nester is a Network that shows a part of a group as a chat of its own,
-// with an ID of its own, such as a Discord thread (Host.Within). It never
-// blocks.
-type Nester interface {
-	Within(chat feature.Chat) string
-}
-
 // Reloader is a Network that keeps something it can load again, for
 // Bot.Reload, such as Signal's contact list. It never blocks.
 type Reloader interface {

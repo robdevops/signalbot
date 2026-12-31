@@ -35,7 +35,6 @@ type Host struct {
 	Nets      func(feature.Chat) feature.Net                                                       // what Net returns; nil: Bot's network, name and caps, for every chat
 	Reach     func(feature.Chat) bool                                                              // what Reachable returns; nil: true
 	TimerSet  bool                                                                                 // what SetTimer returns
-	Nest      func(feature.Chat) string                                                            // what Within returns for a group; nil: ""
 
 	mu        sync.Mutex
 	read      []string
@@ -153,14 +152,6 @@ func (h *Host) OnPassed(hooks feature.PassHooks) error {
 	}
 	h.pass = &hooks
 	return nil
-}
-
-// Within is "" for a DM, else what Nest says.
-func (h *Host) Within(chat feature.Chat) string {
-	if chat.GroupID == "" || h.Nest == nil {
-		return ""
-	}
-	return h.Nest(chat)
 }
 
 // passHooks is what OnPassed registered, or nil.

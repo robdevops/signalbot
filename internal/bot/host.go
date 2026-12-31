@@ -62,17 +62,6 @@ func (b *Bot) OnPassed(hooks feature.PassHooks) error {
 	return nil
 }
 
-// Within is the group chat is part of, where its network says (Nester).
-func (b *Bot) Within(chat feature.Chat) string {
-	if chat.GroupID == "" {
-		return ""
-	}
-	if n, ok := b.on(chat).(Nester); ok {
-		return n.Within(chat)
-	}
-	return ""
-}
-
 // Keys sets the labels that stand for commands in any DM.
 func (b *Bot) Keys(keys []feature.Key) {
 	b.keys.defaults(keys)

@@ -301,7 +301,7 @@ func (c *Client) Groups(ctx context.Context, user string, _ ...string) ([]featur
 		if gn := cmp.Or(g.nameOr(), ch.guildName); gn != "" {
 			name += " (" + gn + ")"
 		}
-		grp := feature.Group{ID: prefix + id, Name: name}
+		grp := feature.Group{ID: c.groupID(id), Name: name}
 		if ok && g != nil && !s.failed && s.in {
 			grp.Admin, grp.Mod = rank(c.perms(g, ch, uid, s.roles))
 		}

@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/config"
 	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/allow"
@@ -94,22 +93,19 @@ type channel struct {
 	overwrites             []overwrite
 }
 
-var _ bot.Nester = (*Client)(nil)
+// groupID is the core's ID of channel, a guild's, after its channel's and
+// "/" for a thread, once the gateway has said whose it is. c.mu is held.
+func (c *Client) groupID(channel string) string {
+	if ch := c.channels[channel]; isThread(ch.kind) && ch.parent != "" {
+		return prefix + ch.parent + "/" + channel
+	}
+	return prefix + channel
+}
 
-// Within is the channel that chat, a thread, is in, as the gateway said
-// (Host.Within); "" for a channel, a DM, or a thread whose channel it
-// didn't say. It never blocks.
-func (c *Client) Within(chat feature.Chat) string {
-	id, ok := strings.CutPrefix(chat.GroupID, prefix)
-	if !ok || id == "" {
-		return ""
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if ch, ok := c.channels[id]; ok && isThread(ch.kind) && ch.parent != "" {
-		return prefix + ch.parent
-	}
-	return ""
+// channelID is the channel or thread that group, as groupID made it, names.
+func channelID(group string) (id string, ok bool) {
+	group, ok = strings.CutPrefix(group, prefix)
+	return group[strings.LastIndex(group, "/")+1:], ok
 }
 
 // unknown is the kind of a channel known only from a message in it.

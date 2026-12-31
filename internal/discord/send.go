@@ -882,7 +882,7 @@ func components(buttons [][]feature.Button) []map[string]any {
 // channel is the Discord channel chat's messages go to: a DM's is opened,
 // once, if the bot hasn't seen it yet.
 func (c *Client) channel(ctx context.Context, ch feature.Chat) (string, error) {
-	if g, ok := strings.CutPrefix(ch.GroupID, prefix); ok {
+	if g, ok := channelID(ch.GroupID); ok {
 		return g, nil
 	}
 	uid, ok := strings.CutPrefix(ch.User, prefix)

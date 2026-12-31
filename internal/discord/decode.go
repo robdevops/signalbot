@@ -157,9 +157,10 @@ func (c *Client) events(t string, d json.RawMessage) []bot.Received {
 		}
 		if json.Unmarshal(d, &ch) == nil && ch.ID != "" {
 			c.mu.Lock()
+			defer c.mu.Unlock()
+			chat := feature.Chat{GroupID: c.groupID(ch.ID)}
 			c.leave(ch.ID)
-			c.mu.Unlock()
-			return []bot.Received{bot.GroupChanged{Chat: feature.Chat{GroupID: prefix + ch.ID}}}
+			return []bot.Received{bot.GroupChanged{Chat: chat}}
 		}
 	case "GUILD_MEMBER_REMOVE":
 		if c.watch.Load() {
@@ -229,11 +230,13 @@ func (c *Client) received(m *message, edited int64) bot.Received {
 
 // chatOf is the chat of a message in channel: a guild's channel, or a
 // thread, which is a channel of its own, or a DM with sender.
-func chatOf(guild, channel, sender string) feature.Chat {
+func (c *Client) chatOf(guild, channel, sender string) feature.Chat {
 	if guild == "" {
 		return feature.Chat{User: prefix + sender}
 	}
-	return feature.Chat{GroupID: prefix + channel}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return feature.Chat{GroupID: c.groupID(channel)}
 }
 
 // message is m as the core and features see it, with edited when it is an
@@ -242,7 +245,7 @@ func chatOf(guild, channel, sender string) feature.Chat {
 func (c *Client) message(m *message, edited int64) feature.Message {
 	self := c.selfID()
 	body, mentioned := c.text(m, m.GuildID)
-	msg := feature.Message{Chat: chatOf(m.GuildID, m.ChannelID, m.Author.ID), Sender: prefix + m.Author.ID, Name: nameOf(m.Author, m.Member),
+	msg := feature.Message{Chat: c.chatOf(m.GuildID, m.ChannelID, m.Author.ID), Sender: prefix + m.Author.ID, Name: nameOf(m.Author, m.Member),
 		Handle: handleOf(m.Author), Text: body, Timestamp: snowflake(m.ID), Edited: edited}
 	var images, files []feature.Media
 	// add adds m's media, and reports whether text, m's, is only the link
@@ -501,7 +504,7 @@ func (c *Client) deleted(d json.RawMessage) []bot.Received {
 	if sender == "" || e.GuildID == "" && dmUser == "" {
 		return nil
 	}
-	r := bot.Deleted{Chat: chatOf(e.GuildID, e.ChannelID, dmUser), Sender: sender, Sent: snowflake(e.ID), At: math.MaxInt64} // every version goes
+	r := bot.Deleted{Chat: c.chatOf(e.GuildID, e.ChannelID, dmUser), Sender: sender, Sent: snowflake(e.ID), At: math.MaxInt64} // every version goes
 	if sender == prefix+c.selfID() {
 		r.Sender, r.Bot = "", true
 	}
@@ -560,7 +563,7 @@ func (c *Client) reacted(d json.RawMessage, removed bool) []bot.Received {
 		by.Name, by.Handle = cmp.Or(by.Name, c.people[e.UserID]), cmp.Or(by.Handle, c.handles[e.UserID])
 		c.mu.Unlock()
 	}
-	return []bot.Received{bot.Happened{Event: feature.Event{Chat: chatOf(e.GuildID, e.ChannelID, e.UserID), By: by, Pass: pass, Reaction: &feature.Reaction{
+	return []bot.Received{bot.Happened{Event: feature.Event{Chat: c.chatOf(e.GuildID, e.ChannelID, e.UserID), By: by, Pass: pass, Reaction: &feature.Reaction{
 		Emoji: emoji, Removed: removed, Author: author, Bot: byBot, Sent: sent}}}}
 }
 
@@ -624,8 +627,8 @@ func (c *Client) guild(d json.RawMessage, gone bool) []bot.Received {
 		delete(c.joined, g.ID) // if the bot is added again, it is new
 		for id, ch := range c.channels {
 			if ch.guild == g.ID {
+				out = append(out, bot.GroupChanged{Chat: feature.Chat{GroupID: c.groupID(id)}})
 				c.leave(id)
-				out = append(out, bot.GroupChanged{Chat: feature.Chat{GroupID: prefix + id}})
 			}
 		}
 		return out
@@ -634,7 +637,7 @@ func (c *Client) guild(d json.RawMessage, gone bool) []bot.Received {
 	c.arrivedGuild(g.ID, g.Name)
 	for _, ch := range slices.Concat(g.Channels, g.Threads) {
 		c.addChannel(ch.ID, ch.channel(g.ID, g.Name))
-		out = append(out, bot.GroupChanged{Chat: feature.Chat{GroupID: prefix + ch.ID}})
+		out = append(out, bot.GroupChanged{Chat: feature.Chat{GroupID: c.groupID(ch.ID)}})
 	}
 	return out
 }
@@ -705,7 +708,7 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 	c.mu.Lock()
 	msg.Name = cmp.Or(msg.Name, c.people[strings.TrimPrefix(msg.Sender, prefix)])
 	msg.Handle = cmp.Or(msg.Handle, c.handles[strings.TrimPrefix(msg.Sender, prefix)])
-	g, inGroup := strings.CutPrefix(msg.Chat.GroupID, prefix)
+	g, inGroup := channelID(msg.Chat.GroupID)
 	seen := map[string]bool{}
 	for uid, n := range c.chats[g] {
 		r.Members, seen[uid] = append(r.Members, bot.Member{Name: n, ID: prefix + uid}), true
@@ -775,7 +778,8 @@ func (c *Client) Reachable(ctx context.Context, chat feature.Chat) bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return !c.left[strings.TrimPrefix(chat.GroupID, prefix)]
+	id, _ := channelID(chat.GroupID)
+	return !c.left[id]
 }
 
 // discordID is a Discord ID: a number of 17 digits or more.

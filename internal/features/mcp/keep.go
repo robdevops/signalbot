@@ -168,9 +168,7 @@ func (a *addon) state() addonState {
 // restore takes up s, as saved, leaving out what has expired, a button
 // press in a chat the addon is no longer allowed in, and a watch in such a
 // chat or whose pattern no longer passes: a reply watch's pattern isn't
-// checked against ordinary chat. A Discord thread whose channel the
-// gateway hasn't said yet, as at startup, is given the benefit of the
-// doubt (mayAllow).
+// checked against ordinary chat.
 func (a *addon) restore(s addonState) {
 	now := a.now()
 	a.mu.Lock()
@@ -195,7 +193,7 @@ func (a *addon) restore(s addonState) {
 	for _, w := range s.Watches {
 		l, ok := a.leases[w.Chat]
 		re, err := regexp.Compile(w.Pattern)
-		if !ok || !now.Before(w.Until) || !a.mayAllow(l.Chat) || err != nil || utf8.RuneCountInString(w.Pattern) > maxPattern || !w.Replies && ordinary(re) ||
+		if !ok || !now.Before(w.Until) || !a.allows(l.Chat) || err != nil || utf8.RuneCountInString(w.Pattern) > maxPattern || !w.Replies && ordinary(re) ||
 			len(a.watches[l.Chat.Key()]) >= maxWatches {
 			continue
 		}
@@ -209,7 +207,7 @@ func (a *addon) restore(s addonState) {
 	}
 	a.trimPosted()
 	for _, p := range s.Presses[max(len(s.Presses)-maxPressPosts, 0):] {
-		if now.Before(p.Expires) && a.mayAllow(p.Chat) {
+		if now.Before(p.Expires) && a.allows(p.Chat) {
 			p.Text = ""
 			a.presses = append(a.presses, p)
 		}

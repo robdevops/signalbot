@@ -651,28 +651,21 @@ func TestDMPassHeldEdits(t *testing.T) {
 
 // A Discord or a Slack channel the addon block's chats lists by ID works
 // as a listed group does: the addon is used there and in its threads (a
-// Slack thread's GroupID is its channel's and more; a Discord thread's
-// channel is what Host.Within says), a direct command there, or in such a
-// thread, offers a DM pass that the listed channel gives, and the network
+// thread's GroupID is its channel's and more), a direct command there, or
+// in such a thread, offers a DM pass that the listed channel gives, and the network
 // reporting that someone left the channel takes it back. A thread whose
 // channel isn't known, and another channel, give none and aren't the
 // addon's.
 func TestDMPassChannels(t *testing.T) {
 	ctx := context.Background()
 	const otherCh = "discord:223456789012345678"
-	thread := feature.Chat{GroupID: "discord:323456789012345678"}
+	thread := feature.Chat{GroupID: discordCh + "/323456789012345678"}
 	stray := feature.Chat{GroupID: "discord:423456789012345678"}
 	inDiscord, inSlack := feature.Chat{GroupID: discordCh}, feature.Chat{GroupID: slackCh}
 	slackThread := feature.Chat{GroupID: slackCh + "/1700000000.000100"}
 	c := &pressConn{result: `{"content":[]}`}
 	a, b, h, _ := passKeeper(t, c)
 	a.cfg.Chats, b.cfg.Chats = []string{discordCh, slackCh}, nil
-	h.Nest = func(chat feature.Chat) string {
-		if chat == thread {
-			return discordCh
-		}
-		return ""
-	}
 	for chat, want := range map[feature.Chat]bool{inDiscord: true, thread: true, inSlack: true, slackThread: true,
 		stray: false, {GroupID: otherCh}: false, {GroupID: "slack:C9999ABCDE"}: false} {
 		if got := a.allows(chat); got != want {
@@ -733,19 +726,13 @@ func TestDMPassChannels(t *testing.T) {
 // A Discord thread listed by its own ID gives its passes as a listed
 // channel does, and someone leaving the server, which Discord tells as
 // leaving each of its channels but not their threads, takes back a pass
-// the thread gave once the bot knows what channel the thread is in.
+// the thread gave.
 func TestDMPassThreadListedLeft(t *testing.T) {
 	ctx := context.Background()
-	thread := feature.Chat{GroupID: "discord:323456789012345678"}
+	thread := feature.Chat{GroupID: discordCh + "/323456789012345678"}
 	c := &pressConn{result: `{"content":[]}`}
 	a, b, h, _ := passKeeper(t, c)
 	a.cfg.Chats, b.cfg.Chats = []string{thread.GroupID}, nil
-	h.Nest = func(chat feature.Chat) string {
-		if chat == thread {
-			return discordCh
-		}
-		return ""
-	}
 	a.direct(ctx, in(thread, "/story"), "story", storyCmd, "")
 	take(t, a, h, aliceDM)
 	if !h.Passed(aliceDM) || a.leases[a.chatID(aliceDM)].Pass != a.chatID(thread) {
@@ -762,16 +749,12 @@ func TestDMPassThreadListedLeft(t *testing.T) {
 	}
 }
 
-// At startup the saved state is restored before Discord has said what
-// channel any thread is in: a watch and a button press in a thread of a
-// listed channel are kept then, and work once it has; one in a thread that
-// turns out not to be in a listed channel is kept but not used. A Discord
-// chat with no Discord channel listed, or another network's unlisted
-// group, is dropped as before.
-func TestRestoreUnknownThread(t *testing.T) {
-	thread := feature.Chat{GroupID: "discord:323456789012345678"}
+// A watch and a button press in a Discord thread of a listed channel are
+// restored; those in a chat no longer listed are dropped.
+func TestRestoreThread(t *testing.T) {
+	thread := feature.Chat{GroupID: discordCh + "/323456789012345678"}
 	c := &pressConn{result: `{"content":[]}`}
-	a, h, clk := passAddon(c)
+	a, _, clk := passAddon(c)
 	a.cfg.Chats = []string{discordCh}
 	now := clk.now()
 	id := a.chatID(thread)
@@ -780,21 +763,12 @@ func TestRestoreUnknownThread(t *testing.T) {
 		Watches: []watch{{ID: "w", Chat: id, Pattern: `\bguess \d+`, Tool: "guess", Until: now.Add(time.Hour)}},
 		Presses: []pressPost{{Chat: thread, Sent: 200, Tool: "press", Expires: now.Add(time.Hour), ChatID: id}},
 	}
-	a.restore(st) // Nest unset: Discord hasn't said yet
+	a.restore(st)
 	if len(a.watches[thread.Key()]) != 1 || len(a.presses) != 1 {
 		t.Fatalf("watches %+v presses %+v", a.watches, a.presses)
 	}
-	if a.allows(thread) {
-		t.Fatal("an unknown thread allowed")
-	}
-	h.Nest = func(chat feature.Chat) string {
-		if chat == thread {
-			return discordCh
-		}
-		return ""
-	}
 	if !a.allows(thread) {
-		t.Fatal("the thread, now known, not allowed")
+		t.Fatal("the thread not allowed")
 	}
 
 	for _, chats := range [][]string{{slackCh}, {groupA}} {

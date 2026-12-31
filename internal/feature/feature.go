@@ -600,13 +600,6 @@ type Host interface {
 	// network logs a refused DM, and kept nowhere. One per host: a second
 	// fails, as does one without Passed.
 	OnPassed(hooks PassHooks) error
-	// Within is the group that chat, a group chat, is part of, where the
-	// network shows a part of a group as a chat of its own with an ID of
-	// its own: a Discord thread's channel, while the network knows it. It
-	// is "" for any other chat, and for a thread whose channel the network
-	// doesn't know. (A Telegram topic's or a Slack thread's GroupID is its
-	// group's, then "/" and more.) It never blocks.
-	Within(chat Chat) string
 	// Groups lists the groups the bot shares with user: all of them, or,
 	// with ids, those of the groups with these IDs, each asked about even
 	// if the whole list would leave it out (on Telegram, one not seen since
