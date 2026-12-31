@@ -2207,6 +2207,12 @@ func TestThreadID(t *testing.T) {
 	if short.GroupID != prefix+old || full.GroupID != group+"/"+old {
 		t.Errorf("revived: %q, then %q", short.GroupID, full.GroupID)
 	}
+	// A press in one tells its channel itself.
+	const pressed = "1300000000000000004"
+	p := one(t, c.events("INTERACTION_CREATE", json.RawMessage(`{"id":"1250000000000000001","application_id":"app1","type":3,"token":"itok","guild_id":"`+guild+`","channel_id":"`+pressed+`","channel":{"id":"`+pressed+`","name":"old","type":11,"parent_id":"`+chanID+`"},"member":{"user":{"id":"`+alice+`","username":"alice"}},"message":{"id":"1200000000000000003"},"data":{"custom_id":"x"}}`)))
+	if got := p.(bot.Pressed).Press.Chat.GroupID; got != group+"/"+pressed {
+		t.Errorf("pressed in %q", got)
+	}
 	for i, ch := range []feature.Chat{short, full} {
 		if sent := c.Send(ch, "hello", nil, nil, 0, &feature.Clips{}, feature.Markup{}); len(sent) != 1 || len(f.callsTo("POST /channels/"+old+"/messages")) != i+1 {
 			t.Errorf("%s: sent %v by %q", ch.GroupID, sent, f.routes())

@@ -43,15 +43,16 @@ const tokenLife = 14 * time.Minute
 // to others and the user's DM with the bot stays theirs.
 func (c *Client) interaction(d json.RawMessage) bot.Received {
 	var e struct {
-		ID        string  `json:"id"`
-		App       string  `json:"application_id"`
-		Type      int     `json:"type"`
-		Token     string  `json:"token"`
-		ChannelID string  `json:"channel_id"`
-		GuildID   string  `json:"guild_id"`
-		Context   *int    `json:"context"` // 0 a server, 1 the bot's DM, 2 another DM or group DM
-		Member    *member `json:"member"`
-		User      *user   `json:"user"`
+		ID        string      `json:"id"`
+		App       string      `json:"application_id"`
+		Type      int         `json:"type"`
+		Token     string      `json:"token"`
+		ChannelID string      `json:"channel_id"`
+		GuildID   string      `json:"guild_id"`
+		Context   *int        `json:"context"` // 0 a server, 1 the bot's DM, 2 another DM or group DM
+		Channel   wireChannel `json:"channel"`
+		Member    *member     `json:"member"`
+		User      *user       `json:"user"`
 		Message   *struct {
 			ID string `json:"id"`
 		} `json:"message"`
@@ -99,6 +100,11 @@ func (c *Client) interaction(d json.RawMessage) bot.Received {
 	default:
 		go c.respond(ix, e.ID, 6)
 		return nil
+	}
+	if e.GuildID != "" && isThread(e.Channel.Type) { // one archived when the bot connected is new to it
+		c.mu.Lock()
+		c.addChannel(e.ChannelID, e.Channel.channel(e.GuildID, ""))
+		c.mu.Unlock()
 	}
 	ch := c.chatOf(e.GuildID, e.ChannelID, who.ID)
 	by := feature.Person{ID: prefix + who.ID, Name: nameOf(who, e.Member), Handle: handleOf(who)}
