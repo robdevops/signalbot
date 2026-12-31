@@ -537,11 +537,6 @@ type Host interface {
 	// Action once every OnMessage hook has passed, with word lowercased;
 	// a zero Action leaves it to the model. One per host: a second fails.
 	Fallback(fn func(ctx context.Context, m Message, word, args string) Action) error
-	// ListCommands names commands that use no model tool in the prompt's
-	// list of what the bot has, as "**label**: /a, /b", so the model can
-	// point a near-miss to them. Name them once they are registered: label
-	// is the About of any without one.
-	ListCommands(label string, names ...string)
 	// Keys sets the keys whose labels stand for their commands in any DM:
 	// a message of exactly one, where the DM's own keyboard has no such
 	// label, is handled as its command, so an old keyboard still works.

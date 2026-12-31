@@ -145,7 +145,7 @@ func TestPortsStayFew(t *testing.T) {
 		what     string
 		got, max int
 	}{
-		{"methods of feature.Host", reflect.TypeFor[feature.Host]().NumMethod(), 36},
+		{"methods of feature.Host", reflect.TypeFor[feature.Host]().NumMethod(), 35},
 		{"methods of bot.Network", reflect.TypeFor[bot.Network]().NumMethod(), 17},
 		{"optional network interfaces in internal/bot", optional, 10},
 	} {

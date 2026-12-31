@@ -102,14 +102,12 @@ func register(h feature.Host, loc *time.Location, now func() time.Time) error {
 		return err
 	}
 	for _, name := range commands {
-		if err := h.Command(feature.Command{Name: name}, s.command); err != nil {
+		// Labelled for a near-miss such as "/time" to be pointed here.
+		if err := h.Command(feature.Command{Name: name, Label: "schedules and reminders"}, s.command); err != nil {
 			return err
 		}
 	}
 	h.IntroLine(`Type "/schedule" for schedules and reminders.`, true) // made only in a DM
-	// In the prompt's list of what the bot has, for a near-miss such as
-	// "/time" to be pointed here.
-	h.ListCommands("schedules and reminders", commands...)
 	return nil
 }
 

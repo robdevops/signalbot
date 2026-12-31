@@ -204,19 +204,18 @@ func TestCommands(t *testing.T) {
 }
 
 // A command's place in the networks' menus: what it is about, or else its
-// ListCommands label; one with neither is listed all the same, and a hidden
-// one goes to the network marked so, kept out of the menus, and runs.
+// Label; one with neither is listed all the same, and a hidden one goes to
+// the network marked so, kept out of the menus, and runs.
 func TestCommandMenu(t *testing.T) {
 	h := start(t, options{features: func(b *Bot) {
-		for _, c := range []feature.Command{{Name: "price", About: "A stock's price over time"}, {Name: "compare", Hidden: true}, {Name: "jobs"}, {Name: "bare"}} {
+		for _, c := range []feature.Command{{Name: "price", About: "A stock's price over time", Label: "finance"}, {Name: "compare", Hidden: true}, {Name: "jobs", Label: "finance"}, {Name: "bare"}} {
 			b.Command(c, func(context.Context, feature.Message, string) feature.Action { return feature.Action{Answer: "ok"} })
 		}
-		b.ListCommands("finance", "price", "jobs")
 	}})
 	h.net.mu.Lock()
 	w := h.net.watch
 	h.net.mu.Unlock()
-	if !slices.Equal(w.Commands, []feature.Command{{Name: "bare"}, {Name: "compare", Hidden: true}, {Name: "jobs", About: "finance"}, {Name: "price", About: "A stock's price over time"}}) {
+	if !slices.Equal(w.Commands, []feature.Command{{Name: "bare"}, {Name: "compare", Hidden: true}, {Name: "jobs", About: "finance", Label: "finance"}, {Name: "price", About: "A stock's price over time", Label: "finance"}}) {
 		t.Fatalf("menu: %+v", w.Commands)
 	}
 	h.receive(dm("/compare"))

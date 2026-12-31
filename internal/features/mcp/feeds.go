@@ -188,10 +188,10 @@ func (fs *feeds) state(server string) *feedState {
 
 // add starts server's feed, read every feedEvery, and registers its
 // command, returned as "/name", or "" if it can't be.
-func (fs *feeds) add(server, title string, cfg feedConfig, c conn, has map[string]bool, linkTexts bool) string {
+func (fs *feeds) add(server, label, title string, cfg feedConfig, c conn, has map[string]bool, linkTexts bool) string {
 	f := &feed{server: server, title: title, command: strings.ToLower(cmp.Or(strings.TrimPrefix(strings.TrimSpace(cfg.Command), "/"), "alerts")), resource: cfg.Resource, conn: c, has: has,
 		dmsOn: strings.EqualFold(strings.TrimSpace(cfg.DMs), "on"), linkTexts: linkTexts}
-	err := fs.h.Command(feature.Command{Name: f.command}, func(ctx context.Context, m feature.Message, args string) feature.Action {
+	err := fs.h.Command(feature.Command{Name: f.command, Label: label}, func(ctx context.Context, m feature.Message, args string) feature.Action {
 		return fs.chat(ctx, f, m, args)
 	})
 	if err != nil {

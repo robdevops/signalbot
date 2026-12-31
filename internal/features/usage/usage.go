@@ -24,13 +24,11 @@ func Register(h feature.Host) error {
 		}
 		return feature.Action{Answer: report(h.Usage(ctx, m.Chat, true))}
 	}
-	names := []string{"usage", "credits", "tokens"}
-	for _, n := range names {
-		if err := h.Command(feature.Command{Name: n}, answer); err != nil {
+	for _, n := range []string{"usage", "credits", "tokens"} {
+		if err := h.Command(feature.Command{Name: n, Label: "usage and credits"}, answer); err != nil {
 			return err
 		}
 	}
-	h.ListCommands("usage and credits", names...)
 	return nil
 }
 

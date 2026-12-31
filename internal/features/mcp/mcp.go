@@ -718,6 +718,10 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 		if a != nil {
 			logx.Noticef("%s: an addon, with tools for the bot: %s", label, cmp.Or(strings.Join(slices.Sorted(maps.Keys(a.bot)), ", "), "none"))
 		}
+		list := "" // with no tools, its commands are listed under its label
+		if len(g.Tools) == 0 {
+			list = label
+		}
 		var own []string       // its chat commands, as "/name"
 		var plain *plainDirect // a server without an addon block; one whose addon features are off has no direct commands
 		if cfg.Addon == nil {
@@ -750,12 +754,12 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			if len(cfg.Keyboard) > 0 {
 				rows = keyRows(h, servers)
 			}
-			if cmd := command(h, name, n, cc, models, a, plain, has, feature.Markup{Silent: cfg.Silent, LinkTexts: cfg.LinkTexts}, rows); cmd != "" {
+			if cmd := command(h, name, list, n, cc, models, a, plain, has, feature.Markup{Silent: cfg.Silent, LinkTexts: cfg.LinkTexts}, rows); cmd != "" {
 				own = append(own, cmd)
 			}
 		}
 		if cfg.Feed != nil && fd != nil {
-			if cmd := fd.add(name, cmp.Or(cfg.Name, hs.title, name), *cfg.Feed, c, has, cfg.LinkTexts); cmd != "" {
+			if cmd := fd.add(name, list, cmp.Or(cfg.Name, hs.title, name), *cfg.Feed, c, has, cfg.LinkTexts); cmd != "" {
 				own = append(own, cmd)
 			}
 		}
@@ -768,11 +772,6 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			g.Names = []string{"**" + label + "**: " + all} // grouped by server in {tools}, in Markdown
 			h.OfferTools(g)
 		case len(own) > 0: // no group to list them in
-			var bare []string
-			for _, cmd := range own {
-				bare = append(bare, strings.TrimPrefix(cmd, "/"))
-			}
-			h.ListCommands(label, bare...)
 			// {tools} lists only groups with tools, so the intro names these
 			// in a line of their own, as it does a group's.
 			h.IntroLine("**"+label+"**: "+strings.Join(own, ", "), false)
@@ -844,7 +843,7 @@ func keywords(words []string) *regexp.Regexp {
 // can't be used (such a tool missing, or a bad or taken name) is logged and
 // skipped, returning "". With silent, a direct one's answer notifies no
 // one, where the network can send it so.
-func command(h feature.Host, server, n string, c chatCommand, models map[string]string, a *addon, plain *plainDirect, has map[string]bool, base feature.Markup, rows [][]feature.Key) string {
+func command(h feature.Host, server, label, n string, c chatCommand, models map[string]string, a *addon, plain *plainDirect, has map[string]bool, base feature.Markup, rows [][]feature.Key) string {
 	name := strings.ToLower(strings.TrimPrefix(n, "/"))
 	model, offered := models[c.Tool]
 	switch {
@@ -899,7 +898,7 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		return act
 	}
 	about, _, _ := strings.Cut(strings.TrimSpace(c.Help), "\n")
-	if err := h.Command(feature.Command{Name: name, About: txt.Clamp(strings.TrimSpace(about), maxAbout)}, run); err != nil {
+	if err := h.Command(feature.Command{Name: name, About: txt.Clamp(strings.TrimSpace(about), maxAbout), Label: label}, run); err != nil {
 		logx.Warnf("MCP server %s: chat command skipped: %v", server, err)
 		return ""
 	}

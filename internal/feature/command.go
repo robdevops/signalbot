@@ -1,6 +1,7 @@
 package feature
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -17,7 +18,8 @@ var validName = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 // menus (Telegram's "/" menu, Discord's slash commands, Slack's manifest).
 type Command struct {
 	Name   string // 1 to 32 lowercase letters, digits, _ or -, without the "/"
-	About  string // what it does; "" for the label of its ListCommands group, or, in none, its name
+	About  string // what it does; "" for its Label, or, with none, its name
+	Label  string // its line in the prompt's list of what the bot has, "**label**: /a, /b", so the model can point a near-miss to it; "" for one its feature's ToolGroup names
 	Hidden bool   // another name for a listed command: recognised, but left out of menus a person picks from
 }
 
@@ -43,8 +45,25 @@ func (c *Commands) Take(cmd Command) error {
 	if c.taken == nil {
 		c.taken = map[string]Command{}
 	}
+	cmd.About = cmp.Or(cmd.About, cmd.Label)
 	c.taken[name] = cmd
 	return nil
+}
+
+// Listed is groups with cmd's name in the one for its Label, new if it is
+// the label's first; as they are without a Label.
+func (cmd Command) Listed(groups []ToolGroup) []ToolGroup {
+	if cmd.Label == "" {
+		return groups
+	}
+	head := "**" + cmd.Label + "**: /"
+	for _, g := range groups {
+		if len(g.Tools) == 0 && len(g.Names) == 1 && strings.HasPrefix(g.Names[0], head) {
+			g.Names[0] += ", /" + cmd.Name
+			return groups
+		}
+	}
+	return append(groups, ToolGroup{Names: []string{head + cmd.Name}})
 }
 
 // Has reports whether name is taken.
@@ -53,18 +72,6 @@ func (c *Commands) Has(name string) bool {
 	defer c.mu.Unlock()
 	_, ok := c.taken[name]
 	return ok
-}
-
-// Label makes label the About of those of names listed without one.
-func (c *Commands) Label(label string, names ...string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, n := range names {
-		if cmd, ok := c.taken[n]; ok && cmd.About == "" && !cmd.Hidden {
-			cmd.About = label
-			c.taken[n] = cmd
-		}
-	}
 }
 
 // List is the commands taken, sorted by name.

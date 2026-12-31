@@ -255,16 +255,11 @@ func (h *Host) Command(cmd feature.Command, fn func(context.Context, feature.Mes
 	if err := h.commands.Take(cmd); err != nil {
 		return err
 	}
+	h.mu.Lock()
+	h.groups = cmd.Listed(h.groups)
+	h.mu.Unlock()
 	h.OnMessage(feature.CommandHook(cmd.Name, fn))
 	return nil
-}
-
-// ListCommands records a group with only its name, as the core keeps it.
-func (h *Host) ListCommands(label string, names ...string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.groups = append(h.groups, feature.ToolGroup{Names: []string{"**" + label + "**: /" + strings.Join(names, ", /")}})
-	h.commands.Label(label, names...)
 }
 
 // Keys records the keys whose labels stand for commands in any DM.

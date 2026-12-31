@@ -46,6 +46,7 @@ func (b *Bot) Command(cmd feature.Command, fn func(context.Context, feature.Mess
 	if err := b.commands.Take(cmd); err != nil {
 		return err
 	}
+	b.groups = cmd.Listed(b.groups)
 	b.OnMessage(feature.CommandHook(cmd.Name, fn))
 	return nil
 }
@@ -93,15 +94,6 @@ func (b *Bot) Fallback(fn func(context.Context, feature.Message, string, string)
 // Keys sets the labels that stand for commands in any DM.
 func (b *Bot) Keys(keys []feature.Key) {
 	b.keys.defaults(keys)
-}
-
-// ListCommands adds a group with no tools, only its name, which is kept for
-// the prompt's list of what the bot has and left out of {tools}.
-func (b *Bot) ListCommands(label string, names ...string) {
-	if len(names) > 0 {
-		b.groups = append(b.groups, feature.ToolGroup{Names: []string{"**" + label + "**: /" + strings.Join(names, ", /")}})
-		b.commands.Label(label, names...)
-	}
 }
 
 func (b *Bot) IntroLine(line string, dmOnly bool) {
