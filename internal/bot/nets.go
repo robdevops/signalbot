@@ -18,13 +18,6 @@ type Owner interface {
 	Owns(chat feature.Chat) bool
 }
 
-// Grouper is a Network that can look up one group a user shares with the
-// bot directly, for Host.Group, where Groups may list only some (on
-// Telegram, those seen since the bot started).
-type Grouper interface {
-	Group(ctx context.Context, user, id string) (g feature.Group, in bool, err error)
-}
-
 // Aliaser is a Network that knows the other IDs a user goes by, for
 // Host.IDs: user first, then the others, such as a Signal user's number.
 type Aliaser interface {
@@ -251,8 +244,8 @@ func (j *joined) Media(ctx context.Context, msg feature.Message, i int) ([]byte,
 
 // Groups are the groups user shares with the bot, asked of the network
 // user is on.
-func (j *joined) Groups(ctx context.Context, user string) ([]feature.Group, error) {
-	return j.on(feature.Chat{User: user}).Groups(ctx, user)
+func (j *joined) Groups(ctx context.Context, user string, ids ...string) ([]feature.Group, error) {
+	return j.on(feature.Chat{User: user}).Groups(ctx, user, ids...)
 }
 
 // Redact hides what any of the networks would hide.

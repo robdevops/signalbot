@@ -211,7 +211,9 @@ func (n *fakeNet) Media(_ context.Context, msg feature.Message, i int) ([]byte, 
 	return png, nil
 }
 
-func (n *fakeNet) Groups(context.Context, string) ([]feature.Group, error) { return nil, nil }
+func (n *fakeNet) Groups(context.Context, string, ...string) ([]feature.Group, error) {
+	return nil, nil
+}
 
 func (n *fakeNet) Redact(text string) string { return text }
 

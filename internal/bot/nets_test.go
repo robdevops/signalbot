@@ -68,7 +68,7 @@ func (n *stubNet) Send(chat feature.Chat, text string, _ []feature.Picture, _ ma
 	n.log("send " + text)
 	return []int64{1}
 }
-func (n *stubNet) Groups(_ context.Context, user string) ([]feature.Group, error) {
+func (n *stubNet) Groups(_ context.Context, user string, _ ...string) ([]feature.Group, error) {
 	n.log("groups " + user)
 	return []feature.Group{{ID: n.prefix + "g"}}, nil
 }
@@ -429,25 +429,25 @@ func TestJoinWaitsOnceForADownNetwork(t *testing.T) {
 // user's other IDs.
 type groupNet struct{ *stubNet }
 
-func (n groupNet) Group(_ context.Context, user, id string) (feature.Group, bool, error) {
-	n.log("group " + user + " " + id)
-	return feature.Group{ID: id, Admin: true}, true, nil
+func (n groupNet) Groups(_ context.Context, user string, ids ...string) ([]feature.Group, error) {
+	n.log("groups " + user + " " + strings.Join(ids, ","))
+	return []feature.Group{{ID: ids[0], Admin: true}}, nil
 }
 func (n groupNet) IDs(user string) []string { return []string{user, "+1555"} }
 
-// Host.Group asks the group's network directly where it can, else finds
-// the group in its Groups; Host.IDs adds what the user's network knows.
+// Host.Groups with an ID keeps only that group of what the network lists;
+// Host.IDs adds what the user's network knows.
 func TestHostGroupAndIDs(t *testing.T) {
 	a := &stubNet{name: "a", prefix: "a", known: make(chan struct{})}
 	z := groupNet{&stubNet{name: "z", prefix: "z", known: make(chan struct{})}}
 	b, ctx := &Bot{net: Join(a, z)}, context.Background()
-	if g, in, err := b.Group(ctx, "z1", "zq"); !in || err != nil || !g.Admin || !slices.Equal(z.got(), []string{"group z1 zq"}) {
-		t.Fatalf("direct: %+v %v %v, z %q", g, in, err, z.got())
+	if gs, err := b.Groups(ctx, "z1", "zq"); err != nil || len(gs) != 1 || !gs[0].Admin || !slices.Equal(z.got(), []string{"groups z1 zq"}) {
+		t.Fatalf("direct: %+v %v, z %q", gs, err, z.got())
 	}
-	if g, in, err := b.Group(ctx, "a1", "ag"); !in || err != nil || g.ID != "ag" || !slices.Equal(a.got(), []string{"groups a1"}) {
-		t.Fatalf("listed: %+v %v %v, a %q", g, in, err, a.got())
+	if gs, err := b.Groups(ctx, "a1", "ag"); err != nil || len(gs) != 1 || !slices.Equal(a.got(), []string{"groups a1"}) {
+		t.Fatalf("listed: %+v %v, a %q", gs, err, a.got())
 	}
-	if _, in, _ := b.Group(ctx, "a1", "a-other"); in {
+	if gs, _ := b.Groups(ctx, "a1", "a-other"); len(gs) != 0 {
 		t.Fatal("found a group not listed")
 	}
 	if got := b.IDs("z1"); !slices.Equal(got, []string{"z1", "+1555"}) {

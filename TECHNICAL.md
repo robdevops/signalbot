@@ -157,8 +157,7 @@ The core's lifecycle has four stages. Each port is one stage; nothing else is a 
 - `Stopping()`: whether shutdown has begun, so a feature told a post was dropped can tell a drop for that, which a restart may send, from the network refusing it.
 - `Within(chat)`: the group a group chat is part of where its network shows a part of a group as a chat with an ID of its own (`bot.Nester`: a Discord thread's channel, from the `parent_id` the gateway gave in `GUILD_CREATE`'s `threads` or `THREAD_CREATE`/`_UPDATE`); "" for any other chat, a DM, or a thread whose channel the adapter wasn't told. A Telegram topic's and a Slack thread's `GroupID` already start with their group's, up to a `/`. It never blocks (Discord: its client's mutex, held for a map read). The mcp feature reads it to count a thread as its listed channel.
 - `Passable(chat)`: whether a DM could ever hold a DM pass: false for a group, and where the network says no (`bot.DMPasser`: Telegram's GroupAnonymousBot, Channel_Bot and the service account 777000 a linked channel's posts come from, where no person is). It never blocks.
-- `Groups(ctx, user)`: the groups the bot shares with a user, with their names (`listGroups`).
-- `Group(ctx, user, id)`: the group with ID `id` as the bot shares it with a user, and whether they are in it, asked of its network directly where it can (`bot.Grouper`: Telegram's `getChatMember`, so a group not seen since start is found), else found in `Groups`; an error is a failed lookup, which decides nothing. `/schedule` checks each group run with it.
+- `Groups(ctx, user, ids...)`: the groups the bot shares with a user, with their names (`listGroups`): all of them, or, with `ids`, only those, each found even if the whole list would leave it out (Telegram asks `getChatMember` for each, so one not seen since start is found); with an error, a group not listed may still be shared. `/schedule` checks each group run with it.
 - `IDs(user)`: the IDs a user goes by, for a setting that lists people (`allow.Policy.Allows`): the user, then any other their network knows (`bot.Aliaser`: on Signal, an ACI's phone number, from the contacts or a message they sent), so `SCHEDULE_ALLOWED_USERS` and `GROUP_ADMINS` match a Signal user listed by number.
 - `Redact(text)`: text with every name, username and ID the bot knows for anyone but itself, and any UUID or phone number, replaced with "redacted", for logging text the bot doesn't control (a local MCP server's output).
 - `Go(fn)`: run `fn` for as long as the bot runs. Its ctx ends when the bot stops, which then waits for `fn` to return (MCP stops its local servers this way).
@@ -270,7 +269,7 @@ In `features.go` order, which is the order hooks run in and of the tools line an
 | `imagegen` | `OfferTools` with `Keywords`, `CallAPI`, `Info` |
 | `mcp` | `OfferTools` (one group per server), `Command` returning `ToolChoice`, or `Answer` and `Pictures` for an addon's direct command, `ListCommands`, `Fallback` (a `fallback` chat command), `OnMessage` returning `Done` (or `Answer`, for a guard), `Post`, `React`, `CallAPI` with `ChargeTo` (an addon's sampling), `Info`, `Redact`, `Store`, `Go` |
 | `groupctx` | `OnMessage` returning `Context` |
-| `schedule` | `Command`, `ListCommands`, `IntroLine`, `At`, `Deliver`, `Post`, `Groups`, `Group`, `IDs`, `Info`, `Store` |
+| `schedule` | `Command`, `ListCommands`, `IntroLine`, `At`, `Deliver`, `Post`, `Groups`, `IDs`, `Info`, `Store` |
 | `rss` | `Command`, `ListCommands`, `Go`, `Post`, `Groups`, `IDs`, `Net`, `Store` |
 | `usage` | `Command`, `ListCommands`, `Usage`, `Info` |
 

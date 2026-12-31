@@ -864,29 +864,36 @@ func (c *Client) memberStatus(ctx context.Context, group, user string) (there, a
 	return there, there && isAdminStatus(m.Status), err
 }
 
-// Group asks getChatMember about user in the group with ID id, which
-// needn't have been seen since the bot started, as Groups' must: whether
-// they are in it, and Admin if they are its owner or an administrator. A
-// group the bot has left has no one in it.
-func (c *Client) Group(ctx context.Context, user, id string) (feature.Group, bool, error) {
-	c.mu.Lock()
-	name, left := c.groups[id], c.left[id]
-	c.mu.Unlock()
-	if left {
-		return feature.Group{}, false, nil
+// groupsByID are those of the groups with ids that user is in, by
+// getChatMember, Admin if they are its owner or an administrator. A group
+// the bot has left has no one in it.
+func (c *Client) groupsByID(ctx context.Context, user string, ids []string) (out []feature.Group, failed error) {
+	for _, id := range ids {
+		c.mu.Lock()
+		name, left := c.groups[id], c.left[id]
+		c.mu.Unlock()
+		if left {
+			continue
+		}
+		there, admin, err := c.memberStatus(ctx, id, user)
+		if err != nil {
+			failed = err
+		} else if there {
+			out = append(out, feature.Group{ID: id, Name: name, Admin: admin})
+		}
 	}
-	there, admin, err := c.memberStatus(ctx, id, user)
-	if err != nil || !there {
-		return feature.Group{}, false, err
-	}
-	return feature.Group{ID: id, Name: name, Admin: admin}, true, nil
+	return out, failed
 }
 
 // Groups lists the groups the bot shares with user, among those it has
 // seen since it started: the Bot API can't list a bot's groups. Admin is
 // whether they are the group's owner or an administrator
-// (getChatAdministrators, kept 10 minutes); Telegram has no mods.
-func (c *Client) Groups(ctx context.Context, user string) ([]feature.Group, error) {
+// (getChatAdministrators, kept 10 minutes); Telegram has no mods. Groups
+// named by ids needn't have been seen.
+func (c *Client) Groups(ctx context.Context, user string, ids ...string) ([]feature.Group, error) {
+	if len(ids) > 0 {
+		return c.groupsByID(ctx, user, ids)
+	}
 	c.mu.Lock()
 	type g struct{ id, name string }
 	var gs []g

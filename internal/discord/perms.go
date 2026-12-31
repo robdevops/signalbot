@@ -254,7 +254,7 @@ func (c *Client) perms(g *guildInfo, ch channel, user string, roles []string) ui
 // overwrites counted: Administrator or Manage Server make an admin,
 // Manage Channels, Manage Messages, Moderate Members, Kick Members or Ban
 // Members a mod, and the owner and an administrator are both.
-func (c *Client) Groups(ctx context.Context, user string) ([]feature.Group, error) {
+func (c *Client) Groups(ctx context.Context, user string, _ ...string) ([]feature.Group, error) {
 	uid, ok := strings.CutPrefix(user, prefix)
 	if !ok || snowflake(uid) <= 0 {
 		return nil, nil

@@ -770,7 +770,7 @@ func (c *Client) Reachable(ctx context.Context, chat feature.Chat) bool {
 // admin of the workspace (users.info, kept for verdictAge; a failed lookup
 // counts as no admin), and none Mod: Slack doesn't tell a bot who manages
 // a channel.
-func (c *Client) Groups(ctx context.Context, user string) ([]feature.Group, error) {
+func (c *Client) Groups(ctx context.Context, user string, _ ...string) ([]feature.Group, error) {
 	user = strings.TrimPrefix(user, prefix)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

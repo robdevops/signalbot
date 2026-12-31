@@ -516,31 +516,33 @@ func (h *Host) Reactions() []Reaction {
 	return slices.Clone(h.reactions)
 }
 
-// Groups is Shared, or fails with GroupsErr, and counts the call.
-func (h *Host) Groups(context.Context, string) ([]feature.Group, error) {
+// Groups is Shared, or with ids what Find returns for each, else those in
+// Shared; or fails with GroupsErr. It counts the call.
+func (h *Host) Groups(_ context.Context, user string, ids ...string) (out []feature.Group, failed error) {
 	h.mu.Lock()
 	h.asked++
 	h.mu.Unlock()
-	if h.GroupsErr != nil {
+	switch {
+	case len(ids) > 0 && h.Find != nil:
+		for _, id := range ids {
+			if g, in, err := h.Find(user, id); err != nil {
+				failed = err
+			} else if in {
+				out = append(out, g)
+			}
+		}
+		return out, failed
+	case h.GroupsErr != nil:
 		return nil, h.GroupsErr
+	case len(ids) == 0:
+		return h.Shared, nil
 	}
-	return h.Shared, nil
-}
-
-// Group is what Find returns, else id's entry in Shared, or fails with
-// GroupsErr, and counts the call with Groups'.
-func (h *Host) Group(ctx context.Context, user, id string) (feature.Group, bool, error) {
-	if h.Find != nil {
-		h.mu.Lock()
-		h.asked++
-		h.mu.Unlock()
-		return h.Find(user, id)
+	for _, g := range h.Shared {
+		if slices.Contains(ids, g.ID) {
+			out = append(out, g)
+		}
 	}
-	gs, err := h.Groups(ctx, user)
-	if i := slices.IndexFunc(gs, func(g feature.Group) bool { return g.ID == id }); i >= 0 {
-		return gs[i], true, nil
-	}
-	return feature.Group{}, false, err
+	return out, nil
 }
 
 // IDs is user, then Aliases[user].

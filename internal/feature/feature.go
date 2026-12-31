@@ -625,14 +625,11 @@ type Host interface {
 	// Stopping reports whether the bot has begun to stop: a post dropped
 	// now was dropped for that, and is never sent before a restart.
 	Stopping() bool
-	// Groups lists the groups the bot shares with user.
-	Groups(ctx context.Context, user string) ([]Group, error)
-	// Group is the group with ID id as the bot shares it with user, asked
-	// of the group's network directly where it can, so a group is found
-	// even if Groups wouldn't list it (on Telegram, one not seen since the
-	// bot started); in is false if user isn't in it. err is a failed
-	// lookup, which says nothing either way.
-	Group(ctx context.Context, user, id string) (g Group, in bool, err error)
+	// Groups lists the groups the bot shares with user: all of them, or,
+	// with ids, those of the groups with these IDs, each asked about even
+	// if the whole list would leave it out (on Telegram, one not seen since
+	// the bot started). With an err, a group not listed may be shared.
+	Groups(ctx context.Context, user string, ids ...string) ([]Group, error)
 	// IDs are the IDs user goes by on their network, for a setting that
 	// lists people: user first, then any other the network knows, such as
 	// a Signal user's phone number.

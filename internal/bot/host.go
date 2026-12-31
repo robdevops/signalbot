@@ -215,22 +215,14 @@ func (b *Bot) Media(ctx context.Context, msg feature.Message, i int) ([]byte, er
 
 func (b *Bot) Redact(text string) string { return b.net.Redact(text) }
 
-func (b *Bot) Groups(ctx context.Context, user string) ([]feature.Group, error) {
-	return b.net.Groups(ctx, user)
-}
-
-// Group asks the group's network for it directly if the network can
-// (Grouper), else finds it in what Groups lists.
-func (b *Bot) Group(ctx context.Context, user, id string) (feature.Group, bool, error) {
-	n := b.on(feature.Chat{GroupID: id})
-	if g, ok := n.(Grouper); ok {
-		return g.Group(ctx, user, id)
+// Groups are the groups user shares with the bot, asked of the network
+// user is on; with ids, only those.
+func (b *Bot) Groups(ctx context.Context, user string, ids ...string) ([]feature.Group, error) {
+	gs, err := b.net.Groups(ctx, user, ids...)
+	if len(ids) > 0 {
+		gs = slices.DeleteFunc(gs, func(g feature.Group) bool { return !slices.Contains(ids, g.ID) })
 	}
-	gs, err := n.Groups(ctx, user)
-	if i := slices.IndexFunc(gs, func(g feature.Group) bool { return g.ID == id }); i >= 0 {
-		return gs[i], true, nil
-	}
-	return feature.Group{}, false, err
+	return gs, err
 }
 
 // IDs are user and what else user's network knows them by (Aliaser).

@@ -82,7 +82,9 @@ type Network interface {
 	// message limit.
 	Prompt() string
 	Media(ctx context.Context, msg feature.Message, i int) ([]byte, error)
-	Groups(ctx context.Context, user string) ([]feature.Group, error)
+	// Groups is Host.Groups for a user on the network; with ids, it may
+	// list others too.
+	Groups(ctx context.Context, user string, ids ...string) ([]feature.Group, error)
 	Redact(text string) string
 }
 

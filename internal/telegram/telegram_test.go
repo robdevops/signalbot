@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -726,26 +727,26 @@ func TestGroup(t *testing.T) {
 	if gs, _ := c.Groups(ctx, "1111111"); len(gs) != 0 {
 		t.Fatalf("groups before any was seen %v", gs)
 	}
-	if g, in, err := c.Group(ctx, "1111111", groupS); !in || err != nil || g != (feature.Group{ID: groupS, Admin: true}) {
-		t.Fatalf("an admin: %+v %v %v", g, in, err)
+	if g, err := c.Groups(ctx, "1111111", groupS); err != nil || !slices.Equal(g, []feature.Group{{ID: groupS, Admin: true}}) {
+		t.Fatalf("an admin: %+v %v", g, err)
 	}
 	f.results["getChatMember"] = `{"status":"member"}`
-	if g, in, err := c.Group(ctx, "1111111", groupS); !in || err != nil || g.Admin {
-		t.Fatalf("a member: %+v %v %v", g, in, err)
+	if g, err := c.Groups(ctx, "1111111", groupS); len(g) != 1 || err != nil || g[0].Admin {
+		t.Fatalf("a member: %+v %v", g, err)
 	}
 	f.results["getChatMember"] = `{"status":"left"}`
-	if _, in, err := c.Group(ctx, "1111111", groupS); in || err != nil {
-		t.Fatalf("left: %v %v", in, err)
+	if g, err := c.Groups(ctx, "1111111", groupS); len(g) > 0 || err != nil {
+		t.Fatalf("left: %v %v", g, err)
 	}
 	f.errs["getChatMember"] = `{"ok":false,"error_code":500,"description":"Internal"}`
-	if _, in, err := c.Group(ctx, "1111111", groupS); in || err == nil {
-		t.Fatalf("failed: %v %v", in, err)
+	if g, err := c.Groups(ctx, "1111111", groupS); len(g) > 0 || err == nil {
+		t.Fatalf("failed: %v %v", g, err)
 	}
 	delete(f.errs, "getChatMember")
 	c.event(parse(t, `{"update_id":2,"my_chat_member":{`+inGroup+`,"from":{"id":1111111,"first_name":"Alice"},"old_chat_member":{"status":"member"},"new_chat_member":{"status":"kicked","user":{"id":777000}}}}`))
 	n := len(f.callsTo("getChatMember"))
-	if _, in, err := c.Group(ctx, "1111111", groupS); in || err != nil || len(f.callsTo("getChatMember")) != n {
-		t.Fatalf("removed: %v %v, asked", in, err)
+	if g, err := c.Groups(ctx, "1111111", groupS); len(g) > 0 || err != nil || len(f.callsTo("getChatMember")) != n {
+		t.Fatalf("removed: %v %v, asked", g, err)
 	}
 }
 

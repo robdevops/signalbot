@@ -635,7 +635,7 @@ func (c *Client) groups(ctx context.Context, user string) ([]group, error) {
 // Groups lists the groups the bot shares with user (an ACI or a number),
 // of those it answers in (SIGNAL_GROUP_IDS), with Admin if user is one
 // of its admins; Signal groups have no mods.
-func (c *Client) Groups(ctx context.Context, user string) ([]feature.Group, error) {
+func (c *Client) Groups(ctx context.Context, user string, _ ...string) ([]feature.Group, error) {
 	gs, err := c.groups(ctx, user)
 	var out []feature.Group
 	for _, g := range gs {

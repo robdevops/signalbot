@@ -352,9 +352,11 @@ func (s *scheduler) remove(ctx context.Context, e *entry) bool {
 // lookup that failed, which leaves it false but decides nothing.
 func (s *scheduler) mayPost(ctx context.Context, user, group string) (ok bool, err error) {
 	ok = s.posts().Allows(func() (bool, bool) {
-		var g feature.Group
-		g, _, err = s.h.Group(ctx, user, group)
-		return g.Admin, g.Mod
+		var gs []feature.Group
+		if gs, err = s.h.Groups(ctx, user, group); len(gs) == 0 {
+			return false, false
+		}
+		return gs[0].Admin, gs[0].Mod
 	}, s.h.IDs(user)...)
 	return ok, err
 }
@@ -695,32 +697,21 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 	if len(mine) == 0 {
 		return "You have no schedules. /schedule help says how to make one."
 	}
-	var current map[string]feature.Group // the user's groups, by ID
-	if slices.ContainsFunc(mine, func(e *entry) bool { return e.Group != "" }) {
-		gs, err := s.h.Groups(ctx, user)
-		if err != nil {
-			logx.Ctx(ctx).Warnf("listing groups failed: %v", err)
-		} else {
-			current = map[string]feature.Group{}
-			for _, g := range gs {
-				current[g.ID] = g
-			}
+	var ids []string // of the groups they post in, asked about by ID, as a plain list may leave some out
+	for _, e := range mine {
+		if e.Group != "" && !slices.Contains(ids, e.Group) {
+			ids = append(ids, e.Group)
 		}
 	}
-	asked, unsure := map[string]bool{}, map[string]bool{} // unsure: groups that couldn't be asked about
-	for _, e := range mine {
-		// Groups may list only some (on Telegram, those seen since the bot
-		// started), so one it leaves out is asked about directly.
-		if _, ok := current[e.Group]; e.Group == "" || ok || current == nil || asked[e.Group] {
-			continue
+	current := map[string]feature.Group{} // those the user is still in, by ID
+	var failed error
+	if len(ids) > 0 {
+		var gs []feature.Group
+		if gs, failed = s.h.Groups(ctx, user, ids...); failed != nil {
+			logx.Ctx(ctx).Warnf("looking up groups failed: %v", failed)
 		}
-		asked[e.Group] = true
-		switch g, in, err := s.h.Group(ctx, user, e.Group); {
-		case err != nil:
-			logx.Ctx(ctx).Warnf("looking up a group failed: %v", err)
-			unsure[e.Group] = true
-		case in:
-			current[e.Group] = g
+		for _, g := range gs {
+			current[g.ID] = g
 		}
 	}
 	now := s.now()
@@ -743,7 +734,7 @@ func (s *scheduler) list(ctx context.Context, user string) string {
 			b.WriteString(", here")
 		case ok && !s.posts().Allows(role(g), s.h.IDs(user)...):
 			b.WriteString(", in " + cmp.Or(g.Name, e.GroupName) + " (not posting: you may no longer schedule posts there)")
-		case ok || current == nil || unsure[e.Group]:
+		case ok || failed != nil:
 			b.WriteString(", in " + cmp.Or(g.Name, e.GroupName))
 		default:
 			b.WriteString(", in " + e.GroupName + " (you've left it, so it won't post)")
