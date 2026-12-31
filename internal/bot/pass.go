@@ -2,8 +2,10 @@ package bot
 
 import (
 	"context"
+	"strings"
 
 	"github.com/robdevops/signalbot/internal/feature"
+	"github.com/robdevops/signalbot/internal/kit/allow"
 	"github.com/robdevops/signalbot/internal/kit/logx"
 )
 
@@ -11,8 +13,8 @@ import (
 // feature in their DM. The network hands on what they send there marked
 // Pass, and the core gives it to the pass's hooks alone: never to the
 // OnMessage, OnEvent or OnPress hooks, OnTurn or the model, and never into
-// history. What no pass hook takes is dropped and logged by the network as
-// any refused DM (DMRefuser).
+// history. What no pass hook takes is dropped and logged as any refused DM
+// (refuseDM).
 
 // passed reports whether chat, a DM, holds a DM pass now. It never blocks.
 func (b *Bot) passed(chat feature.Chat) bool {
@@ -31,12 +33,12 @@ func (b *Bot) passSends(chat feature.Chat) bool {
 	return b.passed(chat)
 }
 
-// refuseDM has chat's network log a DM no pass hook took, as it logs any
-// DM its gate refused.
+// refuseDM logs a DM no pass hook took, as chat's network logs any DM its
+// gate refused: by its sender's ID, once.
 func (b *Bot) refuseDM(chat feature.Chat) {
-	if r, ok := b.on(chat).(DMRefuser); ok {
-		r.RefuseDM(chat)
-	}
+	setting := strings.ToUpper(b.on(chat).Name()) + "_DM_USERS"
+	r, _ := b.refused.LoadOrStore(setting, &allow.Refused{Setting: setting, L: b.log(chat)})
+	r.(*allow.Refused).Log(chat.User)
 }
 
 // editNote is " (edit)" for an edit, for the log.

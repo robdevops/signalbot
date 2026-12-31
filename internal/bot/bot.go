@@ -118,6 +118,7 @@ type Bot struct {
 	timerCtx   context.Context
 	closing    atomic.Bool    // no new work starts
 	running    sync.WaitGroup // the timers, and what features run with Go
+	refused    sync.Map       // by setting, the *allow.Refused of DMs no pass hook took
 
 	// What the model can do, read by New and when a reload changes the
 	// model. Each turns off for the rest of

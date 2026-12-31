@@ -59,10 +59,6 @@ func (c *Client) passed(ch feature.Chat) bool {
 	return ch.GroupID == "" && ch.User != "" && !noPerson[ch.User] && p != nil && (*p)(ch)
 }
 
-// RefuseDM logs a DM the core refused, as no DM pass's hook took it, as
-// the gate logs one: by its sender's ID, once per sender.
-func (c *Client) RefuseDM(ch feature.Chat) { c.refused.Log(ch.User) }
-
 // Passable reports whether ch, a DM, could hold a DM pass: never one with
 // a sender Telegram shows where no person is (noPerson), whom the bot
 // can't DM.

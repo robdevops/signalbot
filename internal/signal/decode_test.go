@@ -598,10 +598,6 @@ func TestDMPass(t *testing.T) {
 	if out := logs.String(); out != "" {
 		t.Errorf("logged %q", out)
 	}
-	c.RefuseDM(feature.Chat{User: bobID})
-	if out := logs.String(); !strings.Contains(out, "a DM from "+bobID+" ignored: SIGNAL_DM_USERS doesn't allow it") {
-		t.Errorf("RefuseDM logged %q", out)
-	}
 
 	holding = false
 	if r, ok := c.event(parse(t, `{`+fromBob+`,"dataMessage":{"message":"/story"}}`)); ok {

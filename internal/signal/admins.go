@@ -1,7 +1,6 @@
 package signal
 
 import (
-	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -128,10 +127,6 @@ func (c *Client) passed(chat feature.Chat) bool {
 	p := c.pass.Load()
 	return chat.GroupID == "" && chat.User != "" && p != nil && (*p)(chat)
 }
-
-// RefuseDM logs a DM the core refused, as no DM pass's hook took it, as
-// the gate logs one: by its sender's ID, once per sender.
-func (c *Client) RefuseDM(chat feature.Chat) { c.refused.Log(cmp.Or(chat.User, "unknown sender")) }
 
 // firstID is the first of ids not "".
 func firstID(ids []string) string {

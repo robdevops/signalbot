@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,21 +64,6 @@ type fakeNet struct {
 	refuses string                                          // an emoji React refuses: nothing is sent
 	fails   string                                          // an emoji whose reaction fails otherwise: nothing is sent
 	gated   string                                          // a user whose DM the DM gate refuses: Reachable says no
-	refused []feature.Chat                                  // RefuseDM's chats, in order
-}
-
-// RefuseDM records a DM the core refused, as a network logs it.
-func (n *fakeNet) RefuseDM(chat feature.Chat) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.refused = append(n.refused, chat)
-}
-
-// refusedDMs is what RefuseDM was told.
-func (n *fakeNet) refusedDMs() []feature.Chat {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return slices.Clone(n.refused)
 }
 
 type sent struct {

@@ -88,10 +88,6 @@ func (c *Client) mayDM(ctx context.Context, uid string) bool {
 // refuseDM logs a DM refused, by its sender's ID only, once per sender.
 func (c *Client) refuseDM(uid string) { c.refused.Log(prefix + uid) }
 
-// RefuseDM logs a DM the core refused, as no DM pass's hook took it, as
-// the gate logs one.
-func (c *Client) RefuseDM(chat feature.Chat) { c.refused.Log(chat.User) }
-
 // passed reports whether the DM of uid, whom DISCORD_DM_USERS refuses,
 // holds a DM pass now (Watch.Passed): what they send there is then handed
 // on marked Pass, for the pass's holder alone. It never blocks.

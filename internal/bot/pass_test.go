@@ -142,8 +142,8 @@ func TestPassMessage(t *testing.T) {
 	if hist := h.b.chats.History(feature.Chat{User: bobID}.Key()); len(hist) != 0 {
 		t.Errorf("history kept %+v", hist)
 	}
-	if got := h.net.refusedDMs(); len(got) != 3 || got[0].User != bobID {
-		t.Errorf("refused %+v, want 3 of Bob's", got)
+	if n := strings.Count(h.logs.String(), "a DM from "+bobID+" ignored: FAKE_DM_USERS"); n != 1 {
+		t.Errorf("refused %d times:\n%s", n, h.logs)
 	}
 	if !strings.Contains(h.logs.String(), "received dm (DM pass)") {
 		t.Errorf("logs:\n%s", h.logs)
@@ -158,8 +158,8 @@ func TestPassNoHook(t *testing.T) {
 	h.receive(bobDM("/story"))
 	h.settle()
 	h.noSend()
-	if got := h.net.refusedDMs(); len(got) != 1 {
-		t.Fatalf("refused %+v", got)
+	if n := strings.Count(h.logs.String(), "a DM from "+bobID+" ignored: FAKE_DM_USERS"); n != 1 {
+		t.Errorf("refused %d times:\n%s", n, h.logs)
 	}
 }
 
@@ -207,8 +207,8 @@ func TestPassPressAndEvent(t *testing.T) {
 	if want := []string{"press go", "press other", "event 👍", "event 👎"}; !slices.Equal(passed, want) {
 		t.Errorf("the pass saw %q, want %q", passed, want)
 	}
-	if got := h.net.refusedDMs(); len(got) != 2 {
-		t.Errorf("refused %+v, want 2", got)
+	if n := strings.Count(h.logs.String(), "a DM from "+bobID+" ignored: FAKE_DM_USERS"); n != 1 {
+		t.Errorf("refused %d times:\n%s", n, h.logs)
 	}
 }
 

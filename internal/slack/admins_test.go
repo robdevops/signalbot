@@ -488,10 +488,6 @@ func TestDMPass(t *testing.T) {
 	if strings.Contains(logs.String(), "a DM from") {
 		t.Fatalf("logged %q", logs)
 	}
-	c.RefuseDM(feature.Chat{User: "slack:" + alice})
-	if !strings.Contains(logs.String(), "Slack: a DM from slack:"+alice+" ignored: SLACK_DM_USERS doesn't allow it") {
-		t.Fatalf("RefuseDM logged %q", logs)
-	}
 	holding = false
 	if got := load(t, c.events(dmFrom(alice, 3))); got != "none" {
 		t.Fatalf("a DM with no pass: %s", got)

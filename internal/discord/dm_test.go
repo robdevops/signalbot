@@ -374,10 +374,6 @@ func TestDMPass(t *testing.T) {
 	if strings.Contains(logs.String(), "a DM from") {
 		t.Fatalf("logged %q", logs)
 	}
-	c.RefuseDM(feature.Chat{User: prefix + bob})
-	if !strings.Contains(logs.String(), "Discord: a DM from "+prefix+bob+" ignored: DISCORD_DM_USERS doesn't allow it") {
-		t.Fatalf("RefuseDM logged %q", logs)
-	}
 	holding = false
 	if rs := c.events("MESSAGE_CREATE", dmFrom(bob, "/story")); len(rs) != 0 {
 		t.Fatalf("a DM with no pass %+v", rs)
