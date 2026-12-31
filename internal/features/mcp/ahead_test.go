@@ -125,7 +125,7 @@ func (o *outboxTest) readBox(c *boxConn) (stop func()) {
 // greet is the handshake with c, started (again).
 func (o *outboxTest) greet(c *boxConn) {
 	c.t.Helper()
-	hs, err := initialize(context.Background(), c, botInfo{addon: true, edit: true, deletes: true, video: feature.MaxVideo})
+	hs, err := initialize(context.Background(), c, botInfo{addon: true, edit: true, video: feature.MaxVideo})
 	if err != nil || !hs.ahead {
 		c.t.Fatalf("handshake %+v: %v", hs, err)
 	}
@@ -278,44 +278,38 @@ func TestReadAheadCursorSteps(t *testing.T) {
 	})
 }
 
-// An edit, a delete and a reaction on later pages than the post they wait
-// behind are made after it, in order, once each, over a restart too.
+// An edit and a reaction on later pages than the post they wait behind are
+// made after it, in order, once each, over a restart too.
 func TestReadAheadEdits(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			o := newOutboxTest(t, fast)
-			o.h.Bot.Caps = feature.Caps{Edit: true, Delete: true}
+			o.h.Bot.Caps = feature.Caps{Edit: true}
 			c := newBoxConn(t, 0)
 			defer c.stop()
 			stop := o.readBox(c)
-			ids, _ := c.s.QueueIDs(ext.Op{Op: "post", Chat: o.chat, Text: "a0"})
-			first := ids[0]
-			o.run(10 * time.Second)
 			down := func(feature.Post) string { return "down" }
 			o.answer = down
-			o.h.SetFailing(feature.Down)
-			ids, _ = c.s.QueueIDs(ext.Op{Op: "post", Chat: o.chat, Text: "a1", Video: filler})
+			ids, _ := c.s.QueueIDs(ext.Op{Op: "post", Chat: o.chat, Text: "a1", Video: filler})
 			c.s.Queue(bulky(o.chat, "a2"),
-				ext.Op{Op: "edit", Chat: o.chat, Post: ids[0], Text: "a1 edited", Video: filler}, ext.Op{Op: "delete", Chat: o.chat, Post: first, Video: filler},
+				ext.Op{Op: "edit", Chat: o.chat, Post: ids[0], Text: "a1 edited", Video: filler},
 				ext.Op{Op: "react", Chat: o.chat, Post: ids[0], Emoji: "👍", Video: filler}, bulky(o.chat, "a3"))
-			if got := o.run(5 * time.Minute); slices.ContainsFunc(got, func(s string) bool { return s != "a1 down" }) || len(o.sending) != 6 {
+			if got := o.run(5 * time.Minute); slices.ContainsFunc(got, func(s string) bool { return s != "a1 down" }) || len(o.sending) != 5 {
 				t.Fatalf("down: %q, sending %v", got, o.sending)
 			}
 			if restart {
 				stop()
 				o = o.restarted(t, fast)
-				o.h.SetFailing(feature.Down)
 				stop = o.readBox(c)
 				o.run(5 * time.Minute)
 			}
 			defer func() { stop() }()
 			o.answer = nil
-			o.h.SetFailing(feature.Refused)
 			if got := o.run(3 * time.Minute); !slices.Equal(got, []string{"a1", "a2", "a1 edited", "a3"}) {
 				t.Fatalf("restart %v: %q", restart, got)
 			}
-			if len(o.h.Deleted()) != 1 || len(o.h.Reactions()) != 1 || len(o.sending) != 0 {
-				t.Fatalf("restart %v: deleted %v, reactions %v", restart, o.h.Deleted(), o.h.Reactions())
+			if len(o.h.Reactions()) != 1 || len(o.sending) != 0 {
+				t.Fatalf("restart %v: reactions %v", restart, o.h.Reactions())
 			}
 		})
 	}
@@ -605,7 +599,7 @@ func TestReadBeforeHandshake(t *testing.T) {
 func TestOutgoingBytes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newOutboxTest(t, fast)
-		o.h.Bot.Caps = feature.Caps{Edit: true, Delete: true}
+		o.h.Bot.Caps = feature.Caps{Edit: true}
 		junk := &ext.Audio{Data: strings.Repeat("A", 1<<20)}
 		o.read(t, o.keyed("1"),
 			ext.Op{ID: "2", Op: "edit", Chat: o.chat, Post: "1", Text: "x", Audio: junk},

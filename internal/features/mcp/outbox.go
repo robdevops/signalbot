@@ -413,9 +413,9 @@ type trouble struct {
 type outage struct{ since, shed time.Time }
 
 // apply does what o asks, once, and returns why it was dropped, if it was.
-// A post, an edit, a delete or a buttons op counts as applied only once it
-// is made, in line behind its chat's posts, as is a reaction to a post
-// still being sent.
+// A post, an edit or a buttons op counts as applied only once it is made,
+// in line behind its chat's posts, as is a reaction to a post still being
+// sent.
 func (a *addon) apply(o ext.Op) (why string) {
 	if o.ID == "" {
 		return "without an id"
@@ -428,7 +428,7 @@ func (a *addon) apply(o ext.Op) (why string) {
 	early := o.Op == "react" && o.Post != "" && a.sending[o.Post] // before its post is sent
 	switch {
 	case again || early:
-	case o.Op == "post", o.Op == "edit", o.Op == "delete", o.Op == "buttons": // once made
+	case o.Op == "post", o.Op == "edit", o.Op == "buttons": // once made
 	default:
 		a.remember(o.ID)
 	}
@@ -438,13 +438,11 @@ func (a *addon) apply(o ext.Op) (why string) {
 		return ""
 	}
 	switch o.Op {
-	case "post", "edit", "delete":
+	case "post", "edit":
 		reports := o.Op == "post" && a.only[o.Report]
 		switch {
 		case o.Op == "edit":
 			why = a.edit(o)
-		case o.Op == "delete":
-			why = a.delete(o)
 		case o.Report != "" && !reports:
 			why = "posts with a report that isn't one of its tools for the bot alone"
 		default:
@@ -862,9 +860,6 @@ func (a *addon) mail(id string, out *outgoing) (why string) {
 	case "edit":
 		a.mailEdit(id, out)
 		return ""
-	case "delete":
-		a.mailDelete(id, out)
-		return ""
 	}
 	p := out.Post
 	if out.replyTo != "" {
@@ -931,8 +926,8 @@ func (a *addon) mailLate(id string, out *outgoing) {
 	}
 }
 
-// tried settles how out, an edit, a delete or a buttons op, went in the
-// chat whose pseudonym is id: ok, or failed as why says. It reports false
+// tried settles how out, an edit or a buttons op, went in the chat whose
+// pseudonym is id: ok, or failed as why says. It reports false
 // where it is made again later (again): not one the network refused.
 func (a *addon) tried(id string, out *outgoing, ok bool, why feature.Failure) bool {
 	if !ok && why != feature.Refused && a.again(id, out, why == feature.Down) {
@@ -1074,9 +1069,6 @@ type posted struct {
 	Chat    string    `json:"chat"`
 	Sent    int64     `json:"sent"`
 	Expires time.Time `json:"expires"`
-	// Alone is that it went in one message with no other post, so a delete
-	// op may delete that.
-	Alone bool `json:"alone,omitempty"`
 }
 
 // How long a post op is remembered for a later post's replyTo, and how
@@ -1095,7 +1087,7 @@ func (a *addon) rememberPosted(chat string, ops []string, sent []int64) {
 	until := a.now().Add(postedLife)
 	a.mu.Lock()
 	for _, id := range ops {
-		a.posted[id] = posted{Chat: chat, Sent: sent[0], Expires: until, Alone: len(ops) == 1 && len(sent) == 1}
+		a.posted[id] = posted{Chat: chat, Sent: sent[0], Expires: until}
 	}
 	a.trimPosted()
 	a.mu.Unlock()

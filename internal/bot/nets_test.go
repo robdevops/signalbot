@@ -77,10 +77,6 @@ func (n *stubNet) SetTimer(_ context.Context, chat feature.Chat, d time.Duration
 	n.log("timer " + chat.User + " " + d.String())
 	return true
 }
-func (n *stubNet) Delete(_ context.Context, chat feature.Chat, sent int64) (gone bool, why feature.Failure) {
-	n.log(fmt.Sprint("delete ", chat.User, " ", sent))
-	return true, feature.Refused
-}
 func (n *stubNet) Redact(text string) string { return strings.ReplaceAll(text, n.prefix, "x") }
 
 // Several networks act as one: a chat's calls go to the network that owns
@@ -159,77 +155,32 @@ func TestSetTimer(t *testing.T) {
 	}
 }
 
-// awayNet is a network that can't be reached.
-type awayNet struct{ *stubNet }
-
-func (awayNet) Up(context.Context) bool { return false }
-func (awayNet) Delete(context.Context, feature.Chat, int64) (bool, feature.Failure) {
-	return false, feature.Down
-}
-
-// Delete reaches the chat's own network, never one that can't, or any once
-// the bot is stopping, and says where that couldn't be reached; what any can
-// is offered.
-func TestDelete(t *testing.T) {
-	up := make(chan struct{})
-	close(up)
-	z := &stubNet{name: "z", prefix: "z", known: up, idv: "zid", caps: feature.Caps{Delete: true}}
-	plain := struct{ Network }{&stubNet{name: "p", prefix: "p", known: up, idv: "pid"}}
-	b := &Bot{net: Join(plain, z), cfg: &config.Config{}, ctx: context.Background()}
-	if c := b.net.Net().Caps; !c.Delete {
-		t.Errorf("caps %+v", c)
-	}
-	del := func(user string) bool {
-		gone, _ := b.Delete(context.Background(), feature.Chat{User: user}, 7)
-		return gone
-	}
-	if !del("z1") || del("p1") {
-		t.Error("not deleted, or by a network that can't")
-	}
-	b.net = awayNet{z}
-	if gone, why := b.Delete(context.Background(), feature.Chat{User: "z3"}, 7); gone || why != feature.Down {
-		t.Errorf("a network that can't be reached: gone %v, why %v", gone, why)
-	}
-	b.net = Join(plain, z)
-	b.closing.Store(true)
-	if del("z2") {
-		t.Error("deleted while stopping")
-	}
-	if got := z.got(); !slices.Equal(got, []string{"delete z1 7"}) {
-		t.Errorf("z %q", got)
-	}
-}
-
 // refusingNet is a network whose DM gate refuses every DM.
 type refusingNet struct{ *stubNet }
 
 func (refusingNet) Reachable(context.Context, feature.Chat) bool { return false }
 
-// A DM pass is enough for a timer and a delete, as for a post, until it ends
-// or the bot is stopping.
-func TestPassTimerAndDelete(t *testing.T) {
-	n := refusingNet{&stubNet{name: "z", caps: feature.Caps{SetTimer: true, Delete: true}}}
+// A DM pass is enough for a timer, as for a post, until it ends or the bot
+// is stopping.
+func TestPassTimer(t *testing.T) {
+	n := refusingNet{&stubNet{name: "z", caps: feature.Caps{SetTimer: true}}}
 	b := &Bot{net: n, cfg: &config.Config{}, ctx: context.Background()}
 	holding := true
 	b.pass.Passed = func(feature.Chat) bool { return holding }
-	try := func() (set, gone bool) {
-		chat := feature.Chat{User: "bob"}
-		gone, _ = b.Delete(context.Background(), chat, 7)
-		return b.SetTimer(context.Background(), chat, time.Hour), gone
-	}
-	if set, gone := try(); !set || !gone {
-		t.Errorf("under a pass: set %v, gone %v", set, gone)
+	set := func() bool { return b.SetTimer(context.Background(), feature.Chat{User: "bob"}, time.Hour) }
+	if !set() {
+		t.Error("not set under a pass")
 	}
 	holding = false
-	if set, gone := try(); set || gone {
-		t.Errorf("without a pass: set %v, gone %v", set, gone)
+	if set() {
+		t.Error("set without a pass")
 	}
 	holding = true
 	b.closing.Store(true)
-	if set, gone := try(); set || gone {
-		t.Errorf("while stopping: set %v, gone %v", set, gone)
+	if set() {
+		t.Error("set while stopping")
 	}
-	if got := n.got(); !slices.Equal(got, []string{"delete bob 7", "timer bob 1h0m0s"}) {
+	if got := n.got(); !slices.Equal(got, []string{"timer bob 1h0m0s"}) {
 		t.Errorf("calls %q", got)
 	}
 }

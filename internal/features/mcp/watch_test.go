@@ -935,15 +935,15 @@ func (o *outboxTest) read(t *testing.T, ops ...ext.Op) {
 }
 
 // A post dropped before it was sent keeps its place: all that is read
-// after it in its chat, a reply to it and a delete of an earlier one too,
-// goes once it has gone, in order, and past the rate's burst; another
-// chat's go on. Read again meanwhile, none is made twice.
+// after it in its chat, a reply to it too, goes once it has gone, in order,
+// and past the rate's burst; another chat's go on. Read again meanwhile,
+// none is made twice.
 func TestOutboxKeepsOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := everything
 		cfg.Rate = rateConfig{20, 5}
 		o := newOutboxTest(t, cfg)
-		o.h.Bot.Caps = feature.Caps{Keyboard: true, Delete: true}
+		o.h.Bot.Caps = feature.Caps{Keyboard: true}
 		o.read(t, o.keyed("0"))
 		o.run(0)
 		down := true
@@ -954,7 +954,6 @@ func TestOutboxKeepsOrder(t *testing.T) {
 			return ""
 		}
 		ops := []ext.Op{o.keyed("1"), o.keyed("2"), {ID: "x", Op: "post", Chat: o.chatID(inB), Text: "x"},
-			{ID: "d", Op: "delete", Chat: o.chat, Post: "0"},
 			{ID: "3", Op: "post", Chat: o.chat, Text: "3", ReplyTo: "1"}, o.keyed("4")}
 		o.read(t, ops...)
 		if got := o.run(0); !slices.Equal(got, []string{"1 down", "x"}) {
@@ -966,17 +965,14 @@ func TestOutboxKeepsOrder(t *testing.T) {
 				t.Fatalf("while down %q", s)
 			}
 		}
-		if len(o.h.Deleted()) != 0 {
-			t.Fatal("deleted before the posts read before it were sent")
-		}
 		o.lease(inA) // renewed, as a message there does
 		down = false
 		if got := o.run(2 * time.Minute); !slices.Equal(got, []string{"1", "2", "3", "4"}) {
 			t.Fatalf("after %q", got)
 		}
 		posts := o.h.Posts()
-		if len(o.h.Deleted()) != 1 || posts[len(posts)-2].ReplyTo == 0 {
-			t.Fatalf("deleted %v, reply to %d", o.h.Deleted(), posts[len(posts)-2].ReplyTo)
+		if posts[len(posts)-2].ReplyTo == 0 {
+			t.Fatalf("reply to %d", posts[len(posts)-2].ReplyTo)
 		}
 		if len(o.sending) != 0 || len(o.waiting) != 0 || len(o.trouble) != 0 {
 			t.Fatalf("sending %v, waiting %v, trouble %v", o.sending, o.waiting, o.trouble)
@@ -1045,16 +1041,17 @@ func TestOutboxDown(t *testing.T) {
 	})
 }
 
-// An edit, a delete and a buttons op the network can't be reached for are
-// made once it is back, in order: a buttons op never overtakes a post read
+// An edit and a buttons op the network can't be reached for are made
+// once it is back, in order: a buttons op never overtakes a post read
 // before it, nor a reaction the post it is for.
 func TestOutboxDownOps(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newOutboxTest(t, everything)
 		o.only = map[string]bool{"press": true}
-		o.h.Bot.Caps = feature.Caps{Keyboard: true, Delete: true, Edit: true, Buttons: true}
+		o.h.Bot.Caps = feature.Caps{Keyboard: true, Edit: true, Buttons: true}
 		row := func(s string) [][]ext.Button { return [][]ext.Button{{{Label: s, Data: "1"}}} }
-		o.read(t, ext.Op{ID: "q", Op: "post", Chat: o.chat, Text: "q", Buttons: row("Go"), OnPress: "press"}, o.keyed("1"))
+		o.read(t, ext.Op{ID: "q", Op: "post", Chat: o.chat, Text: "q", Buttons: row("Go"), OnPress: "press"}, o.keyed("1"),
+			ext.Op{ID: "p", Op: "post", Chat: o.chat, Text: "p"})
 		o.run(0)
 		down := true
 		o.answer = func(feature.Post) string {
@@ -1063,11 +1060,10 @@ func TestOutboxDownOps(t *testing.T) {
 			}
 			return ""
 		}
-		o.h.SetFailing(feature.Down)
 		o.read(t, o.keyed("2"),
 			ext.Op{ID: "r", Op: "react", Chat: o.chat, Post: "2", Emoji: "👍"},
 			ext.Op{ID: "b", Op: "buttons", Chat: o.chat, Post: "q", Buttons: row("Gone")},
-			ext.Op{ID: "d", Op: "delete", Chat: o.chat, Post: "1"},
+			ext.Op{ID: "e", Op: "edit", Chat: o.chat, Post: "p", Text: "new"},
 			o.keyed("3"))
 		for _, s := range o.run(time.Hour) {
 			if s != "2 down" {
@@ -1085,31 +1081,36 @@ func TestOutboxDownOps(t *testing.T) {
 			return ""
 		}
 		o.run(2 * time.Minute)
-		if n := len(o.h.Reactions()); n != 1 || o.done["b"] || o.done["d"] {
+		if n := len(o.h.Reactions()); n != 1 || o.done["b"] || o.done["e"] {
 			t.Fatalf("after the post: %d reactions, done %v", n, o.done)
+		}
+		o.answer = func(p feature.Post) string { // then the buttons
+			if p.Text == "new" && down {
+				return "down"
+			}
+			return ""
+		}
+		o.run(2 * time.Minute)
+		if !o.done["b"] || o.done["e"] || o.done["3"] {
+			t.Fatalf("after the buttons: done %v", o.done)
 		}
 		down = false
 		o.run(2 * time.Minute)
-		if len(o.h.Deleted()) != 0 || !o.done["b"] || o.done["d"] || o.done["3"] {
-			t.Fatalf("after the buttons: deleted %v, done %v", o.h.Deleted(), o.done)
-		}
-		o.h.SetFailing(feature.Refused)
-		o.run(2 * time.Minute)
 		posts := o.h.Posts()[n:]
-		if len(o.h.Deleted()) != 1 || posts[len(posts)-1].Text != "3" || len(o.sending) != 0 || len(o.waiting) != 0 || len(o.trouble) != 0 {
-			t.Fatalf("back: deleted %v, last %q, sending %v, waiting %v, trouble %v", o.h.Deleted(), posts[len(posts)-1].Text, o.sending, o.waiting, o.trouble)
+		if !o.done["e"] || posts[len(posts)-2].Text != "new" || posts[len(posts)-1].Text != "3" || len(o.sending) != 0 || len(o.waiting) != 0 || len(o.trouble) != 0 {
+			t.Fatalf("back: done %v, last %q, sending %v, waiting %v, trouble %v", o.done, posts[len(posts)-1].Text, o.sending, o.waiting, o.trouble)
 		}
 	})
 }
 
-// An edit, a delete and a buttons op the network didn't answer are made a
-// few times more, as a post is, and one it refused only once.
+// An edit and a buttons op the network didn't answer are made a few
+// times more, as a post is, and one it refused only once.
 func TestOutboxUnsureOps(t *testing.T) {
 	for how, tries := range map[string]int{"unsure": maxPostTries, "no": 1} {
 		synctest.Test(t, func(t *testing.T) {
 			o := newOutboxTest(t, everything)
 			o.only = map[string]bool{"press": true}
-			o.h.Bot.Caps = feature.Caps{Keyboard: true, Delete: true, Edit: true, Buttons: true}
+			o.h.Bot.Caps = feature.Caps{Keyboard: true, Edit: true, Buttons: true}
 			row := func(s string) [][]ext.Button { return [][]ext.Button{{{Label: s, Data: "1"}}} }
 			o.read(t, ext.Op{ID: "q", Op: "post", Chat: o.chat, Text: "q", Buttons: row("Go"), OnPress: "press"}, o.keyed("1"),
 				ext.Op{ID: "p", Op: "post", Chat: o.chat, Text: "p"})
@@ -1122,13 +1123,11 @@ func TestOutboxUnsureOps(t *testing.T) {
 				}
 			}
 			if how == "unsure" {
-				o.h.SetFailing(feature.Unsure)
-				o.read(t, ext.Op{ID: "d", Op: "delete", Chat: o.chat, Post: "1"})
+				o.read(t, ext.Op{ID: "e2", Op: "edit", Chat: o.chat, Post: "p", Text: "newer"})
 				o.run(5 * time.Second)
-				o.h.SetFailing(feature.Refused)
-				o.run(time.Minute)
-				if len(o.h.Deleted()) != 1 || !o.done["d"] {
-					t.Fatalf("deleted %v, done %v", o.h.Deleted(), o.done)
+				o.answer = nil
+				if got := o.run(time.Minute); !slices.Equal(got, []string{"newer"}) || !o.done["e2"] {
+					t.Fatalf("then %q, done %v", got, o.done)
 				}
 			}
 			if len(o.waiting) != 0 || len(o.trouble) != 0 {

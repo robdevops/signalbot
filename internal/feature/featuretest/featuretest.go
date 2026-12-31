@@ -50,10 +50,8 @@ type Host struct {
 	posts     []feature.Post
 	reactions []Reaction
 	vanish    []Vanish
-	deleted   []int64
-	failing   feature.Failure // why Delete fails
-	typing    []feature.Chat  // Typing's chats, in order
-	typingOn  int             // how many are still on
+	typing    []feature.Chat // Typing's chats, in order
+	typingOn  int            // how many are still on
 	stores    []string
 	charged   []feature.Chat
 	asked     int // Groups calls
@@ -408,32 +406,6 @@ func (h *Host) Vanishes() []Vanish {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.vanish)
-}
-
-// Delete records the message, and says it is gone, unless the network is
-// failing (SetFailing).
-func (h *Host) Delete(_ context.Context, _ feature.Chat, sent int64) (gone bool, why feature.Failure) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.failing != feature.Refused {
-		return false, h.failing
-	}
-	h.deleted = append(h.deleted, sent)
-	return true, feature.Refused
-}
-
-// SetFailing sets why Delete fails; with Refused it doesn't.
-func (h *Host) SetFailing(why feature.Failure) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.failing = why
-}
-
-// Deleted is the messages passed to Delete, in order.
-func (h *Host) Deleted() []int64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.deleted)
 }
 
 // Typing records chat, and that it is on until stop.

@@ -264,7 +264,6 @@ type Caps struct {
 	EditMedia    bool          // an edit can replace a post's picture in place; otherwise it is sent anew
 	EditVideo    bool          // an edit can replace a post's video in place
 	Edit         bool          // an edit replaces a text post's text in place, keeping the message
-	Delete       bool          // the bot can delete its own message (Host.Delete)
 	SetTimer     bool          // the bot can turn a DM's disappearing-messages timer on (Host.SetTimer)
 	EditLimit    int           // how many times a message may be edited; 0 for no limit
 	EditWindow   time.Duration // how long after it is sent a message may be edited; 0 for no limit
@@ -576,11 +575,6 @@ type Host interface {
 	// in a group, nor over a timer already on. A DM pass is enough. It asks
 	// the network, so a feature calls it only where it may block.
 	SetTimer(ctx context.Context, chat Chat, d time.Duration) bool
-	// Delete deletes the bot's own message sent in chat, where the network
-	// can (Caps.Delete), and reports whether it is gone, or if not, why. In
-	// a DM, a DM pass is enough. It asks the network, so a feature calls it
-	// only where it may block.
-	Delete(ctx context.Context, chat Chat, sent int64) (gone bool, why Failure)
 	// Typing shows the bot typing in chat until stop is called, which may
 	// be called more than once. It does nothing while the bot stops.
 	Typing(chat Chat) (stop func())

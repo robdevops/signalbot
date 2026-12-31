@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// Failure is why something the bot sent, edited or deleted didn't go. A
-// network says it of each error of its own (by what the error is, not by
+// Failure is why something the bot sent or edited didn't go. A network
+// says it of each error of its own (by what the error is, not by
 // whether it answers later), and everything that tries again goes by it.
 type Failure int
 

@@ -600,14 +600,14 @@ func TestDMPassHeldButtons(t *testing.T) {
 	}
 }
 
-// An edit and a delete of the first post to a DM a pass is offered in, read
-// while that post is being sent, are made once it is, under the pass it
-// gave, though the offer closed meanwhile; if it never is, they are dropped.
+// An edit of the first post to a DM a pass is offered in, read while that
+// post is being sent, is made once it is, under the pass it gave, though
+// the offer closed meanwhile; if it never is, the edit is dropped.
 func TestDMPassHeldEdits(t *testing.T) {
 	for _, sent := range []bool{true, false} {
 		c := &pressConn{result: `{"content":[]}`}
 		a, h, _ := passAddon(c)
-		h.Nets, h.Bot.Caps = nil, feature.Caps{Edit: true, Delete: true}
+		h.Nets, h.Bot.Caps = nil, feature.Caps{Edit: true}
 		done := a.offerPass(a.logFor(inA), aliceDM, a.chatID(inA))
 		dm := a.chatID(aliceDM)
 		op := func(o ext.Op) string { o.Chat = dm; return a.apply(o) }
@@ -618,14 +618,12 @@ func TestDMPassHeldEdits(t *testing.T) {
 		a.mu.Lock()
 		a.offers[dm].open = false // passGrace over
 		a.mu.Unlock()
-		for _, o := range []ext.Op{{ID: "e1", Op: "edit", Post: "p1", Text: "Final"}, {ID: "d1", Op: "delete", Post: "p1"}} {
-			if why := op(o); why != "" {
-				t.Fatalf("%s: %s", o.ID, why)
-			}
+		if why := op(ext.Op{ID: "e1", Op: "edit", Post: "p1", Text: "Final"}); why != "" {
+			t.Fatal(why)
 		}
 		if !sent {
 			h.Posts()[0].OnSent(nil, true)
-			if len(h.Posts()) != 1 || !a.done["e1"] || !a.done["d1"] {
+			if len(h.Posts()) != 1 || !a.done["e1"] {
 				t.Fatalf("posts %+v, done %v", h.Posts(), a.done)
 			}
 			continue
@@ -635,17 +633,13 @@ func TestDMPassHeldEdits(t *testing.T) {
 		if len(ps) != 2 || ps[1].Edit != 900 || ps[1].Text != "Final" || !ps[1].Pass {
 			t.Fatalf("the held edit: %+v", ps[len(ps)-1])
 		}
-		ps[1].OnSent([]int64{900}, false)
-		eventually(t, "the delete", func() bool { return len(h.Deleted()) == 1 })
 	}
-	// Without a post there being sent, an offer lets neither through.
+	// Without a post there being sent, an offer doesn't let it through.
 	a, h, _ := passAddon(&pressConn{result: `{"content":[]}`})
-	h.Nets, h.Bot.Caps = nil, feature.Caps{Edit: true, Delete: true}
+	h.Nets, h.Bot.Caps = nil, feature.Caps{Edit: true}
 	a.offerPass(a.logFor(inA), aliceDM, a.chatID(inA))
-	for _, kind := range []string{"edit", "delete"} {
-		if why := a.apply(ext.Op{ID: kind, Op: kind, Chat: a.chatID(aliceDM), Post: "p1", Text: "x"}); why != "for a chat without a lease" {
-			t.Errorf("%s: %q", kind, why)
-		}
+	if why := a.apply(ext.Op{ID: "e1", Op: "edit", Chat: a.chatID(aliceDM), Post: "p1", Text: "x"}); why != "for a chat without a lease" {
+		t.Errorf("%q", why)
 	}
 }
 

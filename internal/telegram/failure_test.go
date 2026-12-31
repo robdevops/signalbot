@@ -110,7 +110,7 @@ func TestSendStickerUnanswered(t *testing.T) {
 	}
 }
 
-// A failed edit or delete says why: by its own error, though Telegram
+// A failed edit says why: by its own error, though Telegram
 // answers at once after it.
 func TestEditFailure(t *testing.T) {
 	captureLogs(t)
@@ -128,7 +128,6 @@ func TestEditFailure(t *testing.T) {
 	} {
 		f, c := gated(t, "")
 		f.fail("editMessageText", tc.how)
-		f.fail("deleteMessage", tc.how)
 		failing(f, func(method string) string {
 			if tc.how == "drop all" || tc.how == "drop" && method != "getMe" {
 				return "drop"
@@ -143,9 +142,6 @@ func TestEditFailure(t *testing.T) {
 		f.fail("editMessageMedia", tc.how)
 		if ids := c.Edit(chat, 500, "Hi, Bob.", nil, nil, &feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}, Why: &why}, feature.Markup{}); tc.why != feature.Refused && (len(ids) != 0 || why != tc.why) {
 			t.Errorf("%s: a video's edit: ids %v, why %v", tc.how, ids, why)
-		}
-		if gone, why := c.Delete(t.Context(), chat, 500); gone || why != tc.why {
-			t.Errorf("%s: a delete: gone %v, why %v", tc.how, gone, why)
 		}
 	}
 }

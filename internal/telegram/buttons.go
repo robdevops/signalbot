@@ -31,7 +31,7 @@ const maxVideo = 50_000_000
 
 // caps reports that Telegram shows a post's Markup.
 func (c *Client) caps() feature.Caps {
-	return feature.Caps{Buttons: true, MaxButtons: maxButtons, ButtonRows: maxButtons, Keyboard: true, EditMedia: true, Edit: true, Delete: true, Caption: maxCaption, Stickers: true, Text: maxChars, Pin: true, Styles: feature.AllStyles, Video: maxVideo, EditVideo: true, Pictures: maxAlbum, Album: true}
+	return feature.Caps{Buttons: true, MaxButtons: maxButtons, ButtonRows: maxButtons, Keyboard: true, EditMedia: true, Edit: true, Caption: maxCaption, Stickers: true, Text: maxChars, Pin: true, Styles: feature.AllStyles, Video: maxVideo, EditVideo: true, Pictures: maxAlbum, Album: true}
 }
 
 // pressed is a press as the core gets it: in a DM, only from someone
@@ -163,26 +163,6 @@ func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.P
 		return nil
 	}
 	return []int64{sent}
-}
-
-// Delete deletes the bot's own message sent, which Telegram allows for 48
-// hours, and reports whether it is gone, or why not; one
-// not found is.
-func (c *Client) Delete(ctx context.Context, ch feature.Chat, sent int64) (gone bool, why feature.Failure) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	params := map[string]any{"chat_id": c.dest(ch).chat, "message_id": sent}
-	err := c.sending(ctx, c.dest(ch).chat, func(to string) { params["chat_id"] = to }, func() error {
-		return c.call(ctx, "deleteMessage", params, nil)
-	})
-	var ae *apiError
-	if errors.As(err, &ae) && strings.Contains(ae.Error(), "message to delete not found") {
-		return true, feature.Refused
-	}
-	if err != nil {
-		log.Warnf("deleting a message failed: %v", err)
-	}
-	return err == nil, kind(err).Settled(c.Up)
 }
 
 // editCall makes an edit with params, again without ents (its entities'

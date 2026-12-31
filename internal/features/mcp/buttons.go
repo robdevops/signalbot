@@ -285,10 +285,10 @@ func (a *addon) rebutton(o ext.Op, made func(done bool)) (post *feature.Post, wh
 			}
 			if anew {
 				x.Sent, x.Single, x.At, x.Edits = last, len(sent) == 1, a.now(), 0
-				// and so it is to later replies, reactions and deletes; a
-				// post that wasn't alone still has its first message
-				if op, ok := a.posted[x.Post]; ok && op.Chat == x.ChatID && op.Alone {
-					op.Sent, op.Alone = sent[0], len(sent) == 1
+				// and so it is to later replies and reactions, unless the
+				// post's first message was another, which it still has
+				if op, ok := a.posted[x.Post]; ok && op.Chat == x.ChatID && op.Sent == p.Sent {
+					op.Sent = sent[0]
 					a.posted[x.Post] = op
 				}
 			} else {
