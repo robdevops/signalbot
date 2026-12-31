@@ -105,7 +105,7 @@ func newWorld(t *testing.T) *world {
 func (w *world) start() *world {
 	w.t.Helper()
 	w.h = featuretest.New()
-	w.h.Bot = feature.Info{Name: "Botty", Network: "telegram", Caps: feature.Caps{Silent: true}}
+	w.h.Bot = feature.Info{Name: "Botty", Network: "telegram"}
 	w.h.Settings["STATE_DIRECTORY"] = w.dir
 	w.h.Shared = []feature.Group{{ID: "g-family", Name: "Family", Admin: true}}
 	n, err := register(w.h, 15*time.Minute, webguard.Client(5*time.Second, maxRedirects, nil), func() time.Time { return w.now })

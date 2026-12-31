@@ -172,7 +172,7 @@ func (j *joined) Caps() feature.Caps {
 	var styles []string
 	for _, n := range j.all {
 		nc := n.Caps()
-		c.Buttons, c.Keyboard, c.Silent, c.EditMedia = c.Buttons || nc.Buttons, c.Keyboard || nc.Keyboard, c.Silent || nc.Silent, c.EditMedia || nc.EditMedia
+		c.Buttons, c.Keyboard, c.EditMedia = c.Buttons || nc.Buttons, c.Keyboard || nc.Keyboard, c.EditMedia || nc.EditMedia
 		c.EditLimit, c.EditWindow, c.Caption, c.Video = max(c.EditLimit, nc.EditLimit), max(c.EditWindow, nc.EditWindow), max(c.Caption, nc.Caption), max(c.Video, nc.Video)
 		c.SetTimer, c.Delete = c.SetTimer || nc.SetTimer, c.Delete || nc.Delete
 		c.Pictures, c.Album = max(c.Pictures, nc.Pictures), c.Album || nc.Album

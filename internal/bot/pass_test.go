@@ -57,9 +57,8 @@ func (s *passSpies) register(b *Bot) {
 		s.saw(&s.others, "turn "+m.Text)
 		return feature.Additions{}
 	})
-	b.OnEvent(func(_ context.Context, e feature.Event) string {
+	b.OnEvent(func(_ context.Context, e feature.Event) {
 		s.saw(&s.others, "event "+e.Reaction.Emoji)
-		return ""
 	})
 	b.OnPress(func(_ context.Context, p feature.Press) (string, bool) {
 		s.saw(&s.others, "press "+p.Data)

@@ -46,7 +46,7 @@ type Host struct {
 	repeats   []func(feature.Message) bool
 	fallback  func(context.Context, feature.Message, string, string) feature.Action
 	turns     []func(context.Context, feature.Message) feature.Additions
-	events    []func(context.Context, feature.Event) string
+	events    []func(context.Context, feature.Event)
 	presses   []func(context.Context, feature.Press) (string, bool)
 	pass      *feature.PassHooks
 	groups    []feature.ToolGroup
@@ -110,26 +110,20 @@ func (h *Host) OnTurn(fn func(context.Context, feature.Message) feature.Addition
 	h.turns = append(h.turns, fn)
 }
 
-// IntroLine records an introduction line, ending " (DM only)" if dmOnly;
-// IntroLines returns them.
-func (h *Host) OnEvent(fn func(context.Context, feature.Event) string) {
+func (h *Host) OnEvent(fn func(context.Context, feature.Event)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.events = append(h.events, fn)
 }
 
-// Event runs the OnEvent hooks on e, as the core does, and returns the reply
-// the core would send: the first non-empty one.
-func (h *Host) Event(ctx context.Context, e feature.Event) string {
+// Event runs the OnEvent hooks on e, as the core does.
+func (h *Host) Event(ctx context.Context, e feature.Event) {
 	h.mu.Lock()
 	hooks := slices.Clone(h.events)
 	h.mu.Unlock()
 	for _, fn := range hooks {
-		if r := fn(ctx, e); r != "" {
-			return r
-		}
+		fn(ctx, e)
 	}
-	return ""
 }
 
 func (h *Host) OnPress(fn func(context.Context, feature.Press) (string, bool)) {
@@ -348,11 +342,7 @@ func (h *Host) Net(chat feature.Chat) feature.Net {
 	if h.Nets != nil {
 		return h.Nets(chat)
 	}
-	intro := h.Bot.Intro
-	if chat.GroupID == "" {
-		intro = h.Bot.IntroDM
-	}
-	return feature.Net{Name: h.Bot.Network, Bot: h.Bot.Name, Caps: h.Bot.Caps, Intro: intro}
+	return feature.Net{Name: h.Bot.Network, Bot: h.Bot.Name, Caps: h.Bot.Caps}
 }
 
 // Reachable returns what Reach does, and counts the calls for Reached.

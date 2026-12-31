@@ -34,7 +34,7 @@ Features reach the core only through the ports in `internal/feature`, one per st
 | A message arrives | `OnMessage`: carry on, answer without the model (text or pictures), choose a tool, keep text as context, or mark it done |
 | The model is asked | `OnTurn` (a note on the message, images) and `OfferTools` (a `ToolGroup`) |
 | Time arrives | `At`: a one-shot timer |
-| Something besides a message happens | `OnEvent`: a reaction or a member change, answered without the model |
+| Something besides a message happens | `OnEvent`: a reaction or a member change |
 
 and the host's services, among them `Env`, `Store`, `Info`, `Media`, `Usage`, `CallAPI`, `Deliver`, `Post`, `React`, `Groups`, `Redact` and `Go` ([TECHNICAL.md](TECHNICAL.md#lifecycle-and-ports) lists them all). Hooks run in `features.go` order. An `OnMessage` hook for an unaddressed message runs on the reader goroutine, so it must not block or call the network.
 
@@ -72,7 +72,7 @@ And by convention:
 - **Scenarios:** `scenario_test.go` drives the whole bot through a fake signal-cli socket and a fake model API (OpenRouter's, or another provider's), and checks no message text reaches the log. The golden prompts in `testdata` pin the system prompt byte for byte (`go test . -run Golden -update` rewrites them).
 - **One test hook:** what a test needs to change inside the bot goes in `config.Test` (nil in production), never in an exported variable or method. The only other exports for tests only read: `logx.SetOutput` and `logx.Buffer` capture the log (kit can't import config).
 - **Sizes:** `go run ./internal/arch/sizes` reports lines per package; CI reports them on each PR, not enforced.
-- **Events follow the message rules:** an `OnEvent` hook's reply goes to the chat without the model, and the event itself is never logged or kept.
+- **Events follow the message rules:** an event is never logged or kept.
 - **Save only through `Host.Store`:** a feature never writes a file itself (an `internal/arch` test checks); its saved state is one JSON document, listed in PRIVACY.md with what it holds and for how long.
 - **Never log message text,** including in errors and panics, nor a URL (not even its host), file name, page title or declared type, a sticker's emoji or pack title, or a reaction's emoji. `logx` escapes line breaks; don't log what a user wrote.
 - Tests use only the names Alice and Bob.

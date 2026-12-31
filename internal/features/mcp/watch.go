@@ -140,20 +140,19 @@ func (a *addon) reacted(ctx context.Context, e feature.Event) bool {
 
 // event is the OnEvent hook: a change in a group's members takes back the
 // DM passes it gave those who left (left); a reaction goes to the first
-// addon whose watch takes it. Nothing is ever sent for either.
-func (k *keeper) event(ctx context.Context, e feature.Event) string {
+// addon whose watch takes it.
+func (k *keeper) event(ctx context.Context, e feature.Event) {
 	if e.Members != nil {
 		for _, a := range k.addons {
 			a.left(ctx, e)
 		}
-		return ""
+		return
 	}
 	for _, a := range k.addons {
 		if a.reacted(ctx, e) {
-			break
+			return
 		}
 	}
-	return ""
 }
 
 // A match whose call finds the server down waits for it to start again, up

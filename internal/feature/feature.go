@@ -261,7 +261,6 @@ type Caps struct {
 	MaxButtons   int           // the most buttons one message may have; 0 for 25
 	ButtonRows   int           // the most rows of them, a row at most 5; 0 for 5
 	Keyboard     bool          // a DM's reply keyboard of commands (Markup.Keyboard)
-	Silent       bool          // a post that doesn't notify (Markup.Silent)
 	EditMedia    bool          // an edit can replace a post's picture in place; otherwise it is sent anew
 	EditVideo    bool          // an edit can replace a post's video in place
 	Edit         bool          // an edit replaces a text post's text in place, keeping the message
@@ -303,9 +302,9 @@ const (
 // AllStyles is every text style, in Caps.Styles' order.
 var AllStyles = []string{StyleBold, StyleItalic, StyleStrike, StyleMono, StyleSpoiler}
 
-// Info is what the core knows about itself. All but Name and Tools are
-// known when features register, though Images, Audio, PDFs and CallsTools turn off for
-// the rest of the run if the model's API rejects them.
+// Info is what the core knows about itself. All but Name is known
+// when features register, though Images, Audio, PDFs and CallsTools turn
+// off for the rest of the run if the model's API rejects them.
 type Info struct {
 	Name       string   // the bot's name
 	Version    string   // the bot's version; "" if unknown
@@ -318,19 +317,15 @@ type Info struct {
 	Network    string   // the chat network, as it names itself, such as "signal" or "telegram"; the first, on several
 	Networks   []string // every chat network the bot is on, the first first
 	Caps       Caps     // what the chat network can show and do beyond plain messages; on several, what any can (a chat's own: Host.Net)
-	Tools      []string // the Names of every tool group with tools, in feature order; none when it can't call tools
-	Intro      string   // INTRO with {name}, {model}, {tools} and {more} filled in, as in a group
-	IntroDM    string   // the same in a DM, with IntroLine's DM-only lines too
 }
 
 // Net is what the bot is on a chat's network: Info's fields of those names
-// for the network the chat is on, and its intro there (Intro in a group,
-// IntroDM in a DM).
+// for the network the chat is on, and its intro there.
 type Net struct {
 	Name  string // the network, as it names itself, such as "signal"
 	Bot   string // the bot's name there
 	Caps  Caps
-	Intro string
+	Intro string // INTRO with {name}, {model}, {tools} and {more} filled in, with IntroLine's DM-only lines in a DM
 	// Fits says exactly whether text goes out as one message in the chat,
 	// with its names, where the network can say (Caps.Fits); nil: judge
 	// by Caps.Text.
@@ -518,9 +513,8 @@ type Host interface {
 	// OnEvent sees each event on a slot of its own, so it may block or call
 	// the network: a reaction in order with its chat's messages, a member
 	// change once the network has worked it out, which can be after later
-	// messages. The first non-empty reply returned is sent to the chat,
-	// without the model.
-	OnEvent(func(context.Context, Event) (reply string))
+	// messages.
+	OnEvent(func(context.Context, Event))
 	// OnPress sees each press of a button under the bot's messages, in its
 	// chat's slot, so it may block or call the network. The first hook
 	// that takes it (ok) wins; its answer, if not "", is shown to the

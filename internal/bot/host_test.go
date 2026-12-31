@@ -265,7 +265,7 @@ func TestOffering(t *testing.T) {
 		r, _ := h.ask(dm(fmt.Sprint("next ", i)))
 		equal(t, "follow-up", toolNames(r), want)
 	}
-	if info := h.b.Info(); info.Name != "Botty" || info.Model != "test/test-model" || !info.CallsTools || !info.Images || strings.Join(info.Tools, ",") != "alpha,beta" {
+	if info := h.b.Info(); info.Name != "Botty" || info.Model != "test/test-model" || !info.CallsTools || !info.Images || strings.Join(h.b.toolNames(false), ",") != "alpha,beta" {
 		t.Fatalf("info %+v", info)
 	}
 }
@@ -632,11 +632,11 @@ func TestIntroLines(t *testing.T) {
 			b.IntroLine("Type one.")
 			b.IntroLineDM("Type two.")
 		}})
-		if got := h.b.Info().IntroDM; got != want {
+		if got := h.b.Net(feature.Chat{User: aliceID}).Intro; got != want {
 			t.Errorf("INTRO %q gave %q, want %q", intro, got, want)
 		}
 		// In a group, only the lines not for DMs only.
-		if got, gw := h.b.Info().Intro, strings.Replace(strings.Replace(want, "\n\nType two.", "", 1), "Type two.\n\n", "", 1); got != gw {
+		if got, gw := h.b.Net(feature.Chat{GroupID: groupID}).Intro, strings.Replace(strings.Replace(want, "\n\nType two.", "", 1), "Type two.\n\n", "", 1); got != gw {
 			t.Errorf("INTRO %q in a group gave %q, want %q", intro, got, gw)
 		}
 	}
@@ -685,9 +685,14 @@ func TestStore(t *testing.T) {
 	}
 }
 
+// say sends text to chat from a hook running in its slot.
+func say(b *Bot, chat feature.Chat, text string) {
+	b.net.Send(chat, text, nil, nil, 0, nil, feature.Markup{})
+}
+
 // An event runs the OnEvent hooks in its chat's slot, in order with that
-// chat's messages; the first non-empty reply is sent, with the event's
-// people linkable as @Name. With no hook, an event takes no slot.
+// chat's messages, and sends nothing itself. With no hook, an event takes
+// no slot.
 func TestEvents(t *testing.T) {
 	group := feature.Chat{GroupID: groupID}
 	event := func(e feature.Event) Received { return Happened{Event: e} }
@@ -702,31 +707,23 @@ func TestEvents(t *testing.T) {
 	messages := 0 // OnMessage never sees an event
 	h = start(t, options{features: func(b *Bot) {
 		b.OnMessage(func(context.Context, feature.Message) feature.Action { messages++; return feature.Action{} })
-		b.OnEvent(func(_ context.Context, e feature.Event) string { seen = append(seen, "first"); return "" })
-		b.OnEvent(func(_ context.Context, e feature.Event) string {
+		b.OnEvent(func(context.Context, feature.Event) { seen = append(seen, "first") })
+		b.OnEvent(func(_ context.Context, e feature.Event) {
 			seen = append(seen, "second")
 			if e.Members != nil {
-				return "Welcome @" + e.Members.Joined[0].Name
+				say(b, e.Chat, "Welcome "+e.Members.Joined[0].Name)
 			}
-			return ""
-		})
-		b.OnEvent(func(_ context.Context, e feature.Event) string {
-			if e.Members == nil {
-				return ""
-			}
-			seen = append(seen, "never")
-			return "late"
 		})
 	}})
 	h.net.handle(event(welcome))
-	if s := h.nextSend(); s.text != "Welcome @Bob" || s.chat != group || s.known["bob"] != bobID || s.known["alice"] != aliceID {
+	if s := h.nextSend(); s.text != "Welcome Bob" || s.chat != group {
 		t.Fatalf("sent %+v", s)
 	}
 	if !slices.Equal(seen, []string{"first", "second"}) {
 		t.Fatalf("hooks %v", seen)
 	}
-	// A reaction no hook answers sends nothing, and keeps its place among
-	// the chat's messages.
+	// A reaction sends nothing, and keeps its place among the chat's
+	// messages.
 	h.holdModel()
 	h.receive(atBot("first"))
 	h.net.handle(event(feature.Event{Chat: group, By: feature.Person{ID: bobID}, Reaction: &feature.Reaction{Emoji: "👍", Author: aliceID}}))
@@ -735,7 +732,7 @@ func TestEvents(t *testing.T) {
 	if s := h.nextSend(); s.text != "ok" {
 		t.Fatalf("first sent %q", s.text)
 	}
-	if s := h.nextSend(); s.text != "Welcome @Bob" {
+	if s := h.nextSend(); s.text != "Welcome Bob" {
 		t.Fatalf("then %q", s.text)
 	}
 	h.settle()
@@ -754,7 +751,7 @@ func TestEvents(t *testing.T) {
 func TestReceivedKinds(t *testing.T) {
 	var heard []string
 	h := start(t, options{features: func(b *Bot) {
-		b.OnEvent(func(context.Context, feature.Event) string { return "event" })
+		b.OnEvent(func(_ context.Context, e feature.Event) { say(b, e.Chat, "event") })
 		b.OnMessage(func(_ context.Context, m feature.Message) feature.Action {
 			if !m.Addressed {
 				heard = append(heard, m.Text)

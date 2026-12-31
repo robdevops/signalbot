@@ -16,7 +16,7 @@ func TestWebSearchOnByDefault(t *testing.T) {
 	var out, errw logx.Buffer
 	defer logx.SetOutput(&out, &errw, true)()
 	h := featuretest.New()
-	h.Bot = feature.Info{Model: "x/test-model", CallsTools: true, Tools: []string{label}}
+	h.Bot = feature.Info{Model: "x/test-model", CallsTools: true}
 	if err := Register(h); err != nil {
 		t.Fatal(err)
 	}

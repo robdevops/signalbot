@@ -2628,20 +2628,19 @@ func TestScenarioScheduleCannotLoop(t *testing.T) {
 // --- events ---------------------------------------------------------------------------
 
 // A feature's OnEvent sees a reaction, with whether it was on the bot's
-// message, and who joined the group; its reply is sent, the newcomer
-// mentioned. Neither event is logged, kept or shown to the model.
+// message, and who joined the group; a post it makes then is sent.
+// Neither event is logged, kept or shown to the model.
 func TestScenarioEvents(t *testing.T) {
 	var mu sync.Mutex
 	var seen []feature.Event
 	welcome := func(h feature.Host) error {
-		h.OnEvent(func(_ context.Context, e feature.Event) string {
+		h.OnEvent(func(_ context.Context, e feature.Event) {
 			mu.Lock()
 			seen = append(seen, e)
 			mu.Unlock()
 			if e.Members != nil && len(e.Members.Joined) == 1 {
-				return "Welcome @" + e.Members.Joined[0].Name + "!"
+				h.Post(feature.Post{Chat: e.Chat, Text: "Welcome @" + e.Members.Joined[0].Name + "!"})
 			}
-			return ""
 		})
 		return nil
 	}
@@ -2667,7 +2666,7 @@ func TestScenarioEvents(t *testing.T) {
 	h.receive(update.frame())
 	h.waitFor("the welcome", func() bool { return len(h.callsTo("send")) == 1 })
 	p := h.callsTo("send")[0]
-	if !strings.Contains(fmt.Sprint(p["message"]), "Welcome") || !strings.Contains(fmt.Sprint(p["mention"]), idBob) || p["groupId"] != idGroup {
+	if !strings.Contains(fmt.Sprint(p["message"]), "Welcome") || p["groupId"] != idGroup {
 		t.Fatalf("send %v", p)
 	}
 	if m := events()[1].Members; m == nil || len(m.Joined) != 1 || m.Joined[0] != (feature.Person{ID: idBob, Name: "Bob"}) {

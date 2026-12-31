@@ -144,7 +144,7 @@ type Bot struct {
 	about      map[string]string // a command's ListCommands label, by name
 	introLines []introLine       // features' lines for the introduction
 	stores     []string          // the names of the saved states features opened
-	events     []func(context.Context, feature.Event) string
+	events     []func(context.Context, feature.Event)
 	presses    []func(context.Context, feature.Press) (string, bool)
 	reloads    []func(context.Context)
 	takes      map[string]func(value string) error // OnSetting's

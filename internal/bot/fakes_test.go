@@ -135,7 +135,7 @@ func (n *fakeNet) Edit(chat feature.Chat, ts int64, text string, images []featur
 
 func (n *fakeNet) Caps() feature.Caps {
 	if n.buttons {
-		return feature.Caps{Buttons: true, Keyboard: true, Silent: true, EditMedia: true, Pin: true, Fits: n.fits}
+		return feature.Caps{Buttons: true, Keyboard: true, EditMedia: true, Pin: true, Fits: n.fits}
 	}
 	return feature.Caps{Fits: n.fits}
 }

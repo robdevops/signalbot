@@ -484,12 +484,9 @@ func (b *Bot) system(chat feature.Chat, offered []int) string {
 	return p + "\nIf asked to introduce yourself, reply with exactly this text and nothing else: " + strconv.Quote(b.introOn(net, dm))
 }
 
-// intro is INTRO with {name}, {model}, {tools} and {more} filled in, with
-// the DM-only lines if dm: what the model says when asked to introduce
-// itself, which features may also send. On several networks, the first's
-// name; introOn is a network's.
-func (b *Bot) intro(dm bool) string { return b.introOn(b.net, dm) }
-
+// introOn is INTRO with {name}, net's, {model}, {tools} and {more} filled
+// in, with the DM-only lines if dm: what the model says when asked to
+// introduce itself, which features may also send.
 func (b *Bot) introOn(net Network, dm bool) string {
 	model := "no model"
 	if ai := b.ai(); ai != nil {

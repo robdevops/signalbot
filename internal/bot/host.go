@@ -34,7 +34,7 @@ func (b *Bot) OnTurn(fn func(context.Context, feature.Message) feature.Additions
 	b.turns = append(b.turns, fn)
 }
 
-func (b *Bot) OnEvent(fn func(context.Context, feature.Event) string) {
+func (b *Bot) OnEvent(fn func(context.Context, feature.Event)) {
 	b.events = append(b.events, fn)
 }
 
@@ -170,7 +170,7 @@ func (b *Bot) Store(name string) (feature.Store, error) {
 
 func (b *Bot) Info() feature.Info {
 	info := feature.Info{Name: b.net.BotName(), Network: b.net.Name(), Networks: b.networks(), Caps: b.net.Caps(), Version: b.cfg.Version,
-		Images: b.images.Load(), Audio: b.audio.Load(), PDFs: b.files.Load(), CallsTools: b.callsTools.Load(), Tools: b.toolNames(false), Intro: b.intro(false), IntroDM: b.intro(true)}
+		Images: b.images.Load(), Audio: b.audio.Load(), PDFs: b.files.Load(), CallsTools: b.callsTools.Load()}
 	if ai := b.ai(); ai != nil {
 		info.Model, info.Provider = ai.Model(), ai.Provider()
 	}
@@ -536,28 +536,10 @@ func (b *Bot) react(r Reacted) {
 	}
 }
 
-// event runs the OnEvent hooks in its chat's slot, and sends the first
-// non-empty reply, with @Name linked to the chat's known names and the
-// event's people, so a welcome can mention a newcomer.
+// event runs the OnEvent hooks in its chat's slot.
 func (b *Bot) event(ctx context.Context, e feature.Event) {
 	for _, fn := range b.events {
-		reply := fn(ctx, e)
-		if reply == "" {
-			continue
-		}
-		known := b.chats.Names(e.Chat.Key())
-		if known == nil {
-			known = map[string]string{}
-		}
-		people := []feature.Person{e.By}
-		if m := e.Members; m != nil {
-			people = append(append(people, m.Joined...), m.Left...)
-		}
-		for _, p := range people {
-			chats.Claim(known, p.Name, p.ID)
-		}
-		b.net.Send(e.Chat, reply, nil, known, 0, nil, feature.Markup{})
-		return
+		fn(ctx, e)
 	}
 }
 

@@ -12,7 +12,13 @@ import (
 // model: a DM's in a DM, a group's in a group. Anything after carries on.
 func TestIntro(t *testing.T) {
 	h := featuretest.New()
-	h.Bot.Intro, h.Bot.IntroDM, h.Bot.Model = "hi, I'm Botty (tools: **charts**).", "hi, I'm Botty. DM me.", "x/model"
+	h.Bot.Model = "x/model"
+	h.Nets = func(c feature.Chat) feature.Net {
+		if c.GroupID != "" {
+			return feature.Net{Intro: "hi, I'm Botty (tools: **charts**)."}
+		}
+		return feature.Net{Intro: "hi, I'm Botty. DM me."}
+	}
 	if err := Register(h); err != nil {
 		t.Fatal(err)
 	}
