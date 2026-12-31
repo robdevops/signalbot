@@ -35,7 +35,6 @@ type Host struct {
 	Nets      func(feature.Chat) feature.Net                                                       // what Net returns; nil: Bot's network, name and caps, for every chat
 	Reach     func(feature.Chat) bool                                                              // what Reachable returns; nil: true
 	TimerSet  bool                                                                                 // what SetTimer returns
-	Closing   bool                                                                                 // what Stopping returns
 	PassOK    func(feature.Chat) bool                                                              // what Passable returns for a DM; nil: true
 	Nest      func(feature.Chat) string                                                            // what Within returns for a group; nil: ""
 
@@ -339,13 +338,6 @@ func (h *Host) Reached() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.reached
-}
-
-// Stopping returns Closing.
-func (h *Host) Stopping() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.Closing
 }
 
 // Usage returns Use.

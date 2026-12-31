@@ -238,13 +238,15 @@ func (b *Bot) mayActIn(ctx context.Context, chat feature.Chat) bool {
 	return (b.passSends(chat) || b.Reachable(ctx, chat)) && !b.closing.Load() // a pass first: no lookup
 }
 
-// Stopping reports whether shutdown has begun.
-func (b *Bot) Stopping() bool { return b.closing.Load() }
-
 // Post sends p from the bot, in its chat's mailbox. Its OnSent is called
-// once, whatever happens to it.
+// once, whatever happens to it, but never if it didn't go as the bot stops.
 func (b *Bot) Post(p feature.Post) {
-	p.OnSent = once(p.OnSent)
+	onSent := once(p.OnSent)
+	p.OnSent = func(sent []int64, dropped bool) {
+		if len(sent) > 0 || !b.closing.Load() {
+			onSent(sent, dropped)
+		}
+	}
 	if p.Edit != 0 {
 		p.Label, p.Audio, p.ReplyTo = "", nil, 0
 	}
@@ -318,14 +320,14 @@ func (b *Bot) say(ctx context.Context, p feature.Post) {
 
 // unreached tells p, which didn't go, whether that was because its network
 // can't be reached (Clips.Why), for a post that asks, where the network
-// didn't say why itself: it doesn't answer the bot now either. Where it
-// does, it was other: Unsure for a chat that isn't reachable, as the lookup
-// that says so may have failed alone.
+// didn't say why itself: it doesn't answer the bot now either, or the bot
+// stops. Where it does, it was other: Unsure for a chat that isn't
+// reachable, as the lookup that says so may have failed alone.
 func (b *Bot) unreached(p feature.Post, other feature.Failure) {
-	if p.Why == nil || *p.Why != feature.Refused || b.closing.Load() {
+	if p.Why == nil || *p.Why != feature.Refused {
 		return
 	}
-	if feature.Unsure.Settled(b.on(p.Chat).Up) == feature.Down {
+	if b.closing.Load() || feature.Unsure.Settled(b.on(p.Chat).Up) == feature.Down {
 		other = feature.Down
 	}
 	p.Failed(other)

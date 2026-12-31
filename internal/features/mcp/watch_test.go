@@ -902,6 +902,7 @@ func (o *outboxTest) run(d time.Duration) (texts []string) {
 			switch how {
 			case "":
 				p.OnSent([]int64{int64(100 + o.n)}, false)
+			case "stop": // it is told nothing
 			case "down":
 				p.Failed(feature.Down)
 				p.OnSent(nil, true)
@@ -1275,20 +1276,6 @@ func TestOutboxLeaseEnds(t *testing.T) {
 	})
 }
 
-// A reaction waiting for its post, which goes as the bot stops, isn't
-// counted as made: it is read again after the restart.
-func TestOutboxReactStopping(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		o := newOutboxTest(t, everything)
-		o.read(t, o.keyed("1"), ext.Op{ID: "r", Op: "react", Chat: o.chat, Post: "1", Emoji: "👍"})
-		o.h.Closing = true
-		o.run(0)
-		if !o.done["1"] || o.done["r"] || len(o.h.Reactions()) != 0 {
-			t.Fatalf("done %v, %d reactions", o.done, len(o.h.Reactions()))
-		}
-	})
-}
-
 // Posts read but not sent when the bot restarts are read and sent again,
 // within the rate they were already counted against; where the addon's
 // lease has ended meanwhile, one waiting is given up.
@@ -1306,7 +1293,7 @@ func TestOutboxRestart(t *testing.T) {
 			ops = append(ops, o.keyed(fmt.Sprint("m", i)))
 			o.read(t, ops[len(ops)-1])
 		}
-		o.h.Closing = true
+		o.answer = func(feature.Post) string { return "stop" }
 		o.run(2 * time.Minute)
 		s := o.state()
 

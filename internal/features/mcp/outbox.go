@@ -314,7 +314,7 @@ func (a *addon) room(more bool) (ok bool, in time.Duration) {
 func (a *addon) shed() bool {
 	now := a.now()
 	a.mu.Lock()
-	if !a.ahead || a.held < maxAheadBytes || a.host.Stopping() {
+	if !a.ahead || a.held < maxAheadBytes {
 		a.mu.Unlock()
 		return false
 	}
@@ -837,9 +837,6 @@ func (a *addon) mail(id string, out *outgoing) (why string) {
 	case "buttons":
 		return a.mailButtons(id, out)
 	case "react":
-		if a.host.Stopping() { // it wouldn't go: read again after the restart
-			return ""
-		}
 		why = a.doReact(out.op)
 		a.sent(a.logFor(out.Chat), out, true)
 		a.mailNext(id)
@@ -882,10 +879,8 @@ func (a *addon) mail(id string, out *outgoing) (why string) {
 	var failed feature.Failure
 	p.OnSent = func(sent []int64, dropped bool) {
 		if dropped {
-			// A post with a report is tried once, unless it was dropped as
-			// the bot stops: that one is posted after the restart, and
-			// reported then.
-			if out.report != "" && !a.host.Stopping() || !a.again(id, out, failed == feature.Down) {
+			// A post with a report is tried once.
+			if out.report != "" || !a.again(id, out, failed == feature.Down) {
 				a.giveUp(id, out)
 				a.mailNext(id)
 			}
@@ -938,10 +933,9 @@ func (a *addon) mailLate(id string, out *outgoing) {
 
 // tried settles how out, an edit, a delete or a buttons op, went in the
 // chat whose pseudonym is id: ok, or failed as why says. It reports false
-// where it is made again later (again): not one the network refused, unless
-// the bot is stopping.
+// where it is made again later (again): not one the network refused.
 func (a *addon) tried(id string, out *outgoing, ok bool, why feature.Failure) bool {
-	if !ok && (why != feature.Refused || a.host.Stopping()) && a.again(id, out, why == feature.Down) {
+	if !ok && why != feature.Refused && a.again(id, out, why == feature.Down) {
 		return false
 	}
 	a.answered(id, ok)
@@ -1014,9 +1008,6 @@ func (a *addon) maySend(id string, out *outgoing, now time.Time) bool {
 // nothing can be sent in is soon done with.
 func (a *addon) again(id string, out *outgoing, down bool) bool {
 	out.tries++
-	if a.host.Stopping() { // read and posted again after the restart
-		return true
-	}
 	now := a.now()
 	if !a.maySend(id, out, now) {
 		return false

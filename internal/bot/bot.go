@@ -409,14 +409,10 @@ func (b *Bot) dropped(r Received, err error) {
 	}
 }
 
-// abandon tells the posts among rs, left waiting when shutdown began, that
-// they were dropped, and answers the presses.
+// abandon answers the presses among rs, left waiting when shutdown began.
 func abandon(rs []Received) {
 	for _, r := range rs {
-		switch r := r.(type) {
-		case Outgoing:
-			r.Post.OnSent(nil, true)
-		case Pressed:
+		if r, ok := r.(Pressed); ok {
 			r.Answer("")
 		}
 	}
@@ -474,7 +470,6 @@ func (b *Bot) work(rs []Received) {
 				return
 			case Outgoing:
 				alone(func() { b.say(ctx, r.Post) })
-				r.Post.OnSent(nil, true) // if shutdown began first
 				return
 			case Reacted:
 				alone(func() { b.react(r) })

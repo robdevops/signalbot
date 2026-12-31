@@ -178,14 +178,12 @@ func TestPostReportStopping(t *testing.T) {
 	if why := a.apply(ext.Op{ID: "p1", Op: "post", Chat: dm, Text: "Chapter one.", Report: "press"}); why != "" {
 		t.Fatal(why)
 	}
-	fh.Closing = true
-	fh.Posts()[0].OnSent(nil, true)
+	fh.Posts() // its OnSent is never called
 	time.Sleep(20 * time.Millisecond)
 	s := a.state()
 	if len(calls()) != 0 || !slices.Equal(s.Charged, []string{"p1"}) || slices.Contains(s.Applied, "p1") {
 		t.Fatalf("reported while stopping: %d calls, state %+v", len(calls()), s)
 	}
-	fh.Closing = false
 	a.mu.Lock()
 	clear(a.sending) // as after a restart
 	clear(a.waiting)

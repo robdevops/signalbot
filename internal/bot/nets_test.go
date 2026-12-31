@@ -477,11 +477,11 @@ func TestHostDMLinkAndReachable(t *testing.T) {
 	if got := b.Net(feature.Chat{User: "a1"}).DMLink; got != "" {
 		t.Errorf("a's link %q", got)
 	}
-	if !b.Reachable(t.Context(), feature.Chat{User: "a1"}) || b.Stopping() {
+	if !b.Reachable(t.Context(), feature.Chat{User: "a1"}) {
 		t.Fatal("not reachable while running")
 	}
 	b.closing.Store(true)
-	if b.Reachable(t.Context(), feature.Chat{User: "a1"}) || !b.Stopping() {
+	if b.Reachable(t.Context(), feature.Chat{User: "a1"}) {
 		t.Fatal("reachable while stopping")
 	}
 }

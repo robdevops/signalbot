@@ -355,7 +355,7 @@ type Post struct {
 	Text     string                           // Markdown, as written; @Name is linked to the chat's known names
 	Pictures []Picture                        // sent with Text; captions as for a tool's pictures
 	Clips                                     // sent with Text, to play
-	OnSent   func(sent []int64, dropped bool) // if set, called once: with the timestamps sent, or dropped
+	OnSent   func(sent []int64, dropped bool) // if set, called once: with the timestamps sent, or dropped; never if it didn't go as the bot stops
 	ReplyTo  int64                            // if set, sent as a reply to the bot's own earlier message in Chat that an OnSent gave this timestamp; sent plainly if the network can't find it
 	Markup   Markup                           // what it carries besides its content, where the network shows it
 	// Edit, if set, makes the post an edit of the bot's own earlier message
@@ -612,9 +612,6 @@ type Host interface {
 	// doesn't know. (A Telegram topic's or a Slack thread's GroupID is its
 	// group's, then "/" and more.) It never blocks.
 	Within(chat Chat) string
-	// Stopping reports whether the bot has begun to stop: a post dropped
-	// now was dropped for that, and is never sent before a restart.
-	Stopping() bool
 	// Groups lists the groups the bot shares with user: all of them, or,
 	// with ids, those of the groups with these IDs, each asked about even
 	// if the whole list would leave it out (on Telegram, one not seen since
