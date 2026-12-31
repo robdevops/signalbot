@@ -201,12 +201,7 @@ func PutBinary(dir, name string, bin []byte) error {
 			return err
 		}
 	}
-	return writeFile(filepath.Join(dir, name), bin, 0o755)
-}
-
-// writeFile writes data to p by way of a temporary file and a rename.
-func writeFile(p string, data []byte, mode fs.FileMode) error {
-	return fsx.WriteAtomicMode(p, data, mode)
+	return fsx.WriteAtomicMode(filepath.Join(dir, name), bin, 0o755)
 }
 
 // CheckConfigDir refuses a config that is a file, not a directory.
@@ -226,44 +221,31 @@ func ServerConfig(name string, a Addon, dir string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	server := bytes.ReplaceAll(bytes.TrimSpace(a.Server), []byte("{dir}"), d[1:len(d)-1])
+	server := bytes.ReplaceAll(a.Server, []byte("{dir}"), d[1:len(d)-1])
 	// "disabled" first, where "signalbot addon disable" changes it
-	server = slices.Concat([]byte(`{"disabled": false, `), bytes.TrimSpace(server[1:]))
-	key, _ := json.Marshal(name)
-	var out bytes.Buffer
-	if err := json.Indent(&out, []byte(`{"mcpServers": {`+string(key)+`: `+string(server)+`}}`), "", "  "); err != nil {
-		return nil, err
-	}
-	out.WriteByte('\n')
-	return out.Bytes(), nil
+	server = append([]byte(`{"disabled": false, `), server[1:]...)
+	out, err := json.MarshalIndent(map[string]any{"mcpServers": map[string]json.RawMessage{name: server}}, "", "  ")
+	return append(out, '\n'), err
 }
 
-// WriteConfig writes data as config/name.json, readable by its owner
-// only, unless the file is there already, which it leaves as it is, with
-// the owner's changes. It reports whether it wrote the file.
-func WriteConfig(config, name string, data []byte) (bool, error) {
-	if err := CheckConfigDir(config); err != nil {
-		return false, err
+// WriteConfig writes data as file, a new one, readable by its owner only.
+func WriteConfig(file string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
 	}
-	if err := os.MkdirAll(config, 0o700); err != nil {
-		return false, err
+	if _, err := os.Lstat(file); err == nil {
+		return fmt.Errorf("%s is there already, without this add-on's MCP server; rename it and install again", file)
 	}
-	p := filepath.Join(config, name+".json")
-	if _, err := os.Lstat(p); err == nil {
-		return false, nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return false, err
-	}
-	return true, writeFile(p, data, 0o600)
+	return fsx.WriteAtomic(file, data)
 }
 
 // State is whether an add-on's server is configured, and enabled.
-type State int
+type State string
 
 const (
-	NotConfigured State = iota
-	Enabled
-	Disabled
+	NotConfigured State = "not installed"
+	Enabled       State = "enabled"
+	Disabled      State = "disabled"
 )
 
 // Find gives the file of config that has the server name, and its

@@ -175,10 +175,10 @@ func TestConfig(t *testing.T) {
 	if err := json.Unmarshal(data, &f); err != nil || f.Servers["x"].Command != `/opt/a "b"/x` || f.Servers["x"].Disabled {
 		t.Fatalf("%s: %v", data, err)
 	}
-	if wrote, err := WriteConfig(config, "x", data); !wrote || err != nil {
-		t.Fatal(wrote, err)
-	}
 	p := filepath.Join(config, "x.json")
+	if err := WriteConfig(p, data); err != nil {
+		t.Fatal(err)
+	}
 	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode: %v, %v", fi.Mode(), err)
 	}
@@ -189,14 +189,11 @@ func TestConfig(t *testing.T) {
 		t.Errorf("state %v", state)
 	}
 	os.WriteFile(p, []byte("edited"), 0o600)
-	if wrote, err := WriteConfig(config, "x", data); wrote || err != nil {
-		t.Fatal("an existing file must be kept", wrote, err)
+	if err := WriteConfig(p, data); err == nil {
+		t.Error("an existing file must be an error")
 	}
 	if b, _ := os.ReadFile(p); string(b) != "edited" {
 		t.Errorf("overwritten: %s", b)
-	}
-	if _, err := WriteConfig(p, "x", data); err == nil || !strings.Contains(err.Error(), "is a file") {
-		t.Errorf("a file as the config: %v", err)
 	}
 }
 

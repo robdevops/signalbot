@@ -102,7 +102,17 @@ func TestAddonCmd(t *testing.T) {
 			t.Errorf("%q: %d %q", args, code, errOut)
 		}
 	}
-	config = filepath.Join(config, "geo.json")
+	own, other := filepath.Join(config, "geo.json"), filepath.Join(config, "servers.json")
+	os.Rename(own, other)
+	if out, _, code := run("install", "geo"); code != 0 || !strings.Contains(out, "list group IDs there in "+other) {
+		t.Errorf("a server in another file: %d %q", code, out)
+	}
+	os.Rename(other, own)
+	os.WriteFile(own, []byte(`{"mcpServers": {"other": {"command": "x"}}}`), 0o600)
+	if out, errOut, code := run("install", "geo"); code != 1 || strings.Contains(out, "wrote") || !strings.Contains(errOut, own+" is there already") {
+		t.Errorf("its file holds another server: %d %q %q", code, out, errOut)
+	}
+	config = own
 	if _, errOut, code := run("list"); code != 1 || !strings.Contains(errOut, "is a file") {
 		t.Errorf("a file as the config: %d %q", code, errOut)
 	}

@@ -102,7 +102,7 @@ func addonList(ctx context.Context, dir, config string, out, errOut io.Writer) e
 			return err
 		}
 		_, binErr := os.Stat(filepath.Join(dir, a.Binary))
-		status := map[install.State]string{install.NotConfigured: "not installed", install.Enabled: "enabled", install.Disabled: "disabled"}[state]
+		status := string(state)
 		if state != install.NotConfigured && binErr != nil {
 			status += ", but " + filepath.Join(dir, a.Binary) + " is missing"
 		} else if state == install.NotConfigured && binErr == nil {
@@ -136,14 +136,15 @@ func addonInstall(ctx context.Context, name, dir, config string, out, errOut io.
 		return err
 	}
 	fmt.Fprintf(out, "checked against SHA256SUMS and installed as %s\n", filepath.Join(abs, a.Binary))
-	file := filepath.Join(config, name+".json")
-	switch at, state, err := install.Find(config, name); {
+	file, state, err := install.Find(config, name)
+	switch {
 	case err != nil:
 		return err
 	case state != install.NotConfigured:
-		fmt.Fprintf(out, "its MCP server is already in %s (%s), left as it is\n", at, map[install.State]string{install.Enabled: "enabled", install.Disabled: "disabled"}[state])
+		fmt.Fprintf(out, "its MCP server is already in %s (%s), left as it is\n", file, state)
 	default:
-		if _, err := install.WriteConfig(config, name, server); err != nil {
+		file = filepath.Join(config, name+".json")
+		if err := install.WriteConfig(file, server); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "wrote its MCP server, enabled, to %s\n", file)
@@ -185,9 +186,9 @@ func addonEnable(name, config string, disable bool, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	word := "enabled"
+	word := install.Enabled
 	if disable {
-		word = "disabled"
+		word = install.Disabled
 	}
 	if !changed {
 		fmt.Fprintf(out, "%s is already %s\n", name, word)

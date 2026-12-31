@@ -2692,7 +2692,7 @@ func TestAddonIndex(t *testing.T) {
 		if err != nil {
 			t.Fatal(name, err)
 		}
-		if _, err := install.WriteConfig(dir, name, data); err != nil {
+		if err := install.WriteConfig(filepath.Join(dir, name+".json"), data); err != nil {
 			t.Fatal(name, err)
 		}
 	}
