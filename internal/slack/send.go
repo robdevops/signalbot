@@ -232,7 +232,7 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 // trim is t without a leading echo of how the bot was addressed, and
 // without white space at either end.
 func (c *Client) trim(t mdstyle.Text) mdstyle.Text {
-	if sp := mdstyle.FindAt(t.Runes, map[string]string{c.handleOf(): "", c.BotName(): ""}); len(sp) > 0 && strings.TrimSpace(string(t.Runes[:sp[0].Start])) == "" {
+	if sp := mdstyle.FindAt(t.Runes, map[string]string{c.handleOf(): "", c.botName(): ""}); len(sp) > 0 && strings.TrimSpace(string(t.Runes[:sp[0].Start])) == "" {
 		t = t.Slice(sp[0].End, len(t.Runes))
 	}
 	return t.Trim()

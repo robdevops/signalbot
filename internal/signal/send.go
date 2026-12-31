@@ -83,7 +83,7 @@ func (c *Client) Send(chat feature.Chat, text string, pics []feature.Picture, kn
 			mime, name, strings.TrimPrefix(mime, "image/"), base64.StdEncoding.EncodeToString(p.Data)))
 		kept = append(kept, attachment{ContentType: mime, Filename: name + "." + strings.TrimPrefix(mime, "image/"), Size: len(p.Data), data: p.Data})
 	}
-	msg, ok := prepare(text, c.BotName(), mk.LinkTexts)
+	msg, ok := prepare(text, c.botName(), mk.LinkTexts)
 	known = c.withSelf(chat, known)
 	if len(pics) == 1 && pics[0].Sticker != nil && pics[0].Pack != nil && len(audio) == 0 {
 		ts, went, err := c.sendSticker(chat, *pics[0].Pack, replyTo)
@@ -199,8 +199,8 @@ func (c *Client) keepSent(chat feature.Chat, ts int64, kept []attachment) {
 	c.recent.add(chat.Key(), self, ts, kept)
 }
 
-// Buttons reports that Signal shows no Markup.
-func (c *Client) Caps() feature.Caps {
+// caps reports that Signal shows no Markup.
+func (c *Client) caps() feature.Caps {
 	return feature.Caps{Edit: true, EditLimit: maxEdits, EditWindow: editWindow, Styles: feature.AllStyles,
 		StickerPacks: true, Video: feature.MaxVideo, Pictures: maxPictures, SetTimer: true}
 }
@@ -225,7 +225,7 @@ func (c *Client) Edit(chat feature.Chat, sent int64, text string, pics []feature
 	if len(pics) > 0 {
 		return c.Send(chat, text, pics, known, 0, clips, mk)
 	}
-	msg, ok := prepare(text, c.BotName(), mk.LinkTexts)
+	msg, ok := prepare(text, c.botName(), mk.LinkTexts)
 	if !ok {
 		log.Warnf("empty edit, nothing sent")
 		return nil
@@ -248,7 +248,7 @@ func (c *Client) withSelf(chat feature.Chat, known map[string]string) map[string
 		if k == nil {
 			k = map[string]string{}
 		}
-		k[txt.SafeName(c.BotName())] = id
+		k[txt.SafeName(c.botName())] = id
 		return k
 	}
 	return known

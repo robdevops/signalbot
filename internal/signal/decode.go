@@ -549,7 +549,7 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 		}
 	}
 	rs := []rune(msg.Text)
-	s, mentioned := strip(mdstyle.Text{Runes: rs, Styles: make([]mdstyle.Style, len(rs))}, c.BotName(), defaultName)
+	s, mentioned := strip(mdstyle.Text{Runes: rs, Styles: make([]mdstyle.Style, len(rs))}, c.botName(), defaultName)
 	msg.Text, r.Mentioned = string(s.Runes), mentioned
 	r.Message = msg
 	return r, true

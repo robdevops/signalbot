@@ -304,13 +304,15 @@ func (c *Client) WaitID(ctx context.Context) string {
 	return ""
 }
 
-// Name is the network's name.
-func (c *Client) Name() string { return "slack" }
+// Net is what the bot is on the network (bot.Network).
+func (c *Client) Net() feature.Net {
+	return feature.Net{Name: "slack", Bot: c.botName(), Caps: c.caps(), DMLink: c.dmLink()}
+}
 
-// DMLink is the link that opens the bot's DM, its App Home's Messages
+// dmLink is the link that opens the bot's DM, its App Home's Messages
 // tab, https://slack.com/app_redirect?app=<app ID>&team=<workspace ID>;
 // "" until auth.test and users.info have said both.
-func (c *Client) DMLink() string {
+func (c *Client) dmLink() string {
 	team, _, _ := c.teamOf()
 	app, _ := c.app.Load().(string)
 	if team == "" || app == "" {
@@ -319,8 +321,8 @@ func (c *Client) DMLink() string {
 	return "https://slack.com/app_redirect?" + url.Values{"app": {app}, "team": {team}}.Encode()
 }
 
-// BotName is the bot's display name, or "signalbot" until known.
-func (c *Client) BotName() string {
+// botName is the bot's display name, or "signalbot" until known.
+func (c *Client) botName() string {
 	n, _ := c.name.Load().(string)
 	return cmp.Or(n, "signalbot")
 }
@@ -335,9 +337,9 @@ func (c *Client) Prompt() string {
 // styles are the text styles Slack's mrkdwn shows: no spoilers.
 var styles = []string{feature.StyleBold, feature.StyleItalic, feature.StyleStrike, feature.StyleMono}
 
-// Caps is what Slack shows: buttons, pictures an edit can replace, and
+// caps is what Slack shows: buttons, pictures an edit can replace, and
 // text an edit replaces in place.
-func (c *Client) Caps() feature.Caps {
+func (c *Client) caps() feature.Caps {
 	return feature.Caps{Buttons: true, MaxButtons: maxButtons, ButtonRows: maxButtonRows, EditMedia: true, Edit: true, Caption: maxSection, Pin: true, Styles: styles, Video: feature.MaxVideo, Pictures: maxPictures}
 }
 

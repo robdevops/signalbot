@@ -134,7 +134,7 @@ func (c *Client) send(ch feature.Chat, text string, pics []feature.Picture, know
 		log.Warnf("reply truncated from %d chars", n)
 	}
 	t := mdstyle.Parse(text, true)
-	if sp := mdstyle.FindAt(t.Runes, map[string]string{c.usernameOf(): "", c.BotName(): ""}); len(sp) > 0 && strings.TrimSpace(string(t.Runes[:sp[0].Start])) == "" {
+	if sp := mdstyle.FindAt(t.Runes, map[string]string{c.usernameOf(): "", c.botName(): ""}); len(sp) > 0 && strings.TrimSpace(string(t.Runes[:sp[0].Start])) == "" {
 		t = t.Slice(sp[0].End, len(t.Runes)) // a leading echo of how the bot was addressed
 	}
 	t = t.Trim()

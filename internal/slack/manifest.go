@@ -105,7 +105,7 @@ func (c *Client) writeManifest() {
 	}
 	path := filepath.Join(c.stateDir, ManifestFile)
 	old, err := os.ReadFile(path)
-	name := c.BotName()
+	name := c.botName()
 	if !c.named.Load() {
 		var m manifest
 		if err != nil || json.Unmarshal(old, &m) != nil || m.Features.BotUser.DisplayName == "" {

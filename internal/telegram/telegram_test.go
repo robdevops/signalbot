@@ -1127,10 +1127,10 @@ func TestAnyoneAnswered(t *testing.T) {
 // The DM link is the bot's t.me link, once getMe has said its username.
 func TestDMLink(t *testing.T) {
 	c := newFake(t).client()
-	if got := c.DMLink(); got != "" {
+	if got := c.dmLink(); got != "" {
 		t.Errorf("before getMe: %q", got)
 	}
-	if got := connected(c).DMLink(); got != "https://t.me/botty_bot" {
+	if got := connected(c).dmLink(); got != "https://t.me/botty_bot" {
 		t.Errorf("after: %q", got)
 	}
 }

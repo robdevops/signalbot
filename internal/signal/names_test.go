@@ -219,7 +219,7 @@ func TestBotName(t *testing.T) {
 	run(t, c, f)
 	time.Sleep(5 * time.Millisecond)
 	c.loadNames(context.Background(), &envelope{SourceUUID: aliceID})
-	if got := c.BotName(); got != "signalbot" {
+	if got := c.botName(); got != "signalbot" {
 		t.Fatalf("no profile name: %q", got)
 	}
 	if !strings.Contains(logs.String(), "own profile name not found") {
@@ -228,7 +228,7 @@ func TestBotName(t *testing.T) {
 	f.set("listContacts", `[{"uuid":"`+botID+`","givenName":"Bot"}]`)
 	time.Sleep(5 * time.Millisecond)
 	c.loadNames(context.Background(), &envelope{SourceUUID: aliceID})
-	if got := c.BotName(); got != "Bot" {
+	if got := c.botName(); got != "Bot" {
 		t.Fatalf("profile name: %q", got)
 	}
 }

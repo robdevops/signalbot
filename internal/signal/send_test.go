@@ -149,7 +149,7 @@ func TestEdit(t *testing.T) {
 	run(t, c, f)
 	group := feature.Chat{GroupID: groupID}
 	mk := feature.Markup{Buttons: [][]feature.Button{{{Label: "7d", Data: "rain 7d"}}}}
-	if c.Caps().Buttons {
+	if c.caps().Buttons {
 		t.Error("Signal shows buttons")
 	}
 	if ts := c.Edit(group, 900, "**Rain**, 7 days", nil, nil, nil, mk); len(ts) != 1 || ts[0] != 900 {
@@ -175,7 +175,7 @@ func TestEditStrikethrough(t *testing.T) {
 	f := newFake(t)
 	c := newClient(f.sock, only(), nil)
 	run(t, c, f)
-	caps := c.Caps()
+	caps := c.caps()
 	if !caps.Edit || caps.EditLimit != 10 || caps.EditWindow != 24*time.Hour || !slices.Contains(caps.Styles, feature.StyleStrike) {
 		t.Fatalf("caps %+v", caps)
 	}

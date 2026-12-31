@@ -53,7 +53,7 @@ func TestStickerPack(t *testing.T) {
 	f.set("addStickerPack", `{}`)
 	stateDir, pic := t.TempDir(), emblem(&feature.StickerPack{ID: packID, Key: packKey, Number: 4})
 	c := packClient(t, f, stateDir)
-	if caps := c.Caps(); !caps.StickerPacks || caps.Stickers {
+	if caps := c.caps(); !caps.StickerPacks || caps.Stickers {
 		t.Fatalf("caps %+v", caps)
 	}
 	ids := c.Send(alice, "**An** emblem.", pic, nil, 0, nil, feature.Markup{})

@@ -117,7 +117,7 @@ func (n *fakeNet) Edit(chat feature.Chat, ts int64, text string, images []featur
 	return []int64{ts}
 }
 
-func (n *fakeNet) Caps() feature.Caps {
+func (n *fakeNet) caps() feature.Caps {
 	if n.buttons {
 		return feature.Caps{Buttons: true, Keyboard: true, EditMedia: true, Pin: true, Fits: n.fits}
 	}
@@ -180,8 +180,9 @@ func (n *fakeNet) Reachable(_ context.Context, chat feature.Chat) bool {
 
 func (n *fakeNet) Up(context.Context) bool { return !n.down.Load() }
 
-func (n *fakeNet) Name() string    { return "fake" }
-func (n *fakeNet) BotName() string { return "Botty" }
+func (n *fakeNet) Net() feature.Net {
+	return feature.Net{Name: "fake", Bot: "Botty", Caps: n.caps()}
+}
 
 // Prompt is Signal's, so the golden prompt holds with no features.
 func (n *fakeNet) Prompt() string {

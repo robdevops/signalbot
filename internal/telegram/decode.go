@@ -797,7 +797,7 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 		}
 		c.mu.Unlock()
 	}
-	msg.Text, r.Mentioned = mdstyle.StripAt(msg.Text, c.usernameOf(), c.BotName())
+	msg.Text, r.Mentioned = mdstyle.StripAt(msg.Text, c.usernameOf(), c.botName())
 	r.Message = msg
 	return r, true
 }

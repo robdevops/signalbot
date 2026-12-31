@@ -36,7 +36,7 @@ func (b *Bot) passSends(chat feature.Chat) bool {
 // refuseDM logs a DM no pass hook took, as chat's network logs any DM its
 // gate refused: by its sender's ID, once.
 func (b *Bot) refuseDM(chat feature.Chat) {
-	setting := strings.ToUpper(b.on(chat).Name()) + "_DM_USERS"
+	setting := strings.ToUpper(b.on(chat).Net().Name) + "_DM_USERS"
 	r, _ := b.refused.LoadOrStore(setting, &allow.Refused{Setting: setting, L: b.log(chat)})
 	r.(*allow.Refused).Log(chat.User)
 }

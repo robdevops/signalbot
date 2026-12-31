@@ -48,12 +48,6 @@ type Answerer interface {
 	Answered(chat feature.Chat)
 }
 
-// DMLinker is a Network with a link that opens a DM with the bot, for
-// Net.DMLink: "" until it knows it. It never blocks.
-type DMLinker interface {
-	DMLink() string
-}
-
 // Nester is a Network that shows a part of a group as a chat of its own,
 // with an ID of its own, such as a Discord thread (Host.Within). It never
 // blocks.
@@ -68,9 +62,9 @@ type Reloader interface {
 }
 
 // joined is several networks as one: each chat's calls go to the network
-// that owns it, and Run, Watch and WaitID go to all of them. Its Name,
-// BotName and Prompt are the first network's, and Caps what any of them
-// can do: for a chat's own, ask the network that owns it (Bot.on).
+// that owns it, and Run, Watch and WaitID go to all of them. Its Net and
+// Prompt are the first network's, but with the Caps any of them has: for a
+// chat's own, ask the network that owns it (Bot.on).
 type joined struct {
 	all  []Network
 	late sync.Map // each Network one post waited upWait for in vain
@@ -144,13 +138,14 @@ func (j *joined) Edit(chat feature.Chat, sent int64, text string, pics []feature
 	return j.on(chat).Edit(chat, sent, text, pics, known, clips, mk)
 }
 
-// Caps is what any of the networks can do: whether a feature needs to
-// prepare for buttons at all. A chat's own are its network's.
-func (j *joined) Caps() feature.Caps {
+// Net is the first network's, but its Caps are what any of them can do:
+// whether a feature needs to prepare for buttons at all.
+func (j *joined) Net() feature.Net {
+	net := j.all[0].Net()
 	var c feature.Caps
 	var styles []string
 	for _, n := range j.all {
-		nc := n.Caps()
+		nc := n.Net().Caps
 		c.Buttons, c.Keyboard, c.EditMedia = c.Buttons || nc.Buttons, c.Keyboard || nc.Keyboard, c.EditMedia || nc.EditMedia
 		c.EditLimit, c.EditWindow, c.Caption, c.Video = max(c.EditLimit, nc.EditLimit), max(c.EditWindow, nc.EditWindow), max(c.Caption, nc.Caption), max(c.Video, nc.Video)
 		c.SetTimer, c.Delete = c.SetTimer || nc.SetTimer, c.Delete || nc.Delete
@@ -163,7 +158,8 @@ func (j *joined) Caps() feature.Caps {
 			c.Styles = append(c.Styles, st)
 		}
 	}
-	return c
+	net.Caps = c
+	return net
 }
 
 func (j *joined) React(chat feature.Chat, msg feature.Message, emoji string) (on, refused bool) {
@@ -220,9 +216,7 @@ func (j *joined) up(ctx context.Context, n Network) bool {
 	return false
 }
 
-func (j *joined) Name() string    { return j.all[0].Name() }
-func (j *joined) BotName() string { return j.all[0].BotName() }
-func (j *joined) Prompt() string  { return j.all[0].Prompt() }
+func (j *joined) Prompt() string { return j.all[0].Prompt() }
 
 func (j *joined) Media(ctx context.Context, msg feature.Message, i int) ([]byte, error) {
 	return j.on(msg.Chat).Media(ctx, msg, i)
@@ -253,10 +247,8 @@ func (b *Bot) on(chat feature.Chat) Network {
 // Net is what features know of chat's network.
 func (b *Bot) Net(chat feature.Chat) feature.Net {
 	n := b.on(chat)
-	net := feature.Net{Name: n.Name(), Bot: n.BotName(), Caps: n.Caps(), Intro: b.introOn(n, chat.GroupID == "")}
-	if l, ok := n.(DMLinker); ok {
-		net.DMLink = l.DMLink()
-	}
+	net := n.Net()
+	net.Intro = b.introOn(n, chat.GroupID == "")
 	if fits := net.Caps.Fits; fits != nil {
 		net.Fits = func(text string) bool { return fits(text, b.chats.Names(chat.Key())) } // as Send gets them
 	}
@@ -268,9 +260,9 @@ func (b *Bot) networks() []string {
 	if j, ok := b.net.(*joined); ok {
 		var names []string
 		for _, n := range j.all {
-			names = append(names, n.Name())
+			names = append(names, n.Net().Name)
 		}
 		return names
 	}
-	return []string{b.net.Name()}
+	return []string{b.net.Net().Name}
 }

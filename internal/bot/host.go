@@ -122,7 +122,8 @@ func (b *Bot) Store(name string) (feature.Store, error) {
 }
 
 func (b *Bot) Info() feature.Info {
-	info := feature.Info{Name: b.net.BotName(), Network: b.net.Name(), Networks: b.networks(), Caps: b.net.Caps(), Version: b.cfg.Version,
+	net := b.net.Net()
+	info := feature.Info{Name: net.Bot, Network: net.Name, Networks: b.networks(), Caps: net.Caps, Version: b.cfg.Version,
 		Images: b.images.Load(), Audio: b.audio.Load(), PDFs: b.files.Load(), CallsTools: b.callsTools.Load()}
 	if ai := b.ai(); ai != nil {
 		info.Model, info.Provider = ai.Model(), ai.Provider()
@@ -329,7 +330,7 @@ func (b *Bot) unreached(p feature.Post, other feature.Failure) {
 func (b *Bot) keyboard(l logx.L, p feature.Post, sent []int64) {
 	mk := p.Markup
 	switch {
-	case len(sent) == 0 || p.Chat.GroupID != "" || !b.on(p.Chat).Caps().Keyboard:
+	case len(sent) == 0 || p.Chat.GroupID != "" || !b.on(p.Chat).Net().Caps.Keyboard:
 	case mk.NoKeyboard:
 		b.keys.set(l, p.Chat.Key(), nil, true)
 	case len(mk.Keyboard) > 0:

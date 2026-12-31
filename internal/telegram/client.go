@@ -242,21 +242,23 @@ func (c *Client) WaitID(ctx context.Context) string {
 	return c.selfID()
 }
 
-// Name is the network's name.
-func (c *Client) Name() string { return "telegram" }
+// Net is what the bot is on the network (bot.Network).
+func (c *Client) Net() feature.Net {
+	return feature.Net{Name: "telegram", Bot: c.botName(), Caps: c.caps(), DMLink: c.dmLink()}
+}
 
-// DMLink is the link that opens the bot's chat, https://t.me/<username>,
+// dmLink is the link that opens the bot's chat, https://t.me/<username>,
 // where a person who has never started the bot can start it, so it may
 // DM them; "" until getMe has said its username.
-func (c *Client) DMLink() string {
+func (c *Client) dmLink() string {
 	if u := c.usernameOf(); u != "" {
 		return "https://t.me/" + u
 	}
 	return ""
 }
 
-// BotName is the bot's first name, or "telegrambot" until known.
-func (c *Client) BotName() string {
+// botName is the bot's first name, or "telegrambot" until known.
+func (c *Client) botName() string {
 	if n, _ := c.name.Load().(string); n != "" {
 		return n
 	}

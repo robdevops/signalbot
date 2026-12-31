@@ -531,7 +531,7 @@ func (c *Client) postVoice(ctx context.Context, chID string, audio []byte, lengt
 // leading echo of how the bot was addressed if lead, and cut at maxReply.
 func (c *Client) reply(text string, known map[string]string, lead bool) []packed {
 	t := mdstyle.Parse(text, true)
-	if sp := mdstyle.FindAt(t.Runes, map[string]string{c.usernameOf(): "", c.BotName(): ""}); lead && len(sp) > 0 && strings.TrimSpace(string(t.Runes[:sp[0].Start])) == "" {
+	if sp := mdstyle.FindAt(t.Runes, map[string]string{c.usernameOf(): "", c.botName(): ""}); lead && len(sp) > 0 && strings.TrimSpace(string(t.Runes[:sp[0].Start])) == "" {
 		t = t.Slice(sp[0].End, len(t.Runes))
 	}
 	t = t.Trim()

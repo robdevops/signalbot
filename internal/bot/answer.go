@@ -499,7 +499,7 @@ func (b *Bot) introOn(net Network, dm bool) string {
 		}
 	}
 	more := "\n\n" + strings.Join(lines, "\n\n") + "\n\n" // each feature line padded with blank lines
-	s := strings.NewReplacer("{name}", net.BotName(), "{model}", model, "{more}", more,
+	s := strings.NewReplacer("{name}", net.Net().Bot, "{model}", model, "{more}", more,
 		"{tools}", cmp.Or(strings.Join(b.toolNames(false), "\n\n"), "none")).Replace(config.Env("INTRO", config.DefaultIntro))
 	s = lineEnds.ReplaceAllString(s, "\n")
 	return strings.TrimSpace(blankLines.ReplaceAllString(s, "\n\n")) // never two blank lines in a row

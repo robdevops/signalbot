@@ -239,7 +239,7 @@ func TestAnswerPress(t *testing.T) {
 // Telegram takes 100 buttons in a message, each in a row of its own if
 // need be.
 func TestButtonCaps(t *testing.T) {
-	if caps := newFake(t).client().Caps(); caps.MaxButtons != 100 || caps.ButtonRows != 100 {
+	if caps := newFake(t).client().caps(); caps.MaxButtons != 100 || caps.ButtonRows != 100 {
 		t.Fatalf("caps %+v", caps)
 	}
 }
@@ -261,7 +261,7 @@ func TestEditStrikethrough(t *testing.T) {
 	captureLogs(t)
 	f := newFake(t)
 	c := connected(f.client())
-	if caps := c.Caps(); !caps.Edit || caps.EditLimit != 0 || caps.EditWindow != 0 || !slices.Contains(caps.Styles, feature.StyleStrike) {
+	if caps := c.caps(); !caps.Edit || caps.EditLimit != 0 || caps.EditWindow != 0 || !slices.Contains(caps.Styles, feature.StyleStrike) {
 		t.Fatalf("caps %+v", caps)
 	}
 	if got := c.Edit(feature.Chat{User: "1111111"}, 500, "**Draft:** I like ~~tea~~ coffee", nil, nil, nil, feature.Markup{}); !reflect.DeepEqual(got, []int64{500}) {

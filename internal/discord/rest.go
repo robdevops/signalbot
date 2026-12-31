@@ -219,20 +219,22 @@ func (c *Client) WaitID(ctx context.Context) string {
 	return c.selfID()
 }
 
-// Name is the network's name.
-func (c *Client) Name() string { return "discord" }
+// Net is what the bot is on the network (bot.Network).
+func (c *Client) Net() feature.Net {
+	return feature.Net{Name: "discord", Bot: c.botName(), Caps: c.caps(), DMLink: c.dmLink()}
+}
 
-// DMLink is the link that opens the bot's profile, with its Message
+// dmLink is the link that opens the bot's profile, with its Message
 // button, https://discord.com/users/<bot ID>; "" until READY.
-func (c *Client) DMLink() string {
+func (c *Client) dmLink() string {
 	if id := c.selfID(); id != "" {
 		return "https://discord.com/users/" + id
 	}
 	return ""
 }
 
-// BotName is the bot's display name, or "discordbot" until known.
-func (c *Client) BotName() string {
+// botName is the bot's display name, or "discordbot" until known.
+func (c *Client) botName() string {
 	if n, _ := c.name.Load().(string); n != "" {
 		return n
 	}
@@ -248,11 +250,11 @@ func (c *Client) Prompt() string {
 // but in a server with enough boosts, which takes more.
 const maxVideo = 20 << 20
 
-// Caps is what Discord shows: buttons, silent messages, and an edit that
+// caps is what Discord shows: buttons, silent messages, and an edit that
 // replaces a picture in place. One message holds about Text, its text and
 // its embeds (pack); Fits says exactly, cutting the text as a reply is cut,
 // as its Markdown escapes and where it breaks change how much fits.
-func (c *Client) Caps() feature.Caps {
+func (c *Client) caps() feature.Caps {
 	return feature.Caps{Buttons: true, EditMedia: true, Edit: true, Caption: maxChars, Text: maxPart + embedBudget, Fits: c.fits, Pin: true, Styles: feature.AllStyles, Video: maxVideo, Pictures: maxFiles}
 }
 

@@ -754,7 +754,7 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 		}
 	}
 	slices.SortFunc(r.Members, func(a, b bot.Member) int { return strings.Compare(a.ID, b.ID) })
-	msg.Text, r.Mentioned = mdstyle.StripAt(msg.Text, c.usernameOf(), c.BotName())
+	msg.Text, r.Mentioned = mdstyle.StripAt(msg.Text, c.usernameOf(), c.botName())
 	r.Message = msg
 	return r, true
 }

@@ -758,7 +758,7 @@ func TestPictureIDs(t *testing.T) {
 func TestManyButtonRows(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client(t))
-	caps := c.Caps()
+	caps := c.caps()
 	if caps.ButtonRows != 25 || caps.MaxButtons != 100 {
 		t.Fatalf("caps %+v", caps)
 	}
@@ -868,8 +868,8 @@ func TestSocket(t *testing.T) {
 	conn := <-f.conns
 	conn.Write(`{"type":"hello"}`)
 	waitFor(t, "connected", func() bool { return strings.Contains(logs.String(), "Slack: connected as @botty") })
-	if c.WaitID(ctx) != "slack:"+botID || c.BotName() != "Botty" {
-		t.Fatalf("who: %s %s", c.WaitID(ctx), c.BotName())
+	if c.WaitID(ctx) != "slack:"+botID || c.botName() != "Botty" {
+		t.Fatalf("who: %s %s", c.WaitID(ctx), c.botName())
 	}
 
 	conn.Write(`{"type":"interactive","envelope_id":"p1","payload":{"type":"block_actions","user":{"id":"UALICE001","name":"alice"},"channel":{"id":"C0CHANNEL1"},
@@ -1472,20 +1472,20 @@ func TestDMLink(t *testing.T) {
 	f := newFake(t)
 	f.results["auth.test"] = `"user_id":"` + botID + `","user":"botty","team_id":"T0TEAM0001"`
 	c := f.client(t)
-	if c.DMLink() != "" {
+	if c.dmLink() != "" {
 		t.Fatal("a link before hello")
 	}
 	f.infos = map[string]string{botID: `"user":{"name":"botty","profile":{"display_name":"Botty","api_app_id":"A0APP00001"}}`}
 	if err := c.hello(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.DMLink(); got != "https://slack.com/app_redirect?app=A0APP00001&team=T0TEAM0001" {
+	if got := c.dmLink(); got != "https://slack.com/app_redirect?app=A0APP00001&team=T0TEAM0001" {
 		t.Fatalf("DMLink %q", got)
 	}
 	c = f.client(t)
 	f.infos = map[string]string{botID: `"user":{"name":"botty","profile":{"api_app_id":"x&y=1"}}`}
-	if c.hello(context.Background()); c.DMLink() != "" {
-		t.Fatalf("an odd app ID: %q", c.DMLink())
+	if c.hello(context.Background()); c.dmLink() != "" {
+		t.Fatalf("an odd app ID: %q", c.dmLink())
 	}
 }
 
@@ -1495,7 +1495,7 @@ func TestDMLink(t *testing.T) {
 func TestEditStrikethrough(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client(t))
-	if caps := c.Caps(); !caps.Edit || caps.EditLimit != 0 || caps.EditWindow != 0 || !slices.Contains(caps.Styles, feature.StyleStrike) || slices.Contains(caps.Styles, feature.StyleSpoiler) {
+	if caps := c.caps(); !caps.Edit || caps.EditLimit != 0 || caps.EditWindow != 0 || !slices.Contains(caps.Styles, feature.StyleStrike) || slices.Contains(caps.Styles, feature.StyleSpoiler) {
 		t.Fatalf("caps %+v", caps)
 	}
 	ch := feature.Chat{GroupID: "slack:" + channel}

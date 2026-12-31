@@ -29,8 +29,8 @@ type callbackQuery struct {
 // maxVideo is the largest video a bot may upload: "up to 50 MB".
 const maxVideo = 50_000_000
 
-// Buttons reports that Telegram shows a post's Markup.
-func (c *Client) Caps() feature.Caps {
+// caps reports that Telegram shows a post's Markup.
+func (c *Client) caps() feature.Caps {
 	return feature.Caps{Buttons: true, MaxButtons: maxButtons, ButtonRows: maxButtons, Keyboard: true, EditMedia: true, Edit: true, Delete: true, Caption: maxCaption, Stickers: true, Text: maxChars, Pin: true, Styles: feature.AllStyles, Video: maxVideo, EditVideo: true, Pictures: maxAlbum, Album: true}
 }
 

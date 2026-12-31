@@ -54,9 +54,6 @@ type Network interface {
 	// not nil, say why (Why). With Caps.EditVideo, their video goes in place
 	// of the pictures.
 	Edit(chat feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64
-	// Caps is what the network can show and do beyond plain messages; it
-	// never blocks.
-	Caps() feature.Caps
 	// React puts emoji on msg in chat, as a reaction from the bot, and
 	// says whether it went on, or the network refused it: it won't take
 	// that emoji as a reaction, and sends nothing in its place. Any other
@@ -73,11 +70,9 @@ type Network interface {
 	// Up asks the network whether it answers the bot at all, so a send that
 	// failed is known to be worth making again later.
 	Up(ctx context.Context) bool
-	// Name is the network's own short lowercase name, such as the one its
-	// package is named for; it never blocks.
-	Name() string
-	// BotName never blocks.
-	BotName() string
+	// Net is what the bot is on the network, without Intro and Fits; it
+	// never blocks.
+	Net() feature.Net
 	// Prompt is the network's own line in the system prompt, such as its
 	// message limit.
 	Prompt() string
@@ -382,7 +377,7 @@ func (b *Bot) chatCtx(chat feature.Chat) context.Context {
 }
 
 // log is the log of chat's network, whose lines start with its name.
-func (b *Bot) log(chat feature.Chat) logx.L { return logx.For(b.on(chat).Name()) }
+func (b *Bot) log(chat feature.Chat) logx.L { return logx.For(b.on(chat).Net().Name) }
 
 // dropped logs that r was dropped for err, saying what it was, and tells a
 // post's feature, for which it is one to send again later.

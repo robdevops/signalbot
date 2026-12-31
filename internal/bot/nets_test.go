@@ -23,6 +23,7 @@ type stubNet struct {
 	caps         feature.Caps
 	known        chan struct{} // closed once it knows its ID, idv
 	idv          string
+	link         string
 
 	mu    sync.Mutex
 	calls []string
@@ -41,11 +42,11 @@ func (n *stubNet) got() []string {
 	defer n.mu.Unlock()
 	return slices.Clone(n.calls)
 }
-func (n *stubNet) Name() string       { return n.name }
-func (n *stubNet) BotName() string    { return n.name + "bot" }
-func (n *stubNet) Caps() feature.Caps { return n.caps }
-func (n *stubNet) Reload()            { n.log("reload") }
-func (n *stubNet) Watch(Watch)        { n.log("watch") }
+func (n *stubNet) Net() feature.Net {
+	return feature.Net{Name: n.name, Bot: n.name + "bot", Caps: n.caps, DMLink: n.link}
+}
+func (n *stubNet) Reload()     { n.log("reload") }
+func (n *stubNet) Watch(Watch) { n.log("watch") }
 func (n *stubNet) Run(ctx context.Context, handle func(Received)) {
 	n.log("run")
 	<-ctx.Done()
@@ -101,11 +102,11 @@ func TestJoin(t *testing.T) {
 	if !slices.Equal(a.got(), []string{"send to a", "send unowned"}) || !slices.Equal(z.got(), []string{"send to z", "groups z1"}) {
 		t.Fatalf("a %q, z %q", a.got(), z.got())
 	}
-	if c := j.Caps(); !c.Edit || strings.Join(c.Styles, ",") != "bold,strike,spoiler" {
+	if c := j.Net().Caps; !c.Edit || strings.Join(c.Styles, ",") != "bold,strike,spoiler" {
 		t.Errorf("styles and edits of either: %+v", c)
 	}
-	if c := j.Caps(); !c.Buttons || c.Caption != 1024 || c.Video != 50 || j.Name() != "a" || j.BotName() != "abot" {
-		t.Errorf("caps %+v, name %q", c, j.Name())
+	if c := j.Net().Caps; !c.Buttons || c.Caption != 1024 || c.Video != 50 || j.Net().Name != "a" || j.Net().Bot != "abot" {
+		t.Errorf("caps %+v, name %q", c, j.Net().Name)
 	}
 	if got := j.Redact("a-z"); got != "x-x" {
 		t.Errorf("redact %q", got)
@@ -142,7 +143,7 @@ func TestSetTimer(t *testing.T) {
 	z := &stubNet{name: "z", prefix: "z", known: up, idv: "zid", caps: feature.Caps{SetTimer: true}}
 	plain := struct{ Network }{&stubNet{name: "p", prefix: "p", known: up, idv: "pid"}}
 	b := &Bot{net: Join(plain, a, z), cfg: &config.Config{}, ctx: context.Background()}
-	if c := b.net.Caps(); !c.SetTimer {
+	if c := b.net.Net().Caps; !c.SetTimer {
 		t.Errorf("caps %+v", c)
 	}
 	set := func(chat feature.Chat) bool { return b.SetTimer(context.Background(), chat, time.Hour) }
@@ -175,7 +176,7 @@ func TestDelete(t *testing.T) {
 	z := &stubNet{name: "z", prefix: "z", known: up, idv: "zid", caps: feature.Caps{Delete: true}}
 	plain := struct{ Network }{&stubNet{name: "p", prefix: "p", known: up, idv: "pid"}}
 	b := &Bot{net: Join(plain, z), cfg: &config.Config{}, ctx: context.Background()}
-	if c := b.net.Caps(); !c.Delete {
+	if c := b.net.Net().Caps; !c.Delete {
 		t.Errorf("caps %+v", c)
 	}
 	del := func(user string) bool {
@@ -458,16 +459,11 @@ func TestHostGroupAndIDs(t *testing.T) {
 	}
 }
 
-// linkNet is a network with a DM link.
-type linkNet struct{ *stubNet }
-
-func (n linkNet) DMLink() string { return "https://example.com/" + n.prefix }
-
 // Net names a chat's network's DM link, "" where it has none; Reachable
 // asks the chat's network, and is false once the bot stops.
 func TestHostDMLinkAndReachable(t *testing.T) {
 	a := &stubNet{name: "a", prefix: "a", known: make(chan struct{}), idv: "a0"}
-	z := linkNet{&stubNet{name: "z", prefix: "z", known: make(chan struct{}), idv: "z0"}}
+	z := &stubNet{name: "z", prefix: "z", known: make(chan struct{}), idv: "z0", link: "https://example.com/z"}
 	close(a.known)
 	close(z.known)
 	b := &Bot{net: Join(a, z), cfg: &config.Config{}}

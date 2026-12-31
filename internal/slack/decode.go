@@ -709,7 +709,7 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 		}
 		r.Members = c.members(ctx, channel)
 	}
-	msg.Text, r.Mentioned = mdstyle.StripAt(msg.Text, c.handleOf(), c.BotName())
+	msg.Text, r.Mentioned = mdstyle.StripAt(msg.Text, c.handleOf(), c.botName())
 	r.Message = msg
 	return r, true
 }

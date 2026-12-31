@@ -1081,7 +1081,7 @@ func TestPackFuzz(t *testing.T) {
 		text := b.String()
 		before := len(f.callsTo("POST /channels/" + chanID + "/messages"))
 		sent := c.Send(ch, text, nil, known, 0, nil, feature.Markup{})
-		fits := c.Caps().Fits(text, known)
+		fits := c.caps().Fits(text, known)
 		if fits != (len(sent) == 1) || (fits && len(c.reply(text, known, false)) != 1) {
 			t.Fatalf("text %d: Fits %v, sent as %d, an edit %d", i, fits, len(sent), len(c.reply(text, known, false)))
 		}
@@ -1118,7 +1118,7 @@ func TestPackFuzz(t *testing.T) {
 func TestFits(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
-	fits := c.Caps().Fits
+	fits := c.caps().Fits
 	ch := feature.Chat{GroupID: group}
 	al := map[string]string{"al": prefix + "1234567890123456789"}
 	emoji := map[string]string{"🔥blaze": prefix + alice}
@@ -2168,10 +2168,10 @@ func TestNamesPruned(t *testing.T) {
 // The DM link is the bot's profile, once READY has said its ID.
 func TestDMLink(t *testing.T) {
 	c := newFake(t).client()
-	if got := c.DMLink(); got != "" {
+	if got := c.dmLink(); got != "" {
 		t.Errorf("before READY: %q", got)
 	}
-	if got := connected(c).DMLink(); got != "https://discord.com/users/"+botID {
+	if got := connected(c).dmLink(); got != "https://discord.com/users/"+botID {
 		t.Errorf("after: %q", got)
 	}
 }
@@ -2229,7 +2229,7 @@ func TestMemberGone(t *testing.T) {
 func TestEditStrikethrough(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
-	if caps := c.Caps(); !caps.Edit || caps.EditLimit != 0 || caps.EditWindow != 0 || !slices.Contains(caps.Styles, feature.StyleStrike) {
+	if caps := c.caps(); !caps.Edit || caps.EditLimit != 0 || caps.EditWindow != 0 || !slices.Contains(caps.Styles, feature.StyleStrike) {
 		t.Fatalf("caps %+v", caps)
 	}
 	ch := feature.Chat{GroupID: group}

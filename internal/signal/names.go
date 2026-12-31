@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/mdstyle"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
@@ -252,11 +253,13 @@ func (c *Client) IDs(user string) []string {
 	return []string{user}
 }
 
-// Name is the network's name.
-func (c *Client) Name() string { return "signal" }
+// Net is what the bot is on the network (bot.Network).
+func (c *Client) Net() feature.Net {
+	return feature.Net{Name: "signal", Bot: c.botName(), Caps: c.caps()}
+}
 
-// BotName is the bot's own profile name, or "signalbot", which loadNames loads.
-func (c *Client) BotName() string { return cmp.Or(c.name(c.self()), defaultName) }
+// botName is the bot's own profile name, or "signalbot", which loadNames loads.
+func (c *Client) botName() string { return cmp.Or(c.name(c.self()), defaultName) }
 
 // mentionName is the name in a mention, made safe, unless it is the ID.
 func mentionName(m mention) string {
