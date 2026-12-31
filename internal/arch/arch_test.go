@@ -147,7 +147,7 @@ func TestPortsStayFew(t *testing.T) {
 	}{
 		{"methods of feature.Host", reflect.TypeFor[feature.Host]().NumMethod(), 37},
 		{"methods of bot.Network", reflect.TypeFor[bot.Network]().NumMethod(), 17},
-		{"optional network interfaces in internal/bot", optional, 12},
+		{"optional network interfaces in internal/bot", optional, 11},
 	} {
 		if c.got > c.max {
 			t.Errorf("%d %s, at most %d: make a port more generic, or let the feature do more of the work", c.got, c.what, c.max)

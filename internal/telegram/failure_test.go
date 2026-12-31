@@ -16,20 +16,36 @@ import (
 )
 
 // failing has f do as how says of each request, by its method: "drop" its
-// connection, as after a "slow" one's time is up, or answer as usual.
+// connection, as after a "slow" one's time is up, answer "504" or with the
+// body given, or, for "", as usual.
 func failing(f *fakeAPI, how func(method string) string) {
 	inner := f.srv.Config.Handler
 	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch how(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]) {
+		switch how := how(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]); how {
+		case "":
+			inner.ServeHTTP(w, r)
 		case "slow":
 			io.Copy(io.Discard, r.Body) // or its end isn't noticed
 			<-r.Context().Done()
 			panic(http.ErrAbortHandler)
 		case "drop":
 			panic(http.ErrAbortHandler)
+		case "504":
+			w.WriteHeader(http.StatusGatewayTimeout)
+		default:
+			w.Write([]byte(how))
 		}
-		inner.ServeHTTP(w, r)
 	})
+}
+
+// stickerPic is a picture that goes as a sticker where it can.
+func stickerPic(t *testing.T) []feature.Picture {
+	t.Helper()
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	return []feature.Picture{{Data: []byte("\x89PNG\r\n\x1a\nxx"), Sticker: b.Bytes()}}
 }
 
 // Uploads that fail while Telegram answers are tried only twice and take
@@ -71,13 +87,8 @@ func TestSendStickerWaits(t *testing.T) {
 	for _, m := range []string{"sendSticker", "sendDocument"} {
 		f.fail(m, `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":9999}}`)
 	}
-	var b bytes.Buffer
-	if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 8, 8))); err != nil {
-		t.Fatal(err)
-	}
-	pic := []feature.Picture{{Data: []byte("\x89PNG\r\n\x1a\nxx"), Sticker: b.Bytes()}}
 	var why feature.Failure
-	if ids := c.Send(feature.Chat{User: "1111111"}, "The gate.", pic, nil, 0, &feature.Clips{Why: &why}, feature.Markup{}); len(ids) != 0 || why != feature.Down {
+	if ids := c.Send(feature.Chat{User: "1111111"}, "The gate.", stickerPic(t), nil, 0, &feature.Clips{Why: &why}, feature.Markup{}); len(ids) != 0 || why != feature.Down {
 		t.Fatalf("ids %v, why %v", ids, why)
 	}
 }
@@ -87,21 +98,13 @@ func TestSendStickerWaits(t *testing.T) {
 func TestSendStickerUnanswered(t *testing.T) {
 	captureLogs(t)
 	f, c := gated(t, "")
-	inner := f.srv.Config.Handler
-	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/sendSticker") {
-			w.WriteHeader(http.StatusGatewayTimeout)
-			w.Write([]byte("<html>"))
-			return
+	failing(f, func(method string) string {
+		if method == "sendSticker" {
+			return "504"
 		}
-		inner.ServeHTTP(w, r)
+		return ""
 	})
-	var b bytes.Buffer
-	if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 8, 8))); err != nil {
-		t.Fatal(err)
-	}
-	pic := []feature.Picture{{Data: []byte("\x89PNG\r\n\x1a\nxx"), Sticker: b.Bytes()}}
-	c.Send(feature.Chat{User: "1111111"}, "", pic, nil, 0, nil, feature.Markup{})
+	c.Send(feature.Chat{User: "1111111"}, "", stickerPic(t), nil, 0, nil, feature.Markup{})
 	if n := len(f.callsTo("sendPhoto")) + len(f.callsTo("sendDocument")); n != 0 {
 		t.Fatalf("%d photos", n)
 	}
@@ -138,7 +141,7 @@ func TestEditFailure(t *testing.T) {
 		}
 		why = feature.Refused
 		f.fail("editMessageMedia", tc.how)
-		if ids := c.EditVideo(chat, 500, "Hi, Bob.", &feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}, Why: &why}, nil, feature.Markup{}); tc.why != feature.Refused && (len(ids) != 0 || why != tc.why) {
+		if ids := c.Edit(chat, 500, "Hi, Bob.", nil, nil, &feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}, Why: &why}, feature.Markup{}); tc.why != feature.Refused && (len(ids) != 0 || why != tc.why) {
 			t.Errorf("%s: a video's edit: ids %v, why %v", tc.how, ids, why)
 		}
 		if gone, why := c.Delete(t.Context(), chat, 500); gone || why != tc.why {

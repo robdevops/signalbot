@@ -51,7 +51,8 @@ type Network interface {
 	// for with text, pics and mk's buttons, and returns the timestamps that
 	// now stand for it: sent, or a new message's where the network can't
 	// edit it in place; none if it failed, which is logged, and clips, if
-	// not nil, say why (Why); nothing else of them is used.
+	// not nil, say why (Why). With Caps.EditVideo, their video goes in place
+	// of the pictures.
 	Edit(chat feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64
 	// Caps is what the network can show and do beyond plain messages; it
 	// never blocks.

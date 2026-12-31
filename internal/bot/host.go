@@ -294,12 +294,6 @@ func once(onSent func(sent []int64, dropped bool)) func(sent []int64, dropped bo
 	}
 }
 
-// videoEditor is a network whose Caps have EditVideo: EditVideo is Net's
-// Edit, with the clips' video in place of the pictures.
-type videoEditor interface {
-	EditVideo(chat feature.Chat, sent int64, text string, clips *feature.Clips, known map[string]string, mk feature.Markup) []int64
-}
-
 // say sends a post in its chat's slot, if the bot may still post there
 // (or, for one marked Pass, while its DM holds a DM pass, or one being
 // given: PassHooks.Sends), with @Name linked to the chat's known names.
@@ -317,14 +311,6 @@ func (b *Bot) say(ctx context.Context, p feature.Post) {
 	text, kept := captioned(p.Text, p.Pictures)
 	p.Markup = b.stale(p.Chat, p.Markup)
 	if p.Edit != 0 {
-		if n, ok := b.on(p.Chat).(videoEditor); ok && p.Video != nil {
-			sent := n.EditVideo(p.Chat, p.Edit, text, &p.Clips, b.chats.Names(key), p.Markup)
-			if len(sent) == 0 {
-				b.unreached(p, feature.Refused)
-			}
-			p.OnSent(sent, false)
-			return
-		}
 		sent := b.net.Edit(p.Chat, p.Edit, text, p.Pictures, b.chats.Names(key), &p.Clips, p.Markup)
 		if len(sent) == 0 {
 			b.unreached(p, feature.Refused)
@@ -338,22 +324,16 @@ func (b *Bot) say(ctx context.Context, p feature.Post) {
 	if p.Video != nil {
 		kept = strings.TrimSpace(kept + " [sent a video]")
 	}
-	if p.Label == "" || b.ai() == nil { // with no model, nothing would read it
-		sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, &p.Clips, p.Markup)
-		if len(sent) == 0 {
-			b.unreached(p, feature.Refused)
-		}
-		b.keyboard(l, p, sent)
-		p.OnSent(sent, len(sent) == 0)
-		return
-	}
 	ref := b.pending()
-	b.chats.Add(key, b.now(), 0, chats.Entry{Role: "assistant", Content: txt.Clamp("["+p.Label+"] "+kept, maxPostKept), Refs: []chats.Ref{ref}})
+	keep := p.Label != "" && b.ai() != nil // with no model, nothing would read it
+	if keep {
+		b.chats.Add(key, b.now(), 0, chats.Entry{Role: "assistant", Content: txt.Clamp("["+p.Label+"] "+kept, maxPostKept), Refs: []chats.Ref{ref}})
+	}
 	sent := b.net.Send(p.Chat, text, p.Pictures, b.chats.Names(key), p.ReplyTo, &p.Clips, p.Markup)
 	if len(sent) == 0 {
 		b.chats.Withdraw(key, ref.ID) // the chat never saw it, and it may be posted again
 		b.unreached(p, feature.Refused)
-	} else {
+	} else if keep {
 		b.chats.Retag(key, ref.ID, botRefs(sent))
 	}
 	b.keyboard(l, p, sent)

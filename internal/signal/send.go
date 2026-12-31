@@ -223,7 +223,7 @@ const (
 // off, as Send leaves it.
 func (c *Client) Edit(chat feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64 {
 	if len(pics) > 0 {
-		return c.Send(chat, text, pics, known, 0, clips.Asking(), mk)
+		return c.Send(chat, text, pics, known, 0, clips, mk)
 	}
 	msg, ok := prepare(text, c.BotName(), mk.LinkTexts)
 	if !ok {

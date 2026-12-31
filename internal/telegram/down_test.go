@@ -3,7 +3,6 @@ package telegram
 import (
 	"context"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"reflect"
@@ -80,23 +79,17 @@ func TestSendDown(t *testing.T) {
 // post.
 func TestSendUnanswered(t *testing.T) {
 	captureLogs(t)
-	for _, code := range []int{0, http.StatusGatewayTimeout} {
+	for _, how := range []string{"drop", "504"} {
 		for _, asks := range []bool{false, true} {
 			f, c := gated(t, "")
 			flaky(t, c) // for its short waits
-			inner := f.srv.Config.Handler
 			var sends atomic.Int32
-			f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if !strings.HasSuffix(r.URL.Path, "/sendMessage") {
-					inner.ServeHTTP(w, r)
-					return
+			failing(f, func(method string) string {
+				if method != "sendMessage" {
+					return ""
 				}
 				sends.Add(1)
-				if code == 0 {
-					io.Copy(io.Discard, r.Body)
-					panic(http.ErrAbortHandler)
-				}
-				w.WriteHeader(code)
+				return how
 			})
 			why := feature.Refused
 			var clips *feature.Clips
@@ -104,7 +97,7 @@ func TestSendUnanswered(t *testing.T) {
 				clips = &feature.Clips{Why: &why}
 			}
 			if ids := c.Send(feature.Chat{User: "1111111"}, "Hi, Bob.", nil, nil, 0, clips, feature.Markup{}); len(ids) != 0 || sends.Load() != 1 || asks != (why == feature.Unsure) {
-				t.Errorf("%d, %v: ids %v, %d sends, why %v", code, asks, ids, sends.Load(), why)
+				t.Errorf("%s, %v: ids %v, %d sends, why %v", how, asks, ids, sends.Load(), why)
 			}
 		}
 	}
@@ -115,29 +108,23 @@ func TestSendUnanswered(t *testing.T) {
 func TestSendPartDown(t *testing.T) {
 	f, c := gated(t, "")
 	flaky(t, c) // for its short waits
-	inner := f.srv.Config.Handler
 	var sends atomic.Int32
 	var fail atomic.Value
-	fail.Store("")
-	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/sendMessage") {
+	failing(f, func(method string) string {
+		if method == "sendMessage" {
 			sends.Add(1)
 		}
-		switch {
-		case sends.Load() < 2:
-			inner.ServeHTTP(w, r)
-		case fail.Load() == "":
-			panic(http.ErrAbortHandler)
-		default:
-			w.Write([]byte(fail.Load().(string)))
+		if sends.Load() < 2 {
+			return ""
 		}
+		return fail.Load().(string)
 	})
 	for _, tc := range []struct {
 		fail string
 		down bool
 		sent int
 	}{
-		{"", true, 0},
+		{"drop", true, 0},
 		{`{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":9999}}`, true, 0},
 		{`{"ok":false,"error_code":403,"description":"Forbidden"}`, false, 1},
 	} {

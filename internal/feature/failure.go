@@ -47,14 +47,6 @@ func (c *Clips) Failed(why Failure) {
 	}
 }
 
-// Asking is clips that only say why, where c do.
-func (c *Clips) Asking() *Clips {
-	if c == nil {
-		return nil
-	}
-	return &Clips{Why: c.Why}
-}
-
 // Later reports whether part of a post failed, as why (Settled by up) says,
 // so that the whole post is one to send again, whatever went before the
 // part, and then says so (Why): the network is down, or it isn't but

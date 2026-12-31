@@ -93,48 +93,17 @@ func (c *Client) answerPress(queryID, text string) {
 	}
 }
 
-// Edit replaces the bot's own message sent: with pics, its photo, the first
-// of them (editMessageMedia), and its caption; without, its text, or for a
-// message with a photo its caption. mk's buttons go under it; an edit
-// without them takes them away, and one with no text and no pictures
-// changes only them. Text past a message's or a caption's limit is cut.
-// Telegram's "not modified" counts as done. A picture Telegram won't put
-// on the message, such as one with none, goes in a new message, as on
-// Signal. It returns sent, the new message's IDs, or none if the edit
+// Edit replaces the bot's own message sent: with the clips' video or pics,
+// what it shows, by the video or else the first of pics (editMessageMedia),
+// and its caption; without, its text, or for a message with a photo its
+// caption. mk's buttons go under it; an edit without them takes them away,
+// and one with no text and no media changes only them. Text past a
+// message's or a caption's limit is cut. Telegram's "not modified" counts
+// as done. Media Telegram won't put on the message goes in a new one, as
+// on Signal. It returns sent, the new message's IDs, or none if the edit
 // failed, which is logged, and clips say why (Why).
 func (c *Client) Edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64 {
-	return c.edit(ch, sent, text, pics, nil, known, clips, mk)
-}
-
-// Delete deletes the bot's own message sent, which Telegram allows for 48
-// hours, and reports whether it is gone, or why not; one
-// not found is.
-func (c *Client) Delete(ctx context.Context, ch feature.Chat, sent int64) (gone bool, why feature.Failure) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	params := map[string]any{"chat_id": c.dest(ch).chat, "message_id": sent}
-	err := c.sending(ctx, c.dest(ch).chat, func(to string) { params["chat_id"] = to }, func() error {
-		return c.call(ctx, "deleteMessage", params, nil)
-	})
-	var ae *apiError
-	if errors.As(err, &ae) && strings.Contains(ae.Error(), "message to delete not found") {
-		return true, feature.Refused
-	}
-	if err != nil {
-		log.Warnf("deleting a message failed: %v", err)
-	}
-	return err == nil, kind(err).Settled(c.Up)
-}
-
-// EditVideo is Edit with the clips' video in place of the pictures: it replaces what
-// the message shows, a text alone too, and text is its whole caption.
-func (c *Client) EditVideo(ch feature.Chat, sent int64, text string, clips *feature.Clips, known map[string]string, mk feature.Markup) []int64 {
 	_, video := clips.Both()
-	return c.edit(ch, sent, text, nil, video, known, clips, mk)
-}
-
-// edit is Edit, or with a video EditVideo.
-func (c *Client) edit(ch feature.Chat, sent int64, text string, pics []feature.Picture, video *feature.Video, known map[string]string, clips *feature.Clips, mk feature.Markup) []int64 {
 	t := mdstyle.Parse(text, true).Trim()
 	timeout := time.Minute
 	if video != nil {
@@ -166,7 +135,7 @@ func (c *Client) edit(ch feature.Chat, sent int64, text string, pics []feature.P
 		err = c.editMedia(ctx, d.chat, sent, "photo", pics[0].Data, cut(maxCaption), known, rm)
 		if refused(err) && !notModified(err) {
 			cancel()
-			return c.Send(ch, text, pics[:1], known, 0, clips.Asking(), feature.Markup{Buttons: mk.Buttons, Silent: mk.Silent})
+			return c.Send(ch, text, pics[:1], known, 0, clips, feature.Markup{Buttons: mk.Buttons, Silent: mk.Silent})
 		}
 	case len(t.Runes) > 0:
 		params := map[string]any{"chat_id": d.chat, "message_id": sent, "text": string(cut(maxChars).Runes), "entities": entities(cut(maxChars), known), "link_preview_options": c.previews()}
@@ -194,6 +163,26 @@ func (c *Client) edit(ch feature.Chat, sent int64, text string, pics []feature.P
 		return nil
 	}
 	return []int64{sent}
+}
+
+// Delete deletes the bot's own message sent, which Telegram allows for 48
+// hours, and reports whether it is gone, or why not; one
+// not found is.
+func (c *Client) Delete(ctx context.Context, ch feature.Chat, sent int64) (gone bool, why feature.Failure) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	params := map[string]any{"chat_id": c.dest(ch).chat, "message_id": sent}
+	err := c.sending(ctx, c.dest(ch).chat, func(to string) { params["chat_id"] = to }, func() error {
+		return c.call(ctx, "deleteMessage", params, nil)
+	})
+	var ae *apiError
+	if errors.As(err, &ae) && strings.Contains(ae.Error(), "message to delete not found") {
+		return true, feature.Refused
+	}
+	if err != nil {
+		log.Warnf("deleting a message failed: %v", err)
+	}
+	return err == nil, kind(err).Settled(c.Up)
 }
 
 // editCall makes an edit with params, again without ents (its entities'

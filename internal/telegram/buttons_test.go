@@ -294,7 +294,7 @@ func TestEditVideo(t *testing.T) {
 	// edit puts v on message 500 and returns the last edit's media and file.
 	edit := func(v *feature.Video, want int64) (map[string]any, string) {
 		t.Helper()
-		if got := c.EditVideo(dm, 500, "**Look**", &feature.Clips{Video: v}, nil, mk); !reflect.DeepEqual(got, []int64{want}) {
+		if got := c.Edit(dm, 500, "**Look**", nil, nil, &feature.Clips{Video: v}, mk); !reflect.DeepEqual(got, []int64{want}) {
 			t.Fatalf("edit %v, want %d", got, want)
 		}
 		m := f.callsTo("editMessageMedia")
@@ -451,7 +451,7 @@ func TestEditAnewSilent(t *testing.T) {
 	f.errs["editMessageMedia"] = no
 	c.Edit(ch, 504, "Rain", []feature.Picture{{Data: []byte("\x89PNG\r\n\x1a\n")}}, nil, nil, mk)
 	f.errs["editMessageMedia"] = no
-	c.EditVideo(ch, 504, "Rain", &feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}}, nil, mk)
+	c.Edit(ch, 504, "Rain", nil, nil, &feature.Clips{Video: &feature.Video{Data: []byte("an mp4")}}, mk)
 	for _, method := range []string{"sendPhoto", "sendVideo"} {
 		if s := f.callsTo(method); len(s) != 1 || s[0].Params["disable_notification"] != "true" {
 			t.Errorf("%s %+v", method, s)

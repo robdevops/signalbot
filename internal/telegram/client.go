@@ -435,13 +435,11 @@ func (c *Client) Up(ctx context.Context) bool {
 // a way that can't be read; it wasn't reached, or said to wait; or it didn't
 // answer, or failed itself (feature.Failure).
 func kind(err error) feature.Failure {
-	if ae, ok := errors.AsType[*apiError](err); ok && (ae.RetryAfter > 0 || ae.Code == http.StatusTooManyRequests) {
+	ae, ok := errors.AsType[*apiError](err)
+	switch {
+	case ok && (ae.RetryAfter > 0 || ae.Code == http.StatusTooManyRequests), httpx.NoConn(err):
 		return feature.Down
-	}
-	if httpx.NoConn(err) {
-		return feature.Down
-	}
-	if unanswered(err) {
+	case unanswered(err):
 		return feature.Unsure
 	}
 	return feature.Refused
