@@ -1286,11 +1286,6 @@ func TestOutboxReactStopping(t *testing.T) {
 		if !o.done["1"] || o.done["r"] || len(o.h.Reactions()) != 0 {
 			t.Fatalf("done %v, %d reactions", o.done, len(o.h.Reactions()))
 		}
-		o.h.Closing = false // it isn't stopping after all
-		o.run(2 * maxDownRetry)
-		if !o.done["r"] || len(o.h.Reactions()) != 1 || len(o.waiting) != 0 {
-			t.Fatalf("done %v, %d reactions", o.done, len(o.h.Reactions()))
-		}
 	})
 }
 

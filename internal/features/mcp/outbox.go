@@ -365,12 +365,7 @@ type page struct {
 
 // pageRead records a page read, of the ops ids, up to end. a.mu is held.
 func (a *addon) pageRead(end string, ids []string) {
-	if n := len(a.pages); n > 0 && !a.waits(ids) {
-		last := &a.pages[n-1] // nothing to wait for but the page before
-		last.end, last.ids = end, append(last.ids, ids...)
-	} else {
-		a.pages = append(a.pages, page{end, ids})
-	}
+	a.pages = append(a.pages, page{end, ids})
 	a.settle()
 }
 
@@ -443,17 +438,21 @@ func (a *addon) apply(o ext.Op) (why string) {
 		return ""
 	}
 	switch o.Op {
-	case "post":
-		reports := o.Report != "" && a.only[o.Report]
-		if o.Report != "" && !reports {
+	case "post", "edit", "delete":
+		reports := o.Op == "post" && a.only[o.Report]
+		switch {
+		case o.Op == "edit":
+			why = a.edit(o)
+		case o.Op == "delete":
+			why = a.delete(o)
+		case o.Report != "" && !reports:
 			why = "posts with a report that isn't one of its tools for the bot alone"
-		} else {
+		default:
 			why = a.post(o, charged)
 		}
 		if why != "" {
 			a.mu.Lock()
 			a.remember(o.ID)
-			l := a.leases[o.Chat]
 			a.mu.Unlock()
 			if reports {
 				r := ext.Report{Op: o.ID, Reason: ext.ReportRefused}
@@ -466,8 +465,8 @@ func (a *addon) apply(o ext.Op) (why string) {
 		return why
 	case "react":
 		if early {
-			return a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, ops: []string{o.ID}, react: true,
-				editOp: ext.Op{Chat: o.Chat, Ref: o.Ref, Post: o.Post, Emoji: o.Emoji}})
+			return a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, ops: []string{o.ID},
+				op: ext.Op{Op: o.Op, Chat: o.Chat, Ref: o.Ref, Post: o.Post, Emoji: o.Emoji}})
 		}
 		return a.doReact(o)
 	case "timer":
@@ -478,19 +477,7 @@ func (a *addon) apply(o ext.Op) (why string) {
 		a.unwatch(o.Chat, o.Watch)
 	case "buttons":
 		o.Audio, o.Keyboard = nil, nil // not used, so not kept while it waits
-		return a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, ops: []string{o.ID}, buttons: true, editOp: o})
-	case "edit", "delete":
-		if o.Op == "edit" {
-			why = a.edit(o)
-		} else {
-			why = a.delete(o)
-		}
-		if why != "" {
-			a.mu.Lock()
-			a.remember(o.ID)
-			a.mu.Unlock()
-		}
-		return why
+		return a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, ops: []string{o.ID}, op: o})
 	default:
 		return "of an unknown kind"
 	}
@@ -584,7 +571,7 @@ func (a *addon) startTyping(o ext.Op, now time.Time) (why string) {
 	case !ok || !now.Before(l.Expires) || !a.allows(l.Chat):
 		return "for a chat without a lease"
 	}
-	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, typing: true})
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: l.Chat}, op: ext.Op{Op: o.Op}})
 	return ""
 }
 
@@ -731,31 +718,23 @@ func (a *addon) keyboardOf(chat feature.Chat, o ext.Op, out *outgoing) string {
 	return ""
 }
 
-// outgoing is a post of the addon's, the ops it carries, the ID of the
-// post op it replies to, if any, the tool its buttons' presses call, if
-// it has buttons, its report tool, if it has one, and the DM pass it may
-// give, if one is offered in its chat.
+// outgoing is a post of the addon's, or another op made in its turn in the
+// chat (op), the ops it carries, the ID of the post op it replies to, if
+// any, the tool its buttons' presses call, if it has buttons, its report
+// tool, if it has one, and the DM pass it may give, if one is offered in
+// its chat.
 type outgoing struct {
 	feature.Post
 	ops      []string
 	replyTo  string
 	tool     string
 	report   string
-	typing   bool     // not a post: typing shown until the next
 	keyboard bool     // sets or takes away the chat's reply keyboard
 	offer    *offer   // the DM pass offered in its DM, which its sending, or its report, may give
 	texts    []string // each op's text, in turn, as merged into Text
 	tries    int      // how often it was dropped
 	size     int      // its bytes in memory, counted in addon.held until it is made
-	// edit is not a post but an edit op's: the ID of the post op whose
-	// text it replaces with Text.
-	edit string
-	// del is not a post but a delete op's: the ID of the post op it deletes.
-	del string
-	// buttons and react are not posts but editOp's, a buttons or a react
-	// op, made in its turn in the chat.
-	buttons, react bool
-	editOp         ext.Op
+	op       ext.Op   // none for a post; an edit's new text is in Text
 }
 
 // fits reports whether p can join o in one post: their pictures, and
@@ -765,8 +744,7 @@ type outgoing struct {
 // with a report, which is one op's alone, one under a DM pass offered, and
 // a sticker, which has no caption to hold another's text.
 func (o *outgoing) fits(p *outgoing) bool {
-	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.Video != nil || p.Video != nil || o.tool != "" || p.tool != "" || o.typing || p.typing || o.edit != "" || p.edit != "" || o.del != "" || p.del != "" ||
-		o.buttons || p.buttons || o.react || p.react ||
+	if o.replyTo != "" || p.replyTo != "" || len(o.Audio) > 0 || len(p.Audio) > 0 || o.Video != nil || p.Video != nil || o.tool != "" || p.tool != "" || o.op.Op != "" || p.op.Op != "" ||
 		o.report != "" || p.report != "" || o.offer != nil || p.offer != nil || o.keyboard || p.keyboard {
 		return false // a reply, a clip or video, buttons, a report or a DM pass offered make a message of its own
 	}
@@ -787,20 +765,20 @@ func (o *outgoing) fits(p *outgoing) bool {
 // bytes is about how much memory o takes, with its text and media, and its
 // op's, if it is made from that.
 func (o *outgoing) bytes() int {
-	n := opSize + len(o.Text) + len(o.Audio) + len(o.editOp.Text)
+	n := opSize + len(o.Text) + len(o.Audio) + len(o.op.Text)
 	for _, p := range o.Pictures {
 		n += len(p.Data) + len(p.Sticker)
 	}
 	if o.Video != nil {
 		n += len(o.Video.Data)
 	}
-	for _, im := range o.editOp.Images {
+	for _, im := range o.op.Images {
 		n += len(im.Data)
 	}
-	if v := o.editOp.Video; v != nil {
+	if v := o.op.Video; v != nil {
 		n += len(v.Data)
 	}
-	for _, row := range o.editOp.Buttons {
+	for _, row := range o.op.Buttons {
 		for _, b := range row {
 			n += len(b.Label) + len(b.Data)
 		}
@@ -855,21 +833,21 @@ func (a *addon) send(id string, out *outgoing) (why string) {
 // keeps its turn, and is mailed again (again). It returns why a buttons or a
 // react op was dropped, if it was.
 func (a *addon) mail(id string, out *outgoing) (why string) {
-	switch {
-	case out.buttons:
+	switch out.op.Op {
+	case "buttons":
 		return a.mailButtons(id, out)
-	case out.react:
+	case "react":
 		if a.host.Stopping() { // it wouldn't go: read again after the restart
-			a.again(id, out, true)
 			return ""
 		}
-		why = a.doReact(out.editOp)
+		why = a.doReact(out.op)
 		a.sent(a.logFor(out.Chat), out, true)
 		a.mailNext(id)
 		return why
 	}
 	a.stopTyping(id) // a post ends it; so does a new typing op
-	if out.typing {
+	switch out.op.Op {
+	case "typing":
 		on := &typingOn{a.host.Typing(out.Chat)}
 		a.mu.Lock()
 		a.typing[id] = on
@@ -884,12 +862,10 @@ func (a *addon) mail(id string, out *outgoing) (why string) {
 		})
 		a.mailNext(id)
 		return ""
-	}
-	if out.edit != "" {
+	case "edit":
 		a.mailEdit(id, out)
 		return ""
-	}
-	if out.del != "" {
+	case "delete":
 		a.mailDelete(id, out)
 		return ""
 	}
@@ -905,53 +881,41 @@ func (a *addon) mail(id string, out *outgoing) (why string) {
 	}
 	var failed feature.Failure
 	p.OnSent = func(sent []int64, dropped bool) {
-		if !dropped {
-			a.replied(p.Chat, sent)
-			if len(p.Pictures) > 0 {
-				a.guardPosted(p.Chat, sent)
+		if dropped {
+			// A post with a report is tried once, unless it was dropped as
+			// the bot stops: that one is posted after the restart, and
+			// reported then.
+			if out.report != "" && !a.host.Stopping() || !a.again(id, out, failed == feature.Down) {
+				a.giveUp(id, out)
+				a.mailNext(id)
 			}
-			a.rememberPosted(id, out.ops, sent)
-			a.keepEditable(id, out, sent)
-			if out.tool != "" && len(sent) > 0 {
-				// its buttons are under its last message; after a
-				// sticker or an album, that is all of its text, in a
-				// message of its own
-				after := out.sticker() && p.Text != "" && len(sent) == 2 || a.textAfter(p.Chat, p.Text, p.Pictures, sent)
-				a.keepPress(pressPost{Chat: p.Chat, Sent: sent[len(sent)-1], Tool: out.tool, Post: out.ops[0],
-					Text: p.Text, Single: len(sent) == 1 || after, Pics: (len(p.Pictures) > 0 || p.Video != nil) && !after})
-			}
-		}
-		// A post with a report is tried once,
-		// unless it was dropped as the bot stops: that one is posted after
-		// the restart, and reported then.
-		stopping := dropped && a.host.Stopping()
-		if dropped && (stopping || out.report == "") && a.again(id, out, failed == feature.Down) {
 			return
 		}
-		report := out.report != "" && !stopping
+		a.replied(p.Chat, sent)
+		if len(p.Pictures) > 0 {
+			a.guardPosted(p.Chat, sent)
+		}
+		a.rememberPosted(id, out.ops, sent)
+		a.keepEditable(id, out, sent)
+		if out.tool != "" && len(sent) > 0 {
+			// its buttons are under its last message; after a
+			// sticker or an album, that is all of its text, in a
+			// message of its own
+			after := out.sticker() && p.Text != "" && len(sent) == 2 || a.textAfter(p.Chat, p.Text, p.Pictures, sent)
+			a.keepPress(pressPost{Chat: p.Chat, Sent: sent[len(sent)-1], Tool: out.tool, Post: out.ops[0],
+				Text: p.Text, Single: len(sent) == 1 || after, Pics: (len(p.Pictures) > 0 || p.Video != nil) && !after})
+		}
 		// A DM pass offered is given by the post sent, before the next, such
 		// as a buttons op for it, so that goes under the pass; or else,
-		// maybe, by its report's answer.
-		if out.offer != nil && !dropped {
+		// maybe, by its report's answer (giveUp).
+		if out.offer != nil {
 			a.taken(id, out.offer)
-		}
-		a.sent(a.logFor(p.Chat), out, !dropped)
-		var of *offer
-		switch {
-		case out.offer == nil:
-		case !dropped:
-			a.postDone(out.offer)
-		case report:
-			of = out.offer
-		default:
 			a.postDone(out.offer)
 		}
-		if report {
-			r := ext.Report{Op: out.ops[0], Chat: id, Sent: !dropped}
-			if dropped {
-				r.Reason = ext.ReportFailed
-			}
-			a.report(r, p.Chat, out.report, of)
+		a.answered(id, true)
+		a.sent(a.logFor(p.Chat), out, true)
+		if out.report != "" {
+			a.report(ext.Report{Op: out.ops[0], Chat: id, Sent: true}, p.Chat, out.report, nil)
 		}
 		a.mailNext(id)
 	}
@@ -972,9 +936,23 @@ func (a *addon) mailLate(id string, out *outgoing) {
 	}
 }
 
-// answered notes that the network answered, to an edit, a delete or a
-// buttons op in the chat whose pseudonym is id: it is reached, and if ok
-// took it.
+// tried settles how out, an edit, a delete or a buttons op, went in the
+// chat whose pseudonym is id: ok, or failed as why says. It reports false
+// where it is made again later (again): not one the network refused, unless
+// the bot is stopping.
+func (a *addon) tried(id string, out *outgoing, ok bool, why feature.Failure) bool {
+	if !ok && (why != feature.Refused || a.host.Stopping()) && a.again(id, out, why == feature.Down) {
+		return false
+	}
+	a.answered(id, ok)
+	if !ok {
+		a.logFor(out.Chat).Warnf("addon %s: %s op failed", a.server, out.op.Op)
+	}
+	return true
+}
+
+// answered notes that the network answered in the chat whose pseudonym is
+// id: it is reached, and if ok took what was sent.
 func (a *addon) answered(id string, ok bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1004,20 +982,11 @@ func (a *addon) mailNext(id string) {
 		a.signalSettled()
 		return
 	}
-	if out := held[0]; out.buttons || out.react {
+	if out := held[0]; out.op.Op == "buttons" || out.op.Op == "react" {
 		a.mailLate(id, out)
 	} else {
 		a.retry(id, out)
 	}
-}
-
-// untaken is again for an edit, a delete or a buttons op that failed as why
-// says: one the network refused isn't made again, and false.
-func (a *addon) untaken(id string, out *outgoing, why feature.Failure) bool {
-	if why == feature.Refused && !a.host.Stopping() {
-		return false
-	}
-	return a.again(id, out, why == feature.Down || a.host.Stopping())
 }
 
 // maySend reports whether out may still go in the chat whose pseudonym is
@@ -1046,7 +1015,6 @@ func (a *addon) maySend(id string, out *outgoing, now time.Time) bool {
 func (a *addon) again(id string, out *outgoing, down bool) bool {
 	out.tries++
 	if a.host.Stopping() { // read and posted again after the restart
-		time.AfterFunc(maxDownRetry, func() { a.retry(id, out) }) // if it isn't stopping after all
 		return true
 	}
 	now := a.now()
@@ -1100,11 +1068,10 @@ func (a *addon) retry(id string, out *outgoing) {
 
 // giveUp gives up out, which waited in the chat whose pseudonym is id.
 func (a *addon) giveUp(id string, out *outgoing) {
-	if out.offer != nil {
+	if out.report != "" { // whose answer may give the DM pass offered
+		a.report(ext.Report{Op: out.ops[0], Chat: id, Reason: ext.ReportFailed}, out.Chat, out.report, out.offer)
+	} else if out.offer != nil {
 		a.postDone(out.offer)
-	}
-	if out.report != "" {
-		a.report(ext.Report{Op: out.ops[0], Chat: id, Reason: ext.ReportFailed}, out.Chat, out.report, nil)
 	}
 	a.sent(a.logFor(out.Chat), out, false)
 }
@@ -1175,13 +1142,6 @@ func (a *addon) trimPosted() {
 // or given up.
 func (a *addon) sent(log logx.L, out *outgoing, ok bool) {
 	a.mu.Lock()
-	if ok && out.edit == "" && out.del == "" && !out.buttons && !out.react { // those say so themselves (answered)
-		id := a.chatID(out.Chat)
-		delete(a.outages, id)
-		if a.trouble[id] != (trouble{}) {
-			a.trouble[id] = trouble{}
-		}
-	}
 	for _, id := range out.ops {
 		delete(a.sending, id)
 		a.remember(id)
@@ -1194,7 +1154,7 @@ func (a *addon) sent(log logx.L, out *outgoing, ok bool) {
 	}
 	a.mu.Unlock()
 	a.changed()
-	if !ok && out.report == "" && !out.typing { // with a report, the addon is told
+	if !ok && out.report == "" && len(out.ops) > 0 { // with a report, the addon is told
 		log.Warnf("addon %s: %d posts dropped: not sent after %d tries", a.server, len(out.ops), max(out.tries, 1))
 	}
 	a.signalSettled()

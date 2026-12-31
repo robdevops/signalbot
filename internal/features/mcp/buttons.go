@@ -169,15 +169,10 @@ func (a *addon) mailButtons(id string, out *outgoing) (why string) {
 		a.mailNext(id)
 	}
 	var failed feature.Failure
-	p, why := a.rebutton(out.editOp, func(done bool) {
-		if !done && a.untaken(id, out, failed) {
-			return
+	p, why := a.rebutton(out.op, func(done bool) {
+		if a.tried(id, out, done, failed) {
+			finish()
 		}
-		a.answered(id, done)
-		if !done {
-			a.logFor(out.Chat).Warnf("addon %s: a buttons op failed", a.server)
-		}
-		finish()
 	})
 	if p == nil {
 		finish()

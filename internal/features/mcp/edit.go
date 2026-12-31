@@ -143,7 +143,7 @@ func (a *addon) edit(o ext.Op) (why string) {
 	case !known && !pending:
 		return "edits of a post it can't edit"
 	}
-	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat, Text: text}, ops: []string{o.ID}, edit: o.Post})
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat, Text: text}, ops: []string{o.ID}, op: ext.Op{Op: o.Op, Post: o.Post}})
 	return ""
 }
 
@@ -156,7 +156,7 @@ func (a *addon) mailEdit(id string, out *outgoing) {
 	now := a.now()
 	log := a.logFor(out.Chat)
 	a.mu.Lock()
-	r, ok := a.editables[out.edit]
+	r, ok := a.editables[out.op.Post]
 	var text string
 	var e editable
 	if ok {
@@ -191,19 +191,16 @@ func (a *addon) mailEdit(id string, out *outgoing) {
 	var failed feature.Failure
 	a.host.Post(a.passOn(feature.Post{Chat: out.Chat, Text: text, Edit: e.sent, Clips: feature.Clips{Why: &failed}, OnSent: func(sent []int64, dropped bool) {
 		edited := !dropped && len(sent) == 1 && sent[0] == e.sent
-		if !edited && a.untaken(id, out, failed) {
+		if !a.tried(id, out, edited, failed) {
 			return
 		}
-		a.answered(id, edited)
 		if edited {
 			a.mu.Lock()
-			if r, ok := a.editables[out.edit]; ok && r.msg.sent == e.sent {
+			if r, ok := a.editables[out.op.Post]; ok && r.msg.sent == e.sent {
 				r.msg.texts[r.i] = out.Text
 				r.msg.edits++
 			}
 			a.mu.Unlock()
-		} else {
-			log.Warnf("addon %s: an edit failed", a.server)
 		}
 		a.sent(log, out, true)
 		a.mailNext(id)

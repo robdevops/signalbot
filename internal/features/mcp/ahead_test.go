@@ -612,7 +612,7 @@ func TestOutgoingBytes(t *testing.T) {
 			ext.Op{ID: "3", Op: "react", Chat: o.chat, Post: "1", Emoji: "x", Audio: junk},
 			ext.Op{ID: "4", Op: "buttons", Chat: o.chat, Post: "1", Audio: junk, Buttons: [][]ext.Button{{{Label: strings.Repeat("A", 1<<20)}}}})
 		for _, out := range o.waiting[o.chat] {
-			if out.editOp.Audio != nil {
+			if out.op.Audio != nil {
 				t.Errorf("%v keeps its audio", out.ops)
 			}
 		}

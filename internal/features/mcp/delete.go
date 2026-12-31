@@ -30,7 +30,7 @@ func (a *addon) delete(o ext.Op) (why string) {
 	case a.host == nil || !a.host.Net(chat).Caps.Delete:
 		return "deletes where the network can't"
 	}
-	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat}, ops: []string{o.ID}, del: o.Post})
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat}, ops: []string{o.ID}, op: ext.Op{Op: o.Op, Post: o.Post}})
 	return ""
 }
 
@@ -40,7 +40,7 @@ func (a *addon) delete(o ext.Op) (why string) {
 // The chat's next post is mailed after it.
 func (a *addon) mailDelete(id string, out *outgoing) {
 	a.mu.Lock()
-	p, ok := a.posted[out.del]
+	p, ok := a.posted[out.op.Post]
 	ok = ok && p.Chat == id && p.Alone && a.now().Before(p.Expires)
 	a.mu.Unlock()
 	if !ok {
@@ -51,17 +51,14 @@ func (a *addon) mailDelete(id string, out *outgoing) {
 	}
 	a.host.Go(func(ctx context.Context) {
 		gone, why := a.host.Delete(ctx, out.Chat, p.Sent)
-		if !gone && a.untaken(id, out, why) {
+		if !a.tried(id, out, gone, why) {
 			return
 		}
-		a.answered(id, gone)
 		if gone {
 			a.mu.Lock()
-			delete(a.posted, out.del)
-			delete(a.editables, out.del)
+			delete(a.posted, out.op.Post)
+			delete(a.editables, out.op.Post)
 			a.mu.Unlock()
-		} else {
-			a.logFor(out.Chat).Warnf("addon %s: a delete failed", a.server)
 		}
 		a.sent(a.logFor(out.Chat), out, true)
 		a.mailNext(id)
