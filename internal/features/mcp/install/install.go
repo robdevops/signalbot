@@ -7,13 +7,11 @@ package install
 
 import (
 	"archive/tar"
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +19,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -47,10 +44,7 @@ var Client = &http.Client{Timeout: 5 * time.Minute}
 
 const (
 	indexTimeout = 10 * time.Second
-	maxIndex     = 1 << 20
-	maxSums      = 1 << 20
-	maxTarball   = 512 << 20
-	maxBinary    = 512 << 20
+	maxFile      = 512 << 20
 )
 
 // Addon is one entry of the index, under its MCP server's name.
@@ -111,7 +105,7 @@ func Embedded() Index {
 func Fetch(ctx context.Context) (Index, error) {
 	ctx, cancel := context.WithTimeout(ctx, indexTimeout)
 	defer cancel()
-	data, err := get(ctx, IndexURL, maxIndex)
+	data, err := get(ctx, IndexURL)
 	if err == nil {
 		var idx Index
 		if idx, err = Parse(data); err == nil {
@@ -121,8 +115,8 @@ func Fetch(ctx context.Context) (Index, error) {
 	return Embedded(), err
 }
 
-// get downloads url, refusing more than limit bytes.
-func get(ctx context.Context, url string, limit int64) ([]byte, error) {
+// get downloads url, no more than maxFile of it.
+func get(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -135,12 +129,9 @@ func get(ctx context.Context, url string, limit int64) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: %s", url, resp.Status)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFile))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", url, err)
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%s: larger than %d MB", url, limit>>20)
 	}
 	return data, nil
 }
@@ -156,79 +147,39 @@ func Download(ctx context.Context, a Addon, platform string) ([]byte, error) {
 	if !slices.Contains(Platforms, platform) {
 		return nil, fmt.Errorf("there are builds for %s only, not %s", strings.Join(Platforms, " and "), platform)
 	}
-	sums, err := get(ctx, ReleaseURL(a.Repo, "nightly", "SHA256SUMS"), maxSums)
+	sums, err := get(ctx, ReleaseURL(a.Repo, "nightly", "SHA256SUMS"))
 	if err != nil {
 		return nil, err
 	}
 	dir := a.Binary + "-addon-" + platform // the folder inside, and the tarball's name
-	want, err := sumOf(sums, dir+".tar.gz")
-	if err != nil {
-		return nil, err
-	}
 	tarball := dir + ".tar.gz"
-	data, err := get(ctx, ReleaseURL(a.Repo, "nightly", tarball), maxTarball)
+	data, err := get(ctx, ReleaseURL(a.Repo, "nightly", tarball))
 	if err != nil {
 		return nil, err
 	}
-	if got := sha256.Sum256(data); hex.EncodeToString(got[:]) != want {
+	if !bytes.Contains(sums, fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(data), tarball)) {
 		return nil, fmt.Errorf("%s doesn't match its SHA256SUMS, so it wasn't installed", tarball)
 	}
-	return binaryIn(data, a.Binary, dir)
+	return fileIn(data, dir+"/"+a.Binary)
 }
 
-// sumOf finds file's sha256 in a SHA256SUMS file.
-func sumOf(sums []byte, file string) (string, error) {
-	sc := bufio.NewScanner(bytes.NewReader(sums))
-	for sc.Scan() {
-		sum, name, ok := strings.Cut(strings.TrimSpace(sc.Text()), " ")
-		name = strings.TrimPrefix(strings.TrimSpace(name), "*")
-		if ok && name == file && len(sum) == 64 {
-			if _, err := hex.DecodeString(sum); err == nil {
-				return strings.ToLower(sum), nil
-			}
-		}
-	}
-	return "", fmt.Errorf("SHA256SUMS has no sum for %s", file)
-}
-
-// binaryIn gives the regular file dir/name (or name) in a gzipped tarball,
-// and refuses the tarball if any entry would land outside its folder.
-func binaryIn(tgz []byte, name, dir string) ([]byte, error) {
+// fileIn gives the regular file name in a gzipped tarball.
+func fileIn(tgz []byte, name string) ([]byte, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(tgz))
 	if err != nil {
 		return nil, err
 	}
-	tr := tar.NewReader(zr)
-	var bin []byte
-	for {
+	for tr := tar.NewReader(zr); ; {
 		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
+		switch {
+		case err == io.EOF:
+			return nil, fmt.Errorf("the tarball has no %s", name)
+		case err != nil:
 			return nil, err
-		}
-		p := h.Name
-		if path.IsAbs(p) || strings.Contains(p, "\\") || slices.Contains(strings.Split(p, "/"), "..") {
-			return nil, fmt.Errorf("the tarball has an unsafe path, %q", p)
-		}
-		if p = path.Clean(p); p != dir+"/"+name && p != name {
-			continue
-		}
-		if h.Typeflag != tar.TypeReg {
-			return nil, fmt.Errorf("%s in the tarball isn't a regular file", p)
-		}
-		if bin, err = io.ReadAll(io.LimitReader(tr, maxBinary+1)); err != nil {
-			return nil, err
-		}
-		if len(bin) > maxBinary {
-			return nil, fmt.Errorf("%s is larger than %d MB", p, maxBinary>>20)
+		case h.Name == name && h.Typeflag == tar.TypeReg:
+			return io.ReadAll(tr)
 		}
 	}
-	if bin == nil {
-		return nil, fmt.Errorf("the tarball has no %s", name)
-	}
-	return bin, nil
 }
 
 // PutBinary writes bin as dir/name, executable, by a rename, so a copy

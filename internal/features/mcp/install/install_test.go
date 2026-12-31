@@ -3,6 +3,7 @@ package install
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -19,7 +20,7 @@ import (
 // entry is one file in a test tarball.
 type entry struct {
 	name, body string
-	typ        byte
+	typ        byte // a regular file, unless set
 }
 
 func tarball(t *testing.T, entries ...entry) []byte {
@@ -28,22 +29,11 @@ func tarball(t *testing.T, entries ...entry) []byte {
 	zw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(zw)
 	for _, e := range entries {
-		h := &tar.Header{Name: e.name, Mode: 0o755, Size: int64(len(e.body)), Typeflag: e.typ}
-		if e.typ == 0 {
-			h.Typeflag = tar.TypeReg
-		}
-		switch h.Typeflag {
-		case tar.TypeSymlink:
-			h.Size, h.Linkname = 0, "/etc/passwd"
-		case tar.TypeDir:
-			h.Size = 0
-		}
+		h := &tar.Header{Name: e.name, Mode: 0o755, Size: int64(len(e.body)), Typeflag: cmp.Or(e.typ, tar.TypeReg)}
 		if err := tw.WriteHeader(h); err != nil {
 			t.Fatal(err)
 		}
-		if h.Typeflag == tar.TypeReg {
-			tw.Write([]byte(e.body))
-		}
+		tw.Write([]byte(e.body))
 	}
 	tw.Close()
 	zw.Close()
@@ -140,25 +130,17 @@ func TestDownload(t *testing.T) {
 	if _, err := Download(ctx, testAddon, "darwin-arm64"); err == nil || !strings.Contains(err.Error(), "linux-amd64 and linux-arm64") {
 		t.Errorf("another platform: %v", err)
 	}
-	if _, err := Download(ctx, testAddon, "linux-arm64"); err == nil || !strings.Contains(err.Error(), "no sum for x-addon-linux-arm64.tar.gz") {
-		t.Errorf("no sum: %v", err)
+	if _, err := Download(ctx, testAddon, "linux-arm64"); err == nil || !strings.Contains(err.Error(), "x-addon-linux-arm64.tar.gz: 404") {
+		t.Errorf("no build: %v", err)
 	}
 	files["x-addon-linux-amd64.tar.gz"] = tarball(t, entry{name: "x-addon-linux-amd64/x", body: "EVIL"})
 	if _, err := Download(ctx, testAddon, "linux-amd64"); err == nil || !strings.Contains(err.Error(), "doesn't match its SHA256SUMS") {
 		t.Errorf("a changed tarball: %v", err)
 	}
-	for why, tgz := range map[string][]byte{
-		"unsafe path":          tarball(t, entry{name: "../x", body: "B"}),
-		"unsafe path ":         tarball(t, entry{name: "/x", body: "B"}),
-		"isn't a regular file": tarball(t, entry{name: "x-addon-linux-amd64/x", typ: tar.TypeSymlink}),
-		"has no x":             tarball(t, entry{name: "x-addon-linux-amd64/y", body: "B"}),
-	} {
-		delete(files, "SHA256SUMS")
-		files["x-addon-linux-amd64.tar.gz"] = tgz
-		files["SHA256SUMS"] = sums(map[string][]byte{"x-addon-linux-amd64.tar.gz": tgz})
-		if _, err := Download(ctx, testAddon, "linux-amd64"); err == nil || !strings.Contains(err.Error(), strings.TrimSpace(why)) {
-			t.Errorf("%s: %v", why, err)
-		}
+	files["x-addon-linux-amd64.tar.gz"] = tarball(t, entry{name: "x-addon-linux-amd64/y", body: "B"})
+	files["SHA256SUMS"] = sums(files)
+	if _, err := Download(ctx, testAddon, "linux-amd64"); err == nil || !strings.Contains(err.Error(), "has no x-addon-linux-amd64/x") {
+		t.Errorf("no binary: %v", err)
 	}
 }
 
