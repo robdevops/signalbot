@@ -138,7 +138,7 @@ func (c *Client) do(ctx context.Context, method, path, ctype string, body []byte
 		if wait, err = c.attempt(ctx, method, path, ctype, body, out); wait == 0 {
 			return err
 		}
-		if d, ok := ctx.Deadline(); ok && time.Until(d) < wait || !sleep(ctx, wait) {
+		if d, ok := ctx.Deadline(); ok && time.Until(d) < wait || !httpx.Sleep(ctx, wait) {
 			return err
 		}
 	}
@@ -274,16 +274,6 @@ func (c *Client) Owns(chat feature.Chat) bool {
 		return strings.HasPrefix(chat.GroupID, prefix)
 	}
 	return strings.HasPrefix(chat.User, prefix)
-}
-
-// sleep waits d, and reports false if ctx ended first.
-func sleep(ctx context.Context, d time.Duration) bool {
-	select {
-	case <-ctx.Done():
-		return false
-	case <-time.After(d):
-		return true
-	}
 }
 
 // snowflake is a Discord ID as a number, or 0 if it isn't one.

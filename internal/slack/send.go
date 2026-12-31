@@ -609,7 +609,7 @@ func (c *Client) shareGallery(channel, thread string, pics []feature.Picture, te
 				return s[0].TS, nil
 			}
 		}
-		if !sleep(ctx, c.settle) {
+		if !httpx.Sleep(ctx, c.settle) {
 			break
 		}
 	}

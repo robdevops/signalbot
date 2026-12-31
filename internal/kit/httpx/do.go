@@ -1,10 +1,12 @@
 package httpx
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptrace"
 	"sync/atomic"
+	"time"
 )
 
 // Failed is a request Do got no answer to.
@@ -46,4 +48,14 @@ func Do(c *http.Client, req *http.Request, readable func(error) error) (*http.Re
 		return nil, &Failed{Err: readable(err), NoConn: dialing.Load() && !sent.Load(), Unsent: !sent.Load()}
 	}
 	return resp, nil
+}
+
+// Sleep waits d, and reports false if ctx ended first.
+func Sleep(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
 }

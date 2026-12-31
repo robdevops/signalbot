@@ -237,7 +237,7 @@ func (c *Client) post(ctx context.Context, method, token, ctype string, body []b
 			return err
 		}
 		wait := time.Duration(ae.RetryAfter) * time.Second
-		if d, ok := ctx.Deadline(); ok && time.Until(d) < wait || !sleep(ctx, wait) {
+		if d, ok := ctx.Deadline(); ok && time.Until(d) < wait || !httpx.Sleep(ctx, wait) {
 			return err
 		}
 	}
@@ -384,7 +384,7 @@ func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
 			backoff = min(2*backoff, 32*time.Second)
 			log.Warnf("auth.test failed: %v; retrying in %s", err, wait)
 		}
-		if !sleep(ctx, wait) {
+		if !httpx.Sleep(ctx, wait) {
 			return
 		}
 	}
@@ -414,7 +414,7 @@ func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
 			backoff = min(2*backoff, 32*time.Second)
 			log.Warnf("connection lost: %v; reconnecting in %s", err, wait)
 		}
-		if !sleep(ctx, wait) {
+		if !httpx.Sleep(ctx, wait) {
 			return
 		}
 	}
@@ -569,16 +569,6 @@ func (c *Client) read(ctx context.Context, conn *ws.Conn, handle func(bot.Receiv
 		if c.test != nil && c.test.Handled != nil {
 			c.test.Handled()
 		}
-	}
-}
-
-// sleep waits d, and reports false if ctx ended first.
-func sleep(ctx context.Context, d time.Duration) bool {
-	select {
-	case <-ctx.Done():
-		return false
-	case <-time.After(d):
-		return true
 	}
 }
 

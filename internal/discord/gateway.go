@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/robdevops/signalbot/internal/bot"
+	"github.com/robdevops/signalbot/internal/kit/httpx"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 	"github.com/robdevops/signalbot/internal/kit/ws"
 )
@@ -90,7 +91,7 @@ func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
 		case errors.As(err, &r):
 			log.Errorf("%s; trying again in %s", r.msg, c.fatal)
 			wait = c.fatal
-			if !sleep(ctx, wait) {
+			if !httpx.Sleep(ctx, wait) {
 				return
 			}
 			continue
@@ -100,7 +101,7 @@ func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
 			backoff = min(2*backoff, 32*time.Second)
 		}
 		log.Warnf("connection lost: %v; reconnecting in %s", err, wait.Round(time.Millisecond))
-		if !sleep(ctx, wait) {
+		if !httpx.Sleep(ctx, wait) {
 			return
 		}
 	}

@@ -290,7 +290,7 @@ func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
 	for ctx.Err() == nil && c.selfID() == "" {
 		if err := c.hello(ctx); err != nil {
 			log.Warnf("getMe failed: %v; retrying in %s", err, backoff)
-			if !sleep(ctx, backoff) {
+			if !httpx.Sleep(ctx, backoff) {
 				return
 			}
 			backoff = min(2*backoff, 32*time.Second)
@@ -324,7 +324,7 @@ func (c *Client) Run(ctx context.Context, handle func(bot.Received)) {
 				backoff = min(2*backoff, 32*time.Second)
 			}
 			log.Warnf("getUpdates failed: %v; retrying in %s", err, wait)
-			if !sleep(ctx, wait) {
+			if !httpx.Sleep(ctx, wait) {
 				return
 			}
 			continue
@@ -467,7 +467,7 @@ func (c *Client) sendingAgain(ctx context.Context, waits []time.Duration, from s
 	return c.retrying(ctx, from, move, func() error {
 		err := send()
 		for _, wait := range waits {
-			if !httpx.Unsent(err) || !fits(ctx, wait) || !sleep(ctx, wait) {
+			if !httpx.Unsent(err) || !fits(ctx, wait) || !httpx.Sleep(ctx, wait) {
 				break
 			}
 			err = send()
@@ -505,7 +505,7 @@ func (c *Client) retrying(ctx context.Context, from string, move func(chatID str
 			if !fits(ctx, wait) {
 				return err
 			}
-			if !sleep(ctx, wait) {
+			if !httpx.Sleep(ctx, wait) {
 				return err
 			}
 		default:
@@ -527,14 +527,4 @@ func notIn(ae *apiError) bool {
 func fits(ctx context.Context, d time.Duration) bool {
 	end, ok := ctx.Deadline()
 	return !ok || time.Until(end) >= d
-}
-
-// sleep waits d, and reports false if ctx ended first.
-func sleep(ctx context.Context, d time.Duration) bool {
-	select {
-	case <-ctx.Done():
-		return false
-	case <-time.After(d):
-		return true
-	}
 }
