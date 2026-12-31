@@ -148,3 +148,55 @@ func FindAt(rs []rune, known map[string]string) []Span {
 	}
 	return out
 }
+
+// StripAt is s without each "@name" of names, its white space single, and
+// whether there was one; without one, s is as it was.
+func StripAt(s string, names ...string) (string, bool) {
+	known := map[string]string{}
+	for _, n := range names {
+		known[n] = ""
+	}
+	rs := []rune(s)
+	found := FindAt(rs, known)
+	if len(found) == 0 {
+		return s, false
+	}
+	var b strings.Builder
+	pos := 0
+	for _, sp := range found {
+		b.WriteString(string(rs[pos:sp.Start]))
+		pos = sp.End
+	}
+	b.WriteString(string(rs[pos:]))
+	return strings.Join(strings.Fields(b.String()), " "), true
+}
+
+// Redact replaces each of names of two letters or more in s with
+// "redacted", as a whole word ignoring capitals, longest first. It sorts
+// names.
+func Redact(s string, names []string) string {
+	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
+	for _, n := range names {
+		if utf8.RuneCountInString(n) >= 2 {
+			s = redactWord(s, n)
+		}
+	}
+	return s
+}
+
+// redactWord replaces each whole-word w in s, ignoring capitals.
+func redactWord(s, w string) string {
+	var b strings.Builder
+	rs, ws := []rune(s), []rune(w)
+	for i := 0; i < len(rs); {
+		if i+len(ws) <= len(rs) && strings.EqualFold(string(rs[i:i+len(ws)]), w) &&
+			(i == 0 || !WordRune(rs[i-1])) && (i+len(ws) == len(rs) || !WordRune(rs[i+len(ws)])) {
+			b.WriteString("redacted")
+			i += len(ws)
+			continue
+		}
+		b.WriteRune(rs[i])
+		i++
+	}
+	return b.String()
+}

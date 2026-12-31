@@ -80,6 +80,21 @@ func TestFindAt(t *testing.T) {
 	}
 }
 
+func TestStripAt(t *testing.T) {
+	for in, want := range map[string]string{"hi @Bot  you": "hi you", "@bot, @the_bot go": ", go", "no  x@bot @bots": "no  x@bot @bots"} {
+		if got, ok := StripAt(in, "", "Bot", "the_bot"); got != want || ok != (got != in) {
+			t.Errorf("StripAt(%q) = %q, %v", in, got, ok)
+		}
+	}
+}
+
+func TestRedact(t *testing.T) {
+	in, want := "ann's x: Ann.B, Anna", "redacted's x: redacted, Anna"
+	if got := Redact(in, []string{"x", "Ann", "ann.b"}); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func texts(ps []Text) []string {
 	var out []string
 	for _, p := range ps {

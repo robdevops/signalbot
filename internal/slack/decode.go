@@ -709,17 +709,7 @@ func (c *Client) Delivered(ctx context.Context, msg feature.Message) (bot.Ready,
 		}
 		r.Members = c.members(ctx, channel)
 	}
-	rs := []rune(msg.Text)
-	if sp := mdstyle.FindAt(rs, map[string]string{c.handleOf(): "", c.BotName(): ""}); len(sp) > 0 {
-		var b strings.Builder
-		pos := 0
-		for _, s := range sp {
-			b.WriteString(string(rs[pos:s.Start]))
-			pos = s.End
-		}
-		b.WriteString(string(rs[pos:]))
-		msg.Text, r.Mentioned = strings.Join(strings.Fields(b.String()), " "), true
-	}
+	msg.Text, r.Mentioned = mdstyle.StripAt(msg.Text, c.handleOf(), c.BotName())
 	r.Message = msg
 	return r, true
 }
@@ -895,30 +885,7 @@ func (c *Client) Redact(s string) string {
 		names = append(names, h)
 	}
 	c.mu.Unlock()
-	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
-	for _, n := range names {
-		if len([]rune(n)) >= 2 {
-			s = redactWord(s, n)
-		}
-	}
-	return slackID.ReplaceAllString(s, "redacted")
-}
-
-// redactWord replaces each whole-word w in s, ignoring capitals.
-func redactWord(s, w string) string {
-	var b strings.Builder
-	rs, ws := []rune(s), []rune(w)
-	for i := 0; i < len(rs); {
-		if i+len(ws) <= len(rs) && strings.EqualFold(string(rs[i:i+len(ws)]), w) &&
-			(i == 0 || !mdstyle.WordRune(rs[i-1])) && (i+len(ws) == len(rs) || !mdstyle.WordRune(rs[i+len(ws)])) {
-			b.WriteString("redacted")
-			i += len(ws)
-			continue
-		}
-		b.WriteRune(rs[i])
-		i++
-	}
-	return b.String()
+	return slackID.ReplaceAllString(mdstyle.Redact(s, names), "redacted")
 }
 
 // Media fetches msg.Media[i] by its file ID: files.info, then a download
