@@ -63,6 +63,7 @@ Tests in `internal/arch` enforce these:
 
 - **Imports:** only the main package, at the module root, imports features and the networks (`internal/signal`, `internal/telegram`, `internal/discord`, `internal/slack`); a feature imports only `internal/feature`, `internal/kit` and its own packages; a network imports only `internal/feature`, kit, `internal/config` and `internal/bot` (network to core, never the reverse); `internal/config` and kit import no other internal package; a feature may also import `addon`, and `addon` imports only the standard library, since every addon builds it.
 - **No feature names in the core:** the core's source mentions no feature name or feature-only word (chart, MCP, group context, `/intro`, `/schedule`, …).
+- **Few ports:** the methods of `feature.Host` and `bot.Network`, and the number of optional interfaces beside `Network`, don't grow.
 - **Docs:** every setting read, the core's or a feature's (`h.Env("NAME", …)`), is in the table in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 And by convention:

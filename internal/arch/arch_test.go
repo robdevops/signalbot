@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -13,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/robdevops/signalbot/internal/arch"
+	"github.com/robdevops/signalbot/internal/bot"
+	"github.com/robdevops/signalbot/internal/feature"
 )
 
 const (
@@ -114,6 +117,41 @@ func TestNoFeatureWordsInTheCore(t *testing.T) {
 	}
 	if w := featureWords.FindString("make_pie_chart, mcp, web search, Vision, /schedule"); w == "" {
 		t.Error("the pattern finds nothing")
+	}
+}
+
+// The ports stay few: these are the most methods and interfaces there may
+// be, lowered when one goes.
+func TestPortsStayFew(t *testing.T) {
+	optional := 0
+	for _, p := range goFiles(t) {
+		if path.Dir(p) != "internal/bot" || strings.HasSuffix(p, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), root+"/"+p, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if s, ok := n.(*ast.TypeSpec); ok && s.Name.Name != "Network" && s.Name.Name != "Received" {
+				if _, ok := s.Type.(*ast.InterfaceType); ok {
+					optional++
+				}
+			}
+			return true
+		})
+	}
+	for _, c := range []struct {
+		what     string
+		got, max int
+	}{
+		{"methods of feature.Host", reflect.TypeFor[feature.Host]().NumMethod(), 37},
+		{"methods of bot.Network", reflect.TypeFor[bot.Network]().NumMethod(), 17},
+		{"optional network interfaces in internal/bot", optional, 12},
+	} {
+		if c.got > c.max {
+			t.Errorf("%d %s, at most %d: make a port more generic, or let the feature do more of the work", c.got, c.what, c.max)
+		}
 	}
 }
 

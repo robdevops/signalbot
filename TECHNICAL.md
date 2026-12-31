@@ -9,8 +9,9 @@ Go, the standard library plus `golang.org/x/image` (for chart text, with the bun
 - **A core written from a spec.** It is lightweight, scales with load, and handles many chats concurrently. With no features it still answers messages (below).
 - **Features bolted on.** Each feature is a package that registers on the core's ports (`internal/feature`). `features.go` lists them, one line each.
 - **The core never mirrors a feature.** Delete any feature and the core doesn't change. If a feature can't be built on the ports, either a port becomes more generic (and stays tied to its stage), or the feature takes on more of the work. A feature-shaped field in the core is never the answer.
+- **Few ports.** Their numbers are held by a test in `internal/arch`. Nothing is added to the addon interface (`addon`) until at least two addons need it.
 - **Plain Go, no ceremony.** Concrete types and structs. An interface only where there are two real implementations, or a test needs a fake. Each type defined once and used everywhere. Many inputs go in a typed struct, never a map or a long list of positional arguments. No wrappers or adapters that only pass calls through.
-- **Scope.** Signal only, kept out of the core behind a small interface ([Layout](#layout)), so the core doesn't preclude other chat networks. The model is any chat completions API in OpenAI's format, OpenRouter's by default, or none at all.
+- **Scope.** Four networks, Signal, Telegram, Discord and Slack, kept out of the core behind a small interface ([Layout](#layout)), so the core doesn't preclude others. The model is any chat completions API in OpenAI's format, OpenRouter's by default, or none at all.
 
 ## The core
 
@@ -358,6 +359,7 @@ Enforced by tests in `internal/arch`:
 
 - **Imports:** only the main package, at the module root, imports features and `internal/signal`; a feature imports only `internal/feature`, `internal/kit` and its own packages; `internal/signal` imports only `internal/feature`, kit, `internal/config` (for `config.Test`) and `internal/bot` (for `Received`), so no core package imports it and no feature imports bot; `internal/feature` imports only kit; `internal/config` and kit import no other internal package, so neither imports the core.
 - **No feature names in the core:** the core's source mentions no feature name or feature-only word (chart, pie, MCP, group context, web search, vision, `/intro`, `/schedule`).
+- **Few ports:** the methods of `feature.Host` and `bot.Network`, and the number of optional interfaces beside `Network`, don't grow.
 - **Docs:** every setting read, the core's or a feature's (`h.Env("NAME", …)`), is in the table in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - **Saving:** no feature writes a file itself (`os.WriteFile`, `os.Create`, `os.Rename`, `os.Remove` and the like, `kit/fsx`, `kit/state`): it saves through `Host.Store`, so every file the bot writes is a named document in the state directory.
 
