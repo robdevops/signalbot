@@ -1235,6 +1235,9 @@ func TestPlainFallback(t *testing.T) {
 			t.Errorf("%q: not silent", text)
 		}
 	}
+	if got := h.Message(ctx, feature.Message{Chat: feature.Chat{GroupID: "g"}, Sender: "alice", Text: "/AAPL", Timestamp: 1}); !got.IsZero() {
+		t.Errorf("not addressed: %+v", got)
+	}
 	if got := say("/zzz"); !got.IsZero() {
 		t.Errorf("nothing for a word isn't left to the model: %+v", got)
 	}

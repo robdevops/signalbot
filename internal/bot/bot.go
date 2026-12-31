@@ -421,8 +421,8 @@ func abandon(rs []Received) {
 // message a DM pass let in (to the pass's hooks alone), and one that
 // waited for the bot's ID and was not addressed after all. A panic loses
 // only the message or turn that caused it, and nothing new starts once
-// shutdown begins; a post left waiting then, or a hook's answer not yet
-// sent, is told it was dropped.
+// shutdown begins; a hook's answer not yet sent then is told it was
+// dropped.
 func (b *Bot) work(rs []Received) {
 	if len(rs) == 0 {
 		return

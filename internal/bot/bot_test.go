@@ -475,10 +475,13 @@ func TestShutdownDropsAnswer(t *testing.T) {
 	stopped := make(chan struct{})
 	h := start(t, options{features: func(b *Bot) {
 		b.Command(feature.Command{Name: "ping"}, func(context.Context, feature.Message, string) feature.Action {
+			silent := feature.Post{Chat: feature.Chat{User: aliceID}, Text: "late", OnSent: func([]int64, bool) { t.Error("a post the stop caught was told") }}
+			b.Post(silent)
 			go func() { defer close(stopped); b.Shutdown(5 * time.Second) }()
 			for !b.closing.Load() {
 				time.Sleep(time.Millisecond)
 			}
+			b.Post(silent)
 			return feature.Action{Answer: "pong", OnSent: func(_ []int64, dropped bool) { outcomes <- dropped }}
 		})
 	}})
