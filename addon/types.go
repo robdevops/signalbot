@@ -397,7 +397,7 @@ type Op struct {
 	// in memory only: after a restart an edit of an earlier post is
 	// refused. A post with buttons is edited by a buttons op with Text
 	// instead. An edit that can't be done is dropped, never sent as a new
-	// message; with Report, its report says so.
+	// message.
 	//
 	// A delete op deletes the message of the addon's earlier post op Post in
 	// Chat, once the addon's posts read before it have gone: offer it only
@@ -468,8 +468,6 @@ type Op struct {
 	// another chat, or say something else when it didn't. A post with a
 	// report is tried once, never again later, and never merged with
 	// another post. Send it only to a bot whose Capability has Reports.
-	// Or an edit op's: called once the edit has been made, or won't be,
-	// as a post's is (Sent is then whether the message was edited).
 	Report string `json:"report,omitempty"`
 	// Timer is a timer op's: the timer in seconds, from an hour to 4 weeks.
 	Timer int64 `json:"timer,omitempty"`
@@ -487,15 +485,14 @@ type Op struct {
 	NoKeyboard bool     `json:"noKeyboard,omitempty"`
 }
 
-// Report is the arguments of a post's Report tool, or an edit op's: the
-// op's ID, its chat, and whether it was sent (an edit: made). When it wasn't, Reason says why:
-// ReportRefused or ReportFailed; treat any other as not sent. A report
-// call has no context in its _meta, since no one did anything; its
+// Report is the arguments of a post's Report tool: the op's ID, its chat,
+// and whether it was sent. When it wasn't, Reason says why: ReportRefused
+// or ReportFailed; treat any other as not sent. A report call has no context in its _meta, since no one did anything; its
 // result may start a watch in Chat when Sent (ResultMeta.Watch), may say,
 // when a DM failed, that the addon offered the DM link instead
 // (ResultMeta.LinkOffered), and is otherwise ignored.
 type Report struct {
-	Op string `json:"op"` // the post op's ID, or the edit op's
+	Op string `json:"op"` // the post op's ID
 	// Chat is c_…, the post's chat: always there when Sent; absent on a
 	// refused post whose chat isn't a pseudonym at all, such as a typo.
 	Chat   string `json:"chat,omitempty"`
@@ -506,9 +503,7 @@ type Report struct {
 // Report reasons.
 const (
 	// ReportRefused: the bot wouldn't send it, such as with no post
-	// permission, no lease on its chat, over the rate, or empty; or
-	// wouldn't make an edit, such as of a post it doesn't remember, or
-	// past the network's edit limits.
+	// permission, no lease on its chat, over the rate, or empty.
 	ReportRefused = "refused"
 	// ReportFailed: the network didn't take it, such as a first DM to
 	// someone it won't let the bot message (on Telegram, someone who never

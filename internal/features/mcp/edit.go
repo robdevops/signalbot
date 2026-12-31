@@ -121,10 +121,6 @@ func (a *addon) changeable(o ext.Op, now time.Time) (feature.Chat, bool) {
 // the addon's posts there read before it, and made when its turn comes
 // (mailEdit). It returns why it was dropped, if it was.
 func (a *addon) edit(o ext.Op) (why string) {
-	reports := o.Report != "" && a.only[o.Report]
-	if o.Report != "" && !reports {
-		return "edits with a report that isn't one of its tools for the bot alone"
-	}
 	now := a.now()
 	a.mu.Lock()
 	chat, leased := a.changeable(o, now)
@@ -137,36 +133,25 @@ func (a *addon) edit(o ext.Op) (why string) {
 	}
 	switch {
 	case !a.cfg.Post:
-		why = "edits not allowed: they need post"
+		return "edits not allowed: they need post"
 	case !leased || !a.allows(chat):
-		why = "for a chat without a lease"
+		return "for a chat without a lease"
 	case o.Post == "":
-		why = "malformed edits"
+		return "malformed edits"
 	case text == "":
-		why = "empty edits"
+		return "empty edits"
 	case !known && !pending:
-		why = "edits of a post it can't edit"
+		return "edits of a post it can't edit"
 	}
-	if why != "" {
-		if reports {
-			r := ext.Report{Op: o.ID, Reason: ext.ReportRefused}
-			if chatPseudonym.MatchString(o.Chat) {
-				r.Chat = o.Chat
-			}
-			a.report(r, chat, o.Report, nil)
-		}
-		return why
-	}
-	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat, Text: text}, ops: []string{o.ID}, edit: o.Post, report: o.Report})
+	a.send(o.Chat, &outgoing{Post: feature.Post{Chat: chat, Text: text}, ops: []string{o.ID}, edit: o.Post})
 	return ""
 }
 
 // mailEdit makes the edit out, in its turn in the chat whose pseudonym is
 // id: the post's message edited in place, with its new text, if the
 // network can, within its limits, and the text fits in one message;
-// otherwise it is dropped, never sent anew. Its report, if any, says
-// which. One the network couldn't be reached for is made later, as a post
-// is (again). The chat's next post is mailed after it.
+// otherwise it is dropped, never sent anew. One the network couldn't be
+// reached for is made later, as a post is (again). The chat's next post is mailed after it.
 func (a *addon) mailEdit(id string, out *outgoing) {
 	now := a.now()
 	log := a.logFor(out.Chat)
@@ -197,26 +182,10 @@ func (a *addon) mailEdit(id string, out *outgoing) {
 	case !fitsOne(net, text):
 		why = "an edit too long for one message"
 	}
-	finish := func(edited, failed bool) {
-		if edited || failed {
-			a.answered(id, edited)
-		}
-		if out.report != "" {
-			rep := ext.Report{Op: out.ops[0], Chat: id, Sent: edited}
-			switch {
-			case failed:
-				rep.Reason = ext.ReportFailed
-			case !edited:
-				rep.Reason = ext.ReportRefused
-			}
-			a.report(rep, out.Chat, out.report, nil)
-		}
-		a.sent(log, out, true)
-		a.mailNext(id)
-	}
 	if why != "" {
 		log.Warnf("addon %s: dropped 1 op: %s", a.server, why)
-		finish(false, false)
+		a.sent(log, out, true)
+		a.mailNext(id)
 		return
 	}
 	var failed feature.Failure
@@ -225,6 +194,7 @@ func (a *addon) mailEdit(id string, out *outgoing) {
 		if !edited && a.untaken(id, out, failed) {
 			return
 		}
+		a.answered(id, edited)
 		if edited {
 			a.mu.Lock()
 			if r, ok := a.editables[out.edit]; ok && r.msg.sent == e.sent {
@@ -235,7 +205,8 @@ func (a *addon) mailEdit(id string, out *outgoing) {
 		} else {
 			log.Warnf("addon %s: an edit failed", a.server)
 		}
-		finish(edited, !edited)
+		a.sent(log, out, true)
+		a.mailNext(id)
 	}}))
 }
 

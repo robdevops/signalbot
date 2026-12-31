@@ -109,15 +109,9 @@ func TestEditOpInLine(t *testing.T) {
 	}
 }
 
-// An edit that can't be made is dropped, never sent as a new message,
-// and its report says why; one made is reported as sent.
+// An edit that can't be made is dropped, never sent as a new message.
 func TestEditOpRefused(t *testing.T) {
-	c := &pressConn{result: `{"content":[]}`}
-	a, calls := reportAddon(t, c)
-	h := a.host.(*featuretest.Host)
-	h.Bot.Caps = feature.Caps{Edit: true, EditLimit: 2, Text: 40}
-	a.lease(inA)
-	chat := a.chatID(inA)
+	a, h, chat := editAddon(feature.Caps{Edit: true, EditLimit: 2, Text: 40})
 	if why := a.apply(ext.Op{ID: "d1", Op: "post", Chat: chat, Text: "Draft"}); why != "" {
 		t.Fatal(why)
 	}
@@ -128,52 +122,32 @@ func TestEditOpRefused(t *testing.T) {
 	h.Posts()[1].OnSent([]int64{101}, false)
 
 	// Refused before it is queued: an unknown post, another chat's, one
-	// with a picture, an empty edit; and a report tool not for the bot
-	// alone drops it with no report.
+	// with a picture, an empty edit.
 	for _, o := range []ext.Op{
-		{ID: "x1", Post: "nope", Chat: chat, Text: "hi", Report: "press"},
+		{ID: "x1", Post: "nope", Chat: chat, Text: "hi"},
 		{ID: "x5", Post: "pic", Chat: chat, Text: "hi"},
 		{ID: "x2", Post: "d1", Chat: a.chatID(inB), Text: "hi"},
 		{ID: "x3", Post: "d1", Chat: chat, Text: "  "},
-		{ID: "x4", Post: "d1", Chat: chat, Text: "hi", Report: "both"},
 	} {
 		o.Op = "edit"
 		if why := a.apply(o); why == "" || len(h.Posts()) != 2 {
 			t.Errorf("%s: %q, %d posts", o.ID, why, len(h.Posts()))
 		}
 	}
-	eventually(t, "the refusal's report", func() bool { return len(calls()) == 1 })
-	if r, _ := reported(t, calls()[0]); r != (ext.Report{Op: "x1", Chat: chat, Reason: ext.ReportRefused}) {
-		t.Errorf("report %+v", r)
-	}
 
 	// Refused in its turn: too long for one message, past the network's
 	// limit of edits.
-	for i, o := range []ext.Op{
-		{ID: "y2", Post: "d1", Chat: chat, Text: strings.Repeat("x", 41), Report: "press"},
-	} {
-		o.Op = "edit"
-		if why := a.apply(o); why != "" || len(h.Posts()) != 2 {
-			t.Errorf("%s: %q, %d posts", o.ID, why, len(h.Posts()))
-		}
-		eventually(t, "its report", func() bool { return len(calls()) == 2+i })
-		if r, _ := reported(t, calls()[1+i]); r != (ext.Report{Op: o.ID, Chat: chat, Reason: ext.ReportRefused}) {
-			t.Errorf("%s: report %+v", o.ID, r)
-		}
+	if why := a.apply(ext.Op{ID: "y2", Op: "edit", Post: "d1", Chat: chat, Text: strings.Repeat("x", 41)}); why != "" || len(h.Posts()) != 2 || !a.done["y2"] {
+		t.Errorf("too long: %q, %d posts", why, len(h.Posts()))
 	}
 	for i := range 2 {
-		a.apply(ext.Op{ID: "ok" + string(rune('0'+i)), Op: "edit", Chat: chat, Post: "d1", Text: "Fine", Report: "press"})
+		a.apply(ext.Op{ID: "ok" + string(rune('0'+i)), Op: "edit", Chat: chat, Post: "d1", Text: "Fine"})
 		posts := h.Posts()
 		posts[len(posts)-1].OnSent([]int64{100}, false)
 	}
-	eventually(t, "the edits' reports", func() bool { return len(calls()) == 4 })
-	if r, _ := reported(t, calls()[3]); r != (ext.Report{Op: "ok1", Chat: chat, Sent: true}) {
-		t.Errorf("report %+v", r)
-	}
-	a.apply(ext.Op{ID: "z1", Op: "edit", Chat: chat, Post: "d1", Text: "Third", Report: "press"})
-	eventually(t, "the third's report", func() bool { return len(calls()) == 5 })
-	if r, _ := reported(t, calls()[4]); r != (ext.Report{Op: "z1", Chat: chat, Reason: ext.ReportRefused}) || len(h.Posts()) != 4 {
-		t.Errorf("report %+v, %d posts", r, len(h.Posts()))
+	a.apply(ext.Op{ID: "z1", Op: "edit", Chat: chat, Post: "d1", Text: "Third"})
+	if len(h.Posts()) != 4 || !a.done["z1"] {
+		t.Errorf("past the limit: %d posts", len(h.Posts()))
 	}
 
 	// Past the network's window, or the bot's memory of the text.
@@ -190,19 +164,17 @@ func TestEditOpRefused(t *testing.T) {
 		t.Errorf("an edit past the window was made: %+v", h.Posts()[len(h.Posts())-1])
 	}
 
-	// The network refused it: reported failed.
+	// The network refused it: not made again.
 	a.now = time.Now
 	h.Bot.Caps = editCaps
 	if why := a.apply(ext.Op{ID: "d3", Op: "post", Chat: chat, Text: "Draft"}); why != "" {
 		t.Fatal(why)
 	}
 	h.Posts()[5].OnSent([]int64{300}, false)
-	n := len(calls())
-	a.apply(ext.Op{ID: "f1", Op: "edit", Chat: chat, Post: "d3", Text: "Lost", Report: "press"})
+	a.apply(ext.Op{ID: "f1", Op: "edit", Chat: chat, Post: "d3", Text: "Lost"})
 	h.Posts()[6].OnSent(nil, false)
-	eventually(t, "the failure's report", func() bool { return len(calls()) == n+1 })
-	if r, _ := reported(t, calls()[n]); r != (ext.Report{Op: "f1", Chat: chat, Reason: ext.ReportFailed}) {
-		t.Errorf("report %+v", r)
+	if !a.done["f1"] {
+		t.Error("a refused edit still waits")
 	}
 
 	// A network that can't edit.
@@ -260,31 +232,27 @@ func TestEditOpHeld(t *testing.T) {
 	}
 }
 
-// An edit whose chat's lease ends while it waits to be made again is
-// reported as failed.
-func TestEditReportGivenUp(t *testing.T) {
+// An edit whose chat's lease ends while it waits to be made again is given
+// up.
+func TestEditGivenUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, h, chat := editAddon(editCaps)
-		a.only = map[string]bool{"tell": true}
 		a.apply(ext.Op{ID: "d1", Op: "post", Chat: chat, Text: "Draft"})
 		h.Posts()[0].OnSent([]int64{100}, false)
-		a.apply(ext.Op{ID: "e1", Op: "edit", Chat: chat, Post: "d1", Text: "Final", Report: "tell"})
+		a.apply(ext.Op{ID: "e1", Op: "edit", Chat: chat, Post: "d1", Text: "Final"})
 		p := h.Posts()[1]
 		p.Failed(feature.Down)
 		p.OnSent(nil, false)
-		if n := len(a.matches); n != 0 {
-			t.Fatalf("%d reports while it waits", n)
+		if a.done["e1"] {
+			t.Fatal("given up while it may wait")
 		}
 		a.mu.Lock()
 		delete(a.leases, chat)
 		a.mu.Unlock()
 		time.Sleep(postRetry)
 		synctest.Wait()
-		if len(a.matches) != 1 || !a.done["e1"] {
-			t.Fatalf("%d reports", len(a.matches))
-		}
-		if r := (<-a.matches).report; r == nil || r.Op != "e1" || r.Sent || r.Reason != ext.ReportFailed {
-			t.Fatalf("report %+v", r)
+		if len(h.Posts()) != 2 || !a.done["e1"] {
+			t.Fatalf("%d posts, done %v", len(h.Posts()), a.done)
 		}
 	})
 }
