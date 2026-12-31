@@ -859,7 +859,7 @@ func TestSocket(t *testing.T) {
 	logs := captureLogs(t)
 	f := newFake(t)
 	c := f.client(t)
-	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "hello", About: "About the bot"}}})
+	c.Watch(bot.Watch{Commands: []feature.Command{{Name: "hello", About: "About the bot"}}})
 	got := make(chan bot.Received, 16)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -933,7 +933,7 @@ func TestSocket(t *testing.T) {
 func TestManifestOnlyWhenChanged(t *testing.T) {
 	logs := captureLogs(t)
 	c := connected(newFake(t).client(t))
-	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "hello"}, {Name: "Not Slack's"}}})
+	c.Watch(bot.Watch{Commands: []feature.Command{{Name: "hello"}, {Name: "Not Slack's"}}})
 	c.writeManifest()
 	c.writeManifest()
 	if n := strings.Count(logs.String(), "the commands changed"); n != 1 {
@@ -960,7 +960,7 @@ func TestManifestNameUnknown(t *testing.T) {
 	logs := captureLogs(t)
 	f := newFake(t)
 	c := f.client(t)
-	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "hello"}}})
+	c.Watch(bot.Watch{Commands: []feature.Command{{Name: "hello"}}})
 	path := filepath.Join(c.stateDir, ManifestFile)
 	f.fail("users.info", "internal_error")
 	if err := c.hello(context.Background()); err != nil {
@@ -980,7 +980,7 @@ func TestManifestNameUnknown(t *testing.T) {
 
 	c = f.client(t)
 	c.stateDir = filepath.Dir(path)
-	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "hello"}}})
+	c.Watch(bot.Watch{Commands: []feature.Command{{Name: "hello"}}})
 	f.fail("users.info", "internal_error")
 	if err := c.hello(context.Background()); err != nil {
 		t.Fatal(err)

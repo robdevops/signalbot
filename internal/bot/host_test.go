@@ -172,10 +172,10 @@ func TestPhotoAnsweredWhenAHookAdds(t *testing.T) {
 // its tool, even from a group whose keywords didn't match, to what's offered.
 func TestCommands(t *testing.T) {
 	h := start(t, options{tools: true, features: func(b *Bot) {
-		b.Command("hi", func(_ context.Context, m feature.Message, args string) feature.Action {
+		b.Command(feature.Command{Name: "hi"}, func(_ context.Context, m feature.Message, args string) feature.Action {
 			return feature.Action{Answer: "hello " + args}
 		})
-		b.Command("pick", func(context.Context, feature.Message, string) feature.Action {
+		b.Command(feature.Command{Name: "pick"}, func(context.Context, feature.Message, string) feature.Action {
 			return feature.Action{ToolChoice: "b_tool"}
 		})
 		b.OfferTools(group("alpha", "a_tool", nil))
@@ -198,28 +198,25 @@ func TestCommands(t *testing.T) {
 	h.net.mu.Lock()
 	w := h.net.watch
 	h.net.mu.Unlock()
-	if !slices.Equal(w.Commands, []Command{{Name: "hi"}, {Name: "pick"}}) {
+	if !slices.Equal(w.Commands, []feature.Command{{Name: "hi"}, {Name: "pick"}}) {
 		t.Fatalf("commands the network watches for: %+v", w.Commands)
 	}
 }
 
-// A command's place in the networks' menus: its ListCommands label, or
-// what Describe set, whichever order they came in; and a command Describe
-// gave no description, another name for one, goes to the network hidden,
-// so it is recognised but kept out of the menus, and it runs.
-func TestDescribe(t *testing.T) {
+// A command's place in the networks' menus: what it is about, or else its
+// ListCommands label; one with neither is listed all the same, and a hidden
+// one goes to the network marked so, kept out of the menus, and runs.
+func TestCommandMenu(t *testing.T) {
 	h := start(t, options{features: func(b *Bot) {
-		for _, n := range []string{"price", "compare", "jobs"} {
-			b.Command(n, func(context.Context, feature.Message, string) feature.Action { return feature.Action{Answer: "ok"} })
+		for _, c := range []feature.Command{{Name: "price", About: "A stock's price over time"}, {Name: "compare", Hidden: true}, {Name: "jobs"}, {Name: "bare"}} {
+			b.Command(c, func(context.Context, feature.Message, string) feature.Action { return feature.Action{Answer: "ok"} })
 		}
-		b.Describe("price", "A stock's price over time")
 		b.ListCommands("finance", "price", "jobs")
-		b.Describe("compare", "")
 	}})
 	h.net.mu.Lock()
 	w := h.net.watch
 	h.net.mu.Unlock()
-	if !slices.Equal(w.Commands, []Command{{Name: "compare", Hidden: true}, {Name: "jobs", About: "finance"}, {Name: "price", About: "A stock's price over time"}}) {
+	if !slices.Equal(w.Commands, []feature.Command{{Name: "bare"}, {Name: "compare", Hidden: true}, {Name: "jobs", About: "finance"}, {Name: "price", About: "A stock's price over time"}}) {
 		t.Fatalf("menu: %+v", w.Commands)
 	}
 	h.receive(dm("/compare"))
@@ -406,7 +403,7 @@ func TestDeliver(t *testing.T) {
 // command or a delivered message without Pin, nothing.
 func TestDeliverPin(t *testing.T) {
 	h := start(t, options{features: func(b *Bot) {
-		b.Command("rain", func(context.Context, feature.Message, string) feature.Action {
+		b.Command(feature.Command{Name: "rain"}, func(context.Context, feature.Message, string) feature.Action {
 			return feature.Action{Answer: "rain"}
 		})
 	}})
@@ -438,7 +435,7 @@ func TestDeliverPin(t *testing.T) {
 // is refused.
 func TestFallback(t *testing.T) {
 	h := start(t, options{features: func(b *Bot) {
-		b.Command("rain", func(context.Context, feature.Message, string) feature.Action { return feature.Action{Answer: "rain"} })
+		b.Command(feature.Command{Name: "rain"}, func(context.Context, feature.Message, string) feature.Action { return feature.Action{Answer: "rain"} })
 		if err := b.Fallback(func(_ context.Context, _ feature.Message, word, args string) feature.Action {
 			if word == "skip" {
 				return feature.Action{}
@@ -629,8 +626,8 @@ func TestIntroLines(t *testing.T) {
 		"hi\n\n\n\nbye{more}": "hi\n\nbye\n\nType one.\n\nType two.",
 	} {
 		h := start(t, options{cfg: func(c *config.Config) { t.Setenv("INTRO", intro) }, features: func(b *Bot) {
-			b.IntroLine("Type one.")
-			b.IntroLineDM("Type two.")
+			b.IntroLine("Type one.", false)
+			b.IntroLine("Type two.", true)
 		}})
 		if got := h.b.Net(feature.Chat{User: aliceID}).Intro; got != want {
 			t.Errorf("INTRO %q gave %q, want %q", intro, got, want)
@@ -828,13 +825,13 @@ func TestActionPictures(t *testing.T) {
 	var sentAt [][]int64
 	onSent := func(ts []int64, _ bool) { mu.Lock(); sentAt = append(sentAt, ts); mu.Unlock() }
 	h := start(t, options{features: func(b *Bot) {
-		b.Command("plain", func(context.Context, feature.Message, string) feature.Action {
+		b.Command(feature.Command{Name: "plain"}, func(context.Context, feature.Message, string) feature.Action {
 			return feature.Action{Answer: "here", Pictures: []feature.Picture{{Data: png}}, OnSent: onSent}
 		})
-		b.Command("captioned", func(context.Context, feature.Message, string) feature.Action {
+		b.Command(feature.Command{Name: "captioned"}, func(context.Context, feature.Message, string) feature.Action {
 			return feature.Action{Answer: "never sent", Pictures: []feature.Picture{{Data: png, Caption: "a caption"}, {Data: png}}, OnSent: onSent}
 		})
-		b.Command("alone", func(context.Context, feature.Message, string) feature.Action {
+		b.Command(feature.Command{Name: "alone"}, func(context.Context, feature.Message, string) feature.Action {
 			return feature.Action{Pictures: []feature.Picture{{Data: png}}}
 		})
 	}})
@@ -1013,7 +1010,7 @@ func TestFailedSendDropped(t *testing.T) {
 	outcomes := make(chan outcome, 4)
 	onSent := func(sent []int64, dropped bool) { outcomes <- outcome{sent, dropped} }
 	h := start(t, options{features: func(b *Bot) {
-		b.Command("ping", func(context.Context, feature.Message, string) feature.Action {
+		b.Command(feature.Command{Name: "ping"}, func(context.Context, feature.Message, string) feature.Action {
 			return feature.Action{Answer: "pong", OnSent: onSent}
 		})
 	}})

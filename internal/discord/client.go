@@ -45,7 +45,7 @@ type Client struct {
 	known      chan struct{}
 	once       sync.Once
 	watch      atomic.Bool                             // the core has an event hook
-	commands   atomic.Pointer[[]bot.Command]           // the commands features registered, for Discord's slash commands
+	commands   atomic.Pointer[[]feature.Command]       // the commands features registered, for Discord's slash commands
 	pass       atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
 	checked    atomic.Bool                             // the application's settings were checked
 	listed     atomic.Bool                             // the slash commands were sent

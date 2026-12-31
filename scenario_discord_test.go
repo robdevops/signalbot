@@ -103,7 +103,7 @@ func startDiscord(t *testing.T, env map[string]string) *dcHarness {
 			h.mu.Unlock()
 			return "pressed " + p.Data, true
 		})
-		return fh.Command("buttons", func(context.Context, feature.Message, string) feature.Action {
+		return fh.Command(feature.Command{Name: "buttons"}, func(context.Context, feature.Message, string) feature.Action {
 			return feature.Action{Answer: "pick one", Markup: feature.Markup{Buttons: [][]feature.Button{{{Label: "A", Data: "a", Highlight: true}, {Label: "B", Data: "b"}}}}}
 		})
 	}

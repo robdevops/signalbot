@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -65,8 +64,7 @@ type Host struct {
 	asked     int // Groups calls
 	reached   int // Reachable calls
 	commands  feature.Commands
-	about     map[string]string // what Describe set, by command
-	life      context.Context   // what Go passes; ended by Stop
+	life      context.Context // what Go passes; ended by Stop
 	end       context.CancelFunc
 	running   sync.WaitGroup
 	reloads   []func(context.Context)
@@ -243,20 +241,21 @@ func (h *Host) PassEvent(ctx context.Context, e feature.Event) bool {
 	return p.Event(ctx, e)
 }
 
-// IntroLine records line; IntroLineDM records it marked " (DM only)".
-func (h *Host) IntroLine(line string) {
+// IntroLine records line, ending " (DM only)" if dmOnly.
+func (h *Host) IntroLine(line string, dmOnly bool) {
+	if dmOnly {
+		line += " (DM only)"
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.more = append(h.more, line)
 }
 
-func (h *Host) IntroLineDM(line string) { h.IntroLine(line + " (DM only)") }
-
-func (h *Host) Command(name string, fn func(context.Context, feature.Message, string) feature.Action) error {
-	if err := h.commands.Take(name); err != nil {
+func (h *Host) Command(cmd feature.Command, fn func(context.Context, feature.Message, string) feature.Action) error {
+	if err := h.commands.Take(cmd); err != nil {
 		return err
 	}
-	h.OnMessage(feature.CommandHook(name, fn))
+	h.OnMessage(feature.CommandHook(cmd.Name, fn))
 	return nil
 }
 
@@ -265,6 +264,7 @@ func (h *Host) ListCommands(label string, names ...string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.groups = append(h.groups, feature.ToolGroup{Names: []string{"**" + label + "**: /" + strings.Join(names, ", /")}})
+	h.commands.Label(label, names...)
 }
 
 // Keys records the keys whose labels stand for commands in any DM.
@@ -274,23 +274,9 @@ func (h *Host) Keys(keys []feature.Key) {
 	h.KeysSet = keys
 }
 
-// Describe records how a command shows in the menus.
-func (h *Host) Describe(name, about string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.about == nil {
-		h.about = map[string]string{}
-	}
-	h.about[name] = about
-}
-
-// Described is what Describe set, by command: "" for one left out of the
-// menus.
-func (h *Host) Described() map[string]string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return maps.Clone(h.about)
-}
+// Commands is the commands registered, by name, as the core gives them to
+// the networks.
+func (h *Host) Commands() []feature.Command { return h.commands.List() }
 
 func (h *Host) IntroLines() []string {
 	h.mu.Lock()

@@ -26,7 +26,7 @@ func Register(h feature.Host) error {
 	}
 	names := []string{"usage", "credits", "tokens"}
 	for _, n := range names {
-		if err := h.Command(n, answer); err != nil {
+		if err := h.Command(feature.Command{Name: n}, answer); err != nil {
 			return err
 		}
 	}

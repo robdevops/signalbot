@@ -124,11 +124,10 @@ func register(h feature.Host, interval time.Duration, client *http.Client, now f
 	if err := n.load(); err != nil {
 		return nil, err
 	}
-	if err := h.Command("rss", n.command); err != nil {
+	if err := h.Command(feature.Command{Name: "rss", About: "Follow RSS and Atom feeds here"}, n.command); err != nil {
 		return nil, err
 	}
 	h.ListCommands("RSS and Atom feeds", "rss")
-	h.Describe("rss", "Follow RSS and Atom feeds here")
 	return n, nil
 }
 

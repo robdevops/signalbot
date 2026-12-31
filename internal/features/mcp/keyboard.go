@@ -98,7 +98,7 @@ func keyboard(h feature.Host, servers map[string]server) {
 		keys = append(keys, row...)
 	}
 	h.Keys(keys)
-	err := h.Command("keyboard", func(_ context.Context, m feature.Message, args string) feature.Action {
+	err := h.Command(feature.Command{Name: "keyboard"}, func(_ context.Context, m feature.Message, args string) feature.Action {
 		switch a := strings.ToLower(strings.TrimSpace(args)); {
 		case m.Chat.GroupID != "":
 			return feature.Action{Answer: "The keyboard is for DMs."}

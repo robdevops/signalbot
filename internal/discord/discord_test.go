@@ -351,7 +351,7 @@ func TestConnectAndResume(t *testing.T) {
 	f := newFake(t)
 	f.public = true
 	c := f.client()
-	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "hello", About: "Hello"}, {Name: "rain"}, {Name: "Bad Name"}}})
+	c.Watch(bot.Watch{Commands: []feature.Command{{Name: "hello", About: "Hello"}, {Name: "rain"}, {Name: "Bad Name"}}})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); c.Run(ctx, func(bot.Received) {}) }()
@@ -405,7 +405,7 @@ func TestUserInstallWarned(t *testing.T) {
 func TestSlashCommandList(t *testing.T) {
 	f := newFake(t)
 	c := connected(f.client())
-	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "hello", About: "Hello"}, {Name: "hi", Hidden: true}, {Name: "rain"}, {Name: "Bad Name"}}})
+	c.Watch(bot.Watch{Commands: []feature.Command{{Name: "hello", About: "Hello"}, {Name: "hi", Hidden: true}, {Name: "rain"}, {Name: "Bad Name"}}})
 	c.publishCommands()
 	var got []struct {
 		Name, Description string
@@ -520,7 +520,7 @@ func TestReconnects(t *testing.T) {
 // are written @Name.
 func TestAddressing(t *testing.T) {
 	c := connected(newFake(t).client())
-	c.Watch(bot.Watch{Commands: []bot.Command{{Name: "rain"}}})
+	c.Watch(bot.Watch{Commands: []feature.Command{{Name: "rain"}}})
 	mentions := `"mentions":[{"id":"` + botID + `","username":"botty","bot":true},{"id":"` + bob + `","username":"bob","member":{"nick":"Bobby"}}]`
 	for _, tc := range []struct {
 		name, msg, text, kind string

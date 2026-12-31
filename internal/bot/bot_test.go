@@ -474,7 +474,7 @@ func TestShutdownDropsAnswer(t *testing.T) {
 	outcomes := make(chan bool, 2)
 	stopped := make(chan struct{})
 	h := start(t, options{features: func(b *Bot) {
-		b.Command("ping", func(context.Context, feature.Message, string) feature.Action {
+		b.Command(feature.Command{Name: "ping"}, func(context.Context, feature.Message, string) feature.Action {
 			go func() { defer close(stopped); b.Shutdown(5 * time.Second) }()
 			for !b.closing.Load() {
 				time.Sleep(time.Millisecond)

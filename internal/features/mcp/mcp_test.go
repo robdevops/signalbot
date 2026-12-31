@@ -532,7 +532,7 @@ func TestChatCommands(t *testing.T) {
 			"bad name":{"tool":"echo"},
 			"fail":{"tool":"fail"}}}}}`,
 		func(h *featuretest.Host) {
-			h.Command("example", func(context.Context, feature.Message, string) feature.Action { return feature.Action{} })
+			h.Command(feature.Command{Name: "example"}, func(context.Context, feature.Message, string) feature.Action { return feature.Action{} })
 		})
 	if err != nil {
 		t.Fatal(err)
@@ -1080,8 +1080,8 @@ func TestCommandHelpAndAliases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := h.Described(); len(d) != 3 || d["say"] != "Echo what you say" || d["repeat"] != "" || d["parrot"] != "" {
-		t.Errorf("described %q", d)
+	if c := h.Commands(); !slices.Equal(c, []feature.Command{{Name: "parrot", Hidden: true}, {Name: "repeat", Hidden: true}, {Name: "say", About: "Echo what you say"}}) {
+		t.Errorf("menu %+v", c)
 	}
 	if !strings.Contains(log.String(), "MCP server fake: alias of /say skipped: command /bad name: a name is") {
 		t.Errorf("log %q", log.String())

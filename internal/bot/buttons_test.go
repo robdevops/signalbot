@@ -122,7 +122,7 @@ func TestEditPost(t *testing.T) {
 func TestKeyboard(t *testing.T) {
 	dir := t.TempDir()
 	features := func(b *Bot) {
-		b.Command("rain", func(_ context.Context, _ feature.Message, args string) feature.Action {
+		b.Command(feature.Command{Name: "rain"}, func(_ context.Context, _ feature.Message, args string) feature.Action {
 			return feature.Action{Answer: "rain " + args}
 		})
 	}
@@ -205,7 +205,7 @@ func TestKeyboardDropsSavedLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := start(t, options{buttons: true, cfg: func(c *config.Config) { c.StateDir = dir }, features: func(b *Bot) {
-		b.Command("rain", func(_ context.Context, _ feature.Message, args string) feature.Action {
+		b.Command(feature.Command{Name: "rain"}, func(_ context.Context, _ feature.Message, args string) feature.Action {
 			return feature.Action{Answer: "rain " + args}
 		})
 	}})
@@ -232,7 +232,7 @@ func TestAnswerMarkup(t *testing.T) {
 	mk := feature.Markup{Buttons: [][]feature.Button{{{Label: "🔄", Data: "again"}}}}
 	sentAs := make(chan []int64, 1)
 	h := start(t, options{buttons: true, features: func(b *Bot) {
-		b.Command("rain", func(context.Context, feature.Message, string) feature.Action {
+		b.Command(feature.Command{Name: "rain"}, func(context.Context, feature.Message, string) feature.Action {
 			return feature.Action{Answer: "rain", Markup: mk, OnSent: func(sent []int64, _ bool) { sentAs <- sent }}
 		})
 	}})
@@ -252,7 +252,7 @@ func TestKeyboardIfStale(t *testing.T) {
 	dir := t.TempDir()
 	keys := [][]feature.Key{{{Label: "🌧 Rain", Command: "/rain"}}}
 	features := func(b *Bot) {
-		b.Command("rain", func(context.Context, feature.Message, string) feature.Action {
+		b.Command(feature.Command{Name: "rain"}, func(context.Context, feature.Message, string) feature.Action {
 			return feature.Action{Answer: "rain", Markup: feature.Markup{Keyboard: keys, KeyboardIfStale: true}}
 		})
 	}
@@ -300,7 +300,7 @@ func TestKeyboardIfStale(t *testing.T) {
 // none of them, and in no group; a DM's own keyboard wins.
 func TestKeysEverywhere(t *testing.T) {
 	h := start(t, options{buttons: true, cfg: func(c *config.Config) { c.StateDir = t.TempDir() }, features: func(b *Bot) {
-		b.Command("rain", func(_ context.Context, _ feature.Message, args string) feature.Action {
+		b.Command(feature.Command{Name: "rain"}, func(_ context.Context, _ feature.Message, args string) feature.Action {
 			return feature.Action{Answer: "rain " + args}
 		})
 		b.Keys([]feature.Key{{Label: "📋 Status", Command: "/rain status"}, {Label: "Now", Command: "/rain now"}, {Label: "💨 Wind", Command: "/rain wind"}})

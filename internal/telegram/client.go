@@ -55,7 +55,7 @@ type Client struct {
 	known    chan struct{}
 	once     sync.Once
 	watch    atomic.Bool                             // the core has an event hook
-	commands atomic.Pointer[[]bot.Command]           // the commands features registered, for Telegram's "/" menu
+	commands atomic.Pointer[[]feature.Command]       // the commands features registered, for Telegram's "/" menu
 	pass     atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
 
 	mu      sync.Mutex

@@ -87,23 +87,14 @@ type Network interface {
 
 // Watch is what the network should look out for, set once before Run.
 type Watch struct {
-	Events   bool      // a feature has an OnEvent hook, or a DM pass's Event hook
-	Commands []Command // the commands features registered
+	Events   bool              // a feature has an OnEvent hook, or a DM pass's Event hook
+	Commands []feature.Command // the commands features registered
 	// Passed, if set, says whether a DM whose person the DM gate refuses
 	// holds a DM pass now (feature.PassHooks): the network then hands on
 	// what they send there, a message, edit, press or reaction, marked
 	// Pass, instead of refusing it. It never blocks. nil: no feature gives
 	// passes.
 	Passed func(feature.Chat) bool
-}
-
-// Command is a command a feature registered: its name, lowercase, without
-// "/", and what it is about, for a network's command menu (Telegram's "/"
-// menu): what Describe set, else the label of its ListCommands group, or ""
-// for none. A network recognises every one, hidden or not.
-type Command struct {
-	Name, About string
-	Hidden      bool // another name for a listed command (Describe with ""): recognised, but left out of menus a person picks from
 }
 
 // Member is a group member: a display name and the network's ID for them,
@@ -139,11 +130,9 @@ type Bot struct {
 	fallback   func(context.Context, feature.Message, string, string) feature.Action // the catch-all for /words no command takes; nil if none
 	turns      []func(context.Context, feature.Message) feature.Additions
 	groups     []feature.ToolGroup
-	commands   feature.Commands  // the command names taken
-	unlisted   map[string]bool   // commands Describe hid from the menus
-	about      map[string]string // a command's ListCommands label, by name
-	introLines []introLine       // features' lines for the introduction
-	stores     []string          // the names of the saved states features opened
+	commands   feature.Commands // the commands taken
+	introLines []introLine      // features' lines for the introduction
+	stores     []string         // the names of the saved states features opened
 	events     []func(context.Context, feature.Event)
 	presses    []func(context.Context, feature.Press) (string, bool)
 	reloads    []func(context.Context)
@@ -189,11 +178,7 @@ func (b *Bot) Run() {
 			b.timers.Run(b.timerCtx)
 		}
 	})
-	var cmds []Command
-	for _, n := range b.commands.Names() {
-		cmds = append(cmds, Command{Name: n, About: b.about[n], Hidden: b.unlisted[n]})
-	}
-	w := Watch{Events: len(b.events) > 0 || b.pass.Event != nil, Commands: cmds}
+	w := Watch{Events: len(b.events) > 0 || b.pass.Event != nil, Commands: b.commands.List()}
 	if b.pass.Passed != nil {
 		w.Passed = b.passed
 	}

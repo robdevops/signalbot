@@ -42,11 +42,11 @@ func (b *Bot) OnPress(fn func(context.Context, feature.Press) (string, bool)) {
 	b.presses = append(b.presses, fn)
 }
 
-func (b *Bot) Command(name string, fn func(context.Context, feature.Message, string) feature.Action) error {
-	if err := b.commands.Take(name); err != nil {
+func (b *Bot) Command(cmd feature.Command, fn func(context.Context, feature.Message, string) feature.Action) error {
+	if err := b.commands.Take(cmd); err != nil {
 		return err
 	}
-	b.OnMessage(feature.CommandHook(name, fn))
+	b.OnMessage(feature.CommandHook(cmd.Name, fn))
 	return nil
 }
 
@@ -100,34 +100,13 @@ func (b *Bot) Keys(keys []feature.Key) {
 func (b *Bot) ListCommands(label string, names ...string) {
 	if len(names) > 0 {
 		b.groups = append(b.groups, feature.ToolGroup{Names: []string{"**" + label + "**: /" + strings.Join(names, ", /")}})
-	}
-	if b.about == nil {
-		b.about = map[string]string{}
-	}
-	for _, n := range names {
-		if _, set := b.about[n]; !set { // Describe, before, wins
-			b.about[n] = label
-		}
+		b.commands.Label(label, names...)
 	}
 }
 
-// Describe sets what /name is about in the command menus, or, with about
-// "", leaves it out of them.
-func (b *Bot) Describe(name, about string) {
-	if b.about == nil {
-		b.about = map[string]string{}
-	}
-	b.about[name] = about
-	if about == "" {
-		if b.unlisted == nil {
-			b.unlisted = map[string]bool{}
-		}
-		b.unlisted[name] = true
-	}
+func (b *Bot) IntroLine(line string, dmOnly bool) {
+	b.introLines = append(b.introLines, introLine{line, dmOnly})
 }
-
-func (b *Bot) IntroLine(line string)   { b.introLines = append(b.introLines, introLine{line, false}) }
-func (b *Bot) IntroLineDM(line string) { b.introLines = append(b.introLines, introLine{line, true}) }
 
 // OfferTools keeps g with only the tools the model's API can run, and drops
 // a group whose tools it can run none of.

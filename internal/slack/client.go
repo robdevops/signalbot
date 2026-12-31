@@ -64,7 +64,7 @@ type Client struct {
 	verdicts verdicts            // whether people are workspace admins, as users.info lately said
 
 	watch    atomic.Bool                             // the core has an event hook
-	commands atomic.Pointer[[]bot.Command]           // the commands features registered, for the app manifest
+	commands atomic.Pointer[[]feature.Command]       // the commands features registered, for the app manifest
 	pass     atomic.Pointer[func(feature.Chat) bool] // Watch.Passed: whether a DM holds a DM pass; nil: none
 
 	files fileids.IDs // the file IDs of the pictures uploaded lately for image blocks

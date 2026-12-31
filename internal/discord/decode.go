@@ -313,7 +313,7 @@ func (c *Client) message(m *message, edited int64) feature.Message {
 func (c *Client) isCommand(text string) bool {
 	name, _, ok := feature.ParseCommand(text)
 	if p := c.commands.Load(); ok && p != nil {
-		return slices.ContainsFunc(*p, func(cmd bot.Command) bool { return strings.EqualFold(cmd.Name, name) })
+		return slices.ContainsFunc(*p, func(cmd feature.Command) bool { return strings.EqualFold(cmd.Name, name) })
 	}
 	return false
 }

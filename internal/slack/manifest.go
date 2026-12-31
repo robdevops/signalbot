@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"github.com/robdevops/signalbot/internal/bot"
 	"github.com/robdevops/signalbot/internal/config"
+	"github.com/robdevops/signalbot/internal/feature"
 	"github.com/robdevops/signalbot/internal/kit/fsx"
 	"github.com/robdevops/signalbot/internal/kit/txt"
 )
@@ -71,7 +71,7 @@ var slashName = regexp.MustCompile(`^[a-z0-9_-]{1,31}$`)
 // Manifest is the app manifest for a bot named name with cmds as its
 // slash commands, each described by what it is about or its own name; a
 // name Slack doesn't take is left out.
-func Manifest(name string, cmds []bot.Command) []byte {
+func Manifest(name string, cmds []feature.Command) []byte {
 	var m manifest
 	name = cmp.Or(name, "signalbot")
 	m.DisplayInformation.Name = txt.Clamp(name, 35)

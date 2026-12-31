@@ -775,7 +775,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			h.ListCommands(label, bare...)
 			// {tools} lists only groups with tools, so the intro names these
 			// in a line of their own, as it does a group's.
-			h.IntroLine("**" + label + "**: " + strings.Join(own, ", "))
+			h.IntroLine("**"+label+"**: "+strings.Join(own, ", "), false)
 		}
 		if a != nil {
 			c.(*stdioConn).ready, c.(*stdioConn).exited = a.ready, a.exited
@@ -898,7 +898,8 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 		}
 		return act
 	}
-	if err := h.Command(name, run); err != nil {
+	about, _, _ := strings.Cut(strings.TrimSpace(c.Help), "\n")
+	if err := h.Command(feature.Command{Name: name, About: txt.Clamp(strings.TrimSpace(about), maxAbout)}, run); err != nil {
 		logx.Warnf("MCP server %s: chat command skipped: %v", server, err)
 		return ""
 	}
@@ -925,16 +926,13 @@ func command(h feature.Host, server, n string, c chatCommand, models map[string]
 			logx.Warnf("MCP server %s: fallback of /%s skipped: %v", server, txt.Clamp(name, 40), err)
 		}
 	}
-	if about, _, _ := strings.Cut(strings.TrimSpace(c.Help), "\n"); about != "" {
-		h.Describe(name, txt.Clamp(strings.TrimSpace(about), maxAbout))
-	}
 	for _, alias := range c.Aliases {
 		alias = strings.ToLower(strings.TrimPrefix(alias, "/"))
-		if err := h.Command(alias, run); err != nil {
+		// Hidden: the menus list the command once, by its own name.
+		if err := h.Command(feature.Command{Name: alias, Hidden: true}, run); err != nil {
 			logx.Warnf("MCP server %s: alias of /%s skipped: %v", server, txt.Clamp(name, 40), err)
 			continue
 		}
-		h.Describe(alias, "") // the menus list the command once, by its own name
 		aliases = append(aliases, "/"+alias)
 		if c.Direct && a != nil {
 			a.cmds[alias] = run

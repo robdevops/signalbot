@@ -528,11 +528,10 @@ type Host interface {
 	// if it is now unset, can be used: with an error it stays as it was.
 	// Read such a setting with Env at each use, rather than keep it.
 	OnSetting(key string, take func(value string) error)
-	// Command registers /name: an addressed message whose text is "/name"
-	// or "/name args", the name in any case, gets fn's Action. A name is 1
-	// to 32 lowercase letters, digits, _ or -, and is refused if another
-	// feature has taken it.
-	Command(name string, fn func(ctx context.Context, m Message, args string) Action) error
+	// Command registers cmd: an addressed message whose text is "/name" or
+	// "/name args", the name in any case, gets fn's Action. A name another
+	// feature has taken is refused.
+	Command(cmd Command, fn func(ctx context.Context, m Message, args string) Action) error
 	// Fallback registers the catch-all: an addressed message whose text is
 	// "/word" or "/word args", where no command is named word, gets fn's
 	// Action once every OnMessage hook has passed, with word lowercased;
@@ -540,26 +539,19 @@ type Host interface {
 	Fallback(fn func(ctx context.Context, m Message, word, args string) Action) error
 	// ListCommands names commands that use no model tool in the prompt's
 	// list of what the bot has, as "**label**: /a, /b", so the model can
-	// point a near-miss to them.
+	// point a near-miss to them. Name them once they are registered: label
+	// is the About of any without one.
 	ListCommands(label string, names ...string)
 	// Keys sets the keys whose labels stand for their commands in any DM:
 	// a message of exactly one, where the DM's own keyboard has no such
 	// label, is handled as its command, so an old keyboard still works.
 	Keys(keys []Key)
-	// Describe sets how /name shows in the networks' command menus
-	// (Telegram's "/" menu, Discord's slash commands, Slack's manifest):
-	// about, in place of the label of a ListCommands group that names it;
-	// with about "", not at all, as for another name of a command already
-	// listed.
-	Describe(name, about string)
 	// OfferTools offers a group of tools to the model, keeping only the
 	// tools the model's API can run; kept is false if it can run none.
 	OfferTools(ToolGroup) (kept bool)
 	// IntroLine adds a paragraph to the bot's introduction, where INTRO has
-	// {more}, such as a pointer to a command.
-	IntroLine(line string)
-	// IntroLineDM adds a paragraph to the bot's introduction in a DM only.
-	IntroLineDM(line string)
+	// {more}, such as a pointer to a command; with dmOnly, only in a DM.
+	IntroLine(line string, dmOnly bool)
 	// At runs fn once at t, however late, passing the time it was due. It
 	// fails when too many timers are set.
 	At(name string, t time.Time, fn func(ctx context.Context, due time.Time)) (cancel func(), err error)
