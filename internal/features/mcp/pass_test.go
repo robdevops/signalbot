@@ -124,14 +124,6 @@ func TestDMPassGiven(t *testing.T) {
 		t.Fatalf(`with "all": %+v`, cc)
 	}
 
-	// A sender who can't hold one: no dm.
-	np, nh, _ := passAddon(c)
-	nh.PassOK = func(feature.Chat) bool { return false }
-	np.direct(ctx, in(inA, "/story"), "story", storyCmd, "")
-	if cc := lastContext(t, c); cc.DM != "" || np.offering(aliceDM) {
-		t.Fatalf("an unpassable sender: %+v", cc)
-	}
-
 	// Delivered: none.
 	d, _, _ := passAddon(c)
 	sched := in(inA, "/story")

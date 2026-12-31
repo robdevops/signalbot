@@ -378,12 +378,9 @@ func TestDMPass(t *testing.T) {
 		t.Errorf("logged %q", logs)
 	}
 	for _, who := range []string{"1087968824", "136817688", "777000"} {
-		if c.passed(feature.Chat{User: who}) || c.Passable(feature.Chat{User: who}) {
+		if c.passed(feature.Chat{User: who}) {
 			t.Errorf("%s may hold a pass", who)
 		}
-	}
-	if !c.Passable(feature.Chat{User: "2222222"}) || c.Passable(feature.Chat{GroupID: "-100"}) {
-		t.Error("Passable wrong")
 	}
 
 	holding = false

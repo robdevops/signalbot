@@ -600,11 +600,6 @@ type Host interface {
 	// network logs a refused DM, and kept nowhere. One per host: a second
 	// fails, as does one without Passed.
 	OnPassed(hooks PassHooks) error
-	// Passable reports whether chat, a DM, could ever hold a DM pass:
-	// false for a group, and for a sender the network shows where no
-	// person is, whom it can't DM (Telegram's anonymous admins and
-	// channels). It never blocks.
-	Passable(chat Chat) bool
 	// Within is the group that chat, a group chat, is part of, where the
 	// network shows a part of a group as a chat of its own with an ID of
 	// its own: a Discord thread's channel, while the network knows it. It

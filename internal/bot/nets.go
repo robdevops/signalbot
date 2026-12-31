@@ -54,13 +54,6 @@ type DMLinker interface {
 	DMLink() string
 }
 
-// DMPasser is a Network some of whose DMs can never hold a DM pass, such
-// as Telegram's senders where no person is (Host.Passable). It never
-// blocks.
-type DMPasser interface {
-	Passable(chat feature.Chat) bool
-}
-
 // Nester is a Network that shows a part of a group as a chat of its own,
 // with an ID of its own, such as a Discord thread (Host.Within). It never
 // blocks.

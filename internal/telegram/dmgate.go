@@ -59,11 +59,6 @@ func (c *Client) passed(ch feature.Chat) bool {
 	return ch.GroupID == "" && ch.User != "" && !noPerson[ch.User] && p != nil && (*p)(ch)
 }
 
-// Passable reports whether ch, a DM, could hold a DM pass: never one with
-// a sender Telegram shows where no person is (noPerson), whom the bot
-// can't DM.
-func (c *Client) Passable(ch feature.Chat) bool { return ch.GroupID == "" && !noPerson[ch.User] }
-
 // dmFresh reports whether user may DM the bot, decided without asking
 // Telegram, for the reader goroutine: listed, or an admin by a verdict
 // from the last 10 minutes. Anyone else is refused.

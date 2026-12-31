@@ -157,11 +157,11 @@ func (a *addon) dmFrom(ctx context.Context, chat feature.Chat, sender string) (e
 	switch {
 	case a.host.Reachable(ctx, dm): // the DM gate lets them: no pass needed
 		a.lease(dm)
-	case listed && a.host.Passable(dm) && a.passHeld(dm):
+	case listed && a.passHeld(dm):
 		a.give(logx.Ctx(ctx), dm, from)
-	case listed && a.host.Passable(dm):
+	case listed:
 		done = a.offerPass(logx.Ctx(ctx), dm, from)
-	default: // a group "all" lets in, or a sender the bot can't DM
+	default: // a group "all" lets in
 		return c, done
 	}
 	c.DM = a.chatID(dm)

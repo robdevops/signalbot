@@ -62,16 +62,6 @@ func (b *Bot) OnPassed(hooks feature.PassHooks) error {
 	return nil
 }
 
-// Passable reports whether chat, a DM, could hold a DM pass: unless its
-// network says it can't (DMPasser).
-func (b *Bot) Passable(chat feature.Chat) bool {
-	if chat.GroupID != "" || chat.User == "" {
-		return false
-	}
-	p, ok := b.on(chat).(DMPasser)
-	return !ok || p.Passable(chat)
-}
-
 // Within is the group chat is part of, where its network says (Nester).
 func (b *Bot) Within(chat feature.Chat) string {
 	if chat.GroupID == "" {

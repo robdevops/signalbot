@@ -286,23 +286,6 @@ func TestPassWatch(t *testing.T) {
 	}
 }
 
-// noPassNet is a network some DMs of which can't hold a pass.
-type noPassNet struct{ *fakeNet }
-
-func (n noPassNet) Passable(chat feature.Chat) bool { return chat.User != bobID }
-
-// Passable is false for a group, and where the network says so.
-func TestPassable(t *testing.T) {
-	h := start(t, options{})
-	if !h.b.Passable(feature.Chat{User: bobID}) || h.b.Passable(feature.Chat{GroupID: groupID}) || h.b.Passable(feature.Chat{}) {
-		t.Error("Passable wrong on a network that doesn't say")
-	}
-	n := start(t, options{wrap: func(f *fakeNet) Network { return noPassNet{f} }})
-	if n.b.Passable(feature.Chat{User: bobID}) || !n.b.Passable(feature.Chat{User: aliceID}) {
-		t.Error("Passable ignored the network")
-	}
-}
-
 // nestNet is a network that shows a thread as a chat of its own.
 type nestNet struct{ *fakeNet }
 
