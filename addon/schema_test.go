@@ -56,11 +56,12 @@ var wireTypes = map[string]reflect.Type{
 
 	"StickerPack": reflect.TypeFor[StickerPack](),
 
-	"Button": reflect.TypeFor[Button](),
-	"Press":  reflect.TypeFor[Press](),
-	"Report": reflect.TypeFor[Report](),
-	"Page":   reflect.TypeFor[Page](),
-	"Held":   reflect.TypeFor[Held](),
+	"Button":  reflect.TypeFor[Button](),
+	"Press":   reflect.TypeFor[Press](),
+	"Report":  reflect.TypeFor[Report](),
+	"Page":    reflect.TypeFor[Page](),
+	"Held":    reflect.TypeFor[Held](),
+	"Waiting": reflect.TypeFor[Waiting](),
 
 	"SampleRequest": reflect.TypeFor[SampleRequest](),
 	"SampleMeta":    reflect.TypeFor[SampleMeta](),

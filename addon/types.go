@@ -51,6 +51,10 @@ const (
 	KeyOnPress    = Vendor + "onPress"
 	KeyChat       = Vendor + "chat"
 	KeyReasoning  = Vendor + "reasoning"
+	// KeyWaiting is in an outbox read's _meta while a chat's network can't be
+	// reached, or LargeWait bytes of posts or more wait in one: a Waiting for
+	// each such chat, by its pseudonym (Server.Waits).
+	KeyWaiting = Vendor + "waiting"
 	// KeyScheduled is in a plain server's direct call's _meta, true, when
 	// a schedule made the call rather than a person typing the command.
 	KeyScheduled = Vendor + "scheduled"
@@ -63,6 +67,20 @@ const (
 	// result, or an error, leaves the message to the bot, as if unknown.
 	KeyFallback = Vendor + "fallback"
 )
+
+// LargeWait is the bytes of posts waiting in one chat that the bot tells of
+// (KeyWaiting). It reads the outbox again, news or not, once a chat has fewer
+// waiting, or its network goes down or is back.
+const LargeWait = 1 << 20
+
+// Waiting is the posts the bot has read for a chat and not sent yet: about
+// how many bytes they take, with their media, and Down while the chat's
+// network can't be reached, going by its last posts, or those of another
+// chat there.
+type Waiting struct {
+	Bytes int  `json:"bytes"`
+	Down  bool `json:"down,omitempty"`
+}
 
 // Capability is the extension's entry in capabilities.experimental under
 // KeyAddon. The bot offers its chat network and what it can do; an addon
