@@ -252,11 +252,15 @@ const (
 // Find gives the file of config that has the server name, and its
 // state. A server the owner wrote elsewhere in the directory counts too.
 func Find(config, name string) (string, State, error) {
-	files, err := filepath.Glob(filepath.Join(config, "*.json"))
-	if err != nil {
+	files, err := os.ReadDir(config)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", NotConfigured, err
 	}
-	for _, f := range files {
+	for _, e := range files {
+		f := filepath.Join(config, e.Name())
+		if filepath.Ext(f) != ".json" {
+			continue
+		}
 		data, err := os.ReadFile(f)
 		if err != nil {
 			return "", NotConfigured, err

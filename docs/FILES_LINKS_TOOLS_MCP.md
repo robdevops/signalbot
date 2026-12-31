@@ -171,7 +171,7 @@ An addon is a local MCP server that does more than offer tools: it answers its o
 `signalbot addon` installs the known addons ([GeoGuess](https://github.com/robdevops/GeoGuess), [SongGuess](https://github.com/robdevops/SongGuess), [TriviaQuiz](https://github.com/robdevops/TriviaQuiz) and [StoryEngine](https://github.com/robdevops/storyengine)) from their nightly builds, Linux amd64 and arm64:
 
 ```
-signalbot addon list                  # the addons, and which are installed, enabled or disabled
+sudo signalbot addon list             # the addons, and which are installed, enabled or disabled
 sudo signalbot addon install geo      # download, check, and add its MCP server, enabled
 sudo signalbot addon disable geo      # turn it off ("disabled": true in its file)
 sudo signalbot addon enable geo       # and on again

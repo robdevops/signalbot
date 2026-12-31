@@ -3,6 +3,7 @@
 package install
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -65,5 +66,19 @@ func TestSetDisabledOwner(t *testing.T) {
 	}
 	if s := fi.Sys().(*syscall.Stat_t); s.Uid != 65532 || s.Gid != 65533 || fi.Mode().Perm() != 0o600 {
 		t.Errorf("owner %d:%d, mode %v", s.Uid, s.Gid, fi.Mode())
+	}
+}
+
+// A directory the user can't read is an error, not one with no servers.
+func TestFindUnreadable(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can read any directory")
+	}
+	config := t.TempDir()
+	os.WriteFile(filepath.Join(config, "x.json"), []byte(`{"mcpServers":{"x":{}}}`), 0o600)
+	os.Chmod(config, 0)
+	defer os.Chmod(config, 0o700)
+	if _, state, err := Find(config, "x"); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("%v, %v", state, err)
 	}
 }
