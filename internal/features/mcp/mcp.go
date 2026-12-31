@@ -167,7 +167,8 @@ func Register(h feature.Host) error {
 			h.OnMessage(fd.seen)
 		}
 	}
-	if err := start(ctx, h, path, servers, k, again, fd); err != nil {
+	fallback, err := start(ctx, h, path, servers, k, again, fd)
+	if err != nil {
 		return err
 	}
 	keyboard(h, servers)
@@ -206,6 +207,9 @@ func Register(h feature.Host) error {
 		}
 		h.OnReload(k.reload)
 		h.Go(k.run)
+	}
+	if fallback != nil { // last, for a /word nothing else here takes; what registered before has had its turn
+		h.OnMessage(fallback)
 	}
 	return nil
 }
@@ -580,7 +584,7 @@ func modelName(server, tool string) string {
 // While the model can't call tools, only direct commands are registered;
 // with no model, no tools are offered. k keeps the addons' state, nil to
 // run addons as plain servers; each addon started joins it.
-func start(ctx context.Context, h feature.Host, path string, servers map[string]server, k *keeper, again *reruns, fd *feeds) error {
+func start(ctx context.Context, h feature.Host, path string, servers map[string]server, k *keeper, again *reruns, fd *feeds) (fallback func(context.Context, feature.Message) feature.Action, err error) {
 	info := h.Info()
 	base := botInfo{version: cmp.Or(info.Version, "dev"), network: info.Network, buttons: info.Caps.Buttons, keyboard: info.Caps.Keyboard, edit: info.Caps.Edit, deletes: info.Caps.Delete, openRouter: info.Provider == "openrouter"}
 	if len(info.Networks) > 1 {
@@ -644,7 +648,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 		for list, names := range map[string][]string{"allowed_tools": cfg.AllowedTools, "blocked_tools": cfg.BlockedTools} {
 			for _, want := range names {
 				if !slices.ContainsFunc(listed, func(t tool) bool { return t.Name == want }) {
-					return fmt.Errorf("%s: MCP server %q: %s names %q, which the server doesn't have; its tools are: %s",
+					return nil, fmt.Errorf("%s: MCP server %q: %s names %q, which the server doesn't have; its tools are: %s",
 						path, name, list, txt.Clamp(want, 64), toolList(listed))
 				}
 			}
@@ -687,9 +691,9 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 			model := modelName(name, t.Name)
 			if o, ok := taken[model]; ok {
 				if o.server == name {
-					return fmt.Errorf("%s: MCP server %q: tools %q and %q both become %q for the model; block one", path, name, o.tool, t.Name, model)
+					return nil, fmt.Errorf("%s: MCP server %q: tools %q and %q both become %q for the model; block one", path, name, o.tool, t.Name, model)
 				}
-				return fmt.Errorf("%s: MCP server %q: tool %q becomes %q for the model, as does server %q's tool %q; block one",
+				return nil, fmt.Errorf("%s: MCP server %q: tool %q becomes %q for the model, as does server %q's tool %q; block one",
 					path, name, t.Name, model, o.server, o.tool)
 			}
 			taken[model], models[t.Name] = owner{name, t.Name}, model
@@ -758,6 +762,9 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 				own = append(own, cmd)
 			}
 		}
+		if plain != nil && plain.unknown != nil { // at most one server's (load)
+			fallback = plain.unknown
+		}
 		if cfg.Feed != nil && fd != nil {
 			if cmd := fd.add(name, list, cmp.Or(cfg.Name, hs.title, name), *cfg.Feed, c, has, cfg.LinkTexts); cmd != "" {
 				own = append(own, cmd)
@@ -789,7 +796,7 @@ func start(ctx context.Context, h feature.Host, path string, servers map[string]
 	if len(cmds) > 0 {
 		logx.Noticef("chat commands: %s", strings.Join(cmds, ", "))
 	}
-	return nil
+	return fallback, nil
 }
 
 // describe is err for the log: for an addon, only its code, never the
@@ -906,9 +913,10 @@ func command(h feature.Host, server, label, n string, c chatCommand, models map[
 		a.cmds[name] = run // what a DM pass lets its holder run
 	}
 	if c.Fallback && c.Direct && a == nil {
-		fallback := func(ctx context.Context, m feature.Message, word, args string) feature.Action {
+		plain.unknown = func(ctx context.Context, m feature.Message) feature.Action {
+			word, args, ok := feature.ParseCommand(m.Text)
 			switch {
-			case !tickerLike.MatchString(word) || notTickers[word]:
+			case !ok || !m.Addressed || !tickerLike.MatchString(word) || notTickers[word]:
 				return feature.Action{} // left to the bot, as an unknown word
 			case c.Allowed != nil && refusal(ctx, h, m, name, c.allowed) != "":
 				return feature.Action{} // not theirs to run: as if unknown, naming no command they didn't type
@@ -920,9 +928,6 @@ func command(h feature.Host, server, label, n string, c chatCommand, models map[
 				act = withKeys(h, m, act, rows)
 			}
 			return act
-		}
-		if err := h.Fallback(fallback); err != nil {
-			logx.Warnf("MCP server %s: fallback of /%s skipped: %v", server, txt.Clamp(name, 40), err)
 		}
 	}
 	for _, alias := range c.Aliases {
@@ -948,9 +953,11 @@ func command(h feature.Host, server, label, n string, c chatCommand, models map[
 // left to the model.
 var tickerLike = regexp.MustCompile(`^[\p{L}\p{N}.^=-]{1,32}$`)
 
-// notTickers are /words that are a chat network's own, never a ticker, so
-// a fallback never takes them: Telegram's Start button sends /start.
-var notTickers = map[string]bool{"start": true, "stop": true, "help": true, "settings": true, "menu": true, "cancel": true}
+// notTickers are /words a fallback never takes: a chat network's own
+// (Telegram's Start button sends /start), and the bot's commands that leave
+// "/usage this month" to the model.
+var notTickers = map[string]bool{"start": true, "stop": true, "help": true, "settings": true, "menu": true, "cancel": true,
+	"usage": true, "credits": true, "tokens": true, "intro": true}
 
 // maxAbout caps a command's menu description, in characters: Discord's
 // limit, the shortest of the networks'.

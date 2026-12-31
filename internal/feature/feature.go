@@ -532,11 +532,6 @@ type Host interface {
 	// "/name args", the name in any case, gets fn's Action. A name another
 	// feature has taken is refused.
 	Command(cmd Command, fn func(ctx context.Context, m Message, args string) Action) error
-	// Fallback registers the catch-all: an addressed message whose text is
-	// "/word" or "/word args", where no command is named word, gets fn's
-	// Action once every OnMessage hook has passed, with word lowercased;
-	// a zero Action leaves it to the model. One per host: a second fails.
-	Fallback(fn func(ctx context.Context, m Message, word, args string) Action) error
 	// Keys sets the keys whose labels stand for their commands in any DM:
 	// a message of exactly one, where the DM's own keyboard has no such
 	// label, is handled as its command, so an old keyboard still works.

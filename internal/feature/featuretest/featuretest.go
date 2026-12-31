@@ -43,7 +43,6 @@ type Host struct {
 	read      []string
 	messages  []func(context.Context, feature.Message) feature.Action
 	repeats   []func(feature.Message) bool
-	fallback  func(context.Context, feature.Message, string, string) feature.Action
 	turns     []func(context.Context, feature.Message) feature.Additions
 	events    []func(context.Context, feature.Event)
 	presses   []func(context.Context, feature.Press) (string, bool)
@@ -620,29 +619,14 @@ func (h *Host) Stop() {
 // non-zero, counting only what applies to m, as the core does.
 func (h *Host) Message(ctx context.Context, m feature.Message) feature.Action {
 	h.mu.Lock()
-	hooks, fallback := slices.Clone(h.messages), h.fallback
+	hooks := slices.Clone(h.messages)
 	h.mu.Unlock()
 	for _, fn := range hooks {
 		if a := fn(ctx, m).For(m); !a.IsZero() {
 			return a
 		}
 	}
-	if word, args, ok := feature.ParseCommand(m.Text); ok && m.Addressed && fallback != nil && !h.commands.Has(word) {
-		return fallback(ctx, m, word, args).For(m)
-	}
 	return feature.Action{}
-}
-
-// Fallback records the catch-all, which Message calls as the core does; a
-// second fails.
-func (h *Host) Fallback(fn func(context.Context, feature.Message, string, string) feature.Action) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.fallback != nil {
-		return errors.New("a catch-all for unknown commands is already set")
-	}
-	h.fallback = fn
-	return nil
 }
 
 // Turn runs the OnTurn hooks on m and returns what each added.

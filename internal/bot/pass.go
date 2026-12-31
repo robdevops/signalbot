@@ -10,9 +10,9 @@ import (
 // A DM pass (feature.PassHooks) lets someone the DM gate refuses reach one
 // feature in their DM. The network hands on what they send there marked
 // Pass, and the core gives it to the pass's hooks alone: never to the
-// OnMessage, OnEvent or OnPress hooks, the fallback, OnTurn or the model,
-// and never into history. What no pass hook takes is dropped and logged
-// by the network as any refused DM (DMRefuser).
+// OnMessage, OnEvent or OnPress hooks, OnTurn or the model, and never into
+// history. What no pass hook takes is dropped and logged by the network as
+// any refused DM (DMRefuser).
 
 // passed reports whether chat, a DM, holds a DM pass now. It never blocks.
 func (b *Bot) passed(chat feature.Chat) bool {

@@ -1221,6 +1221,11 @@ func TestPlainFallback(t *testing.T) {
 		"AAPL":          "",
 		"/zzz":          "", // nothing for it: left to the model
 		"/start":        "", // Telegram's Start button
+		// the bot's own commands, which leave more words to the model
+		"/usage this month": "",
+		"/credits left":     "",
+		"/tokens today":     "",
+		"/intro please":     "",
 	} {
 		got := say(text)
 		if got.Answer != want {

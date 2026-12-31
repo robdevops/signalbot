@@ -49,10 +49,6 @@ func (s *passSpies) register(b *Bot) {
 		s.saw(&s.others, "message "+m.Text)
 		return feature.Action{}
 	})
-	b.Fallback(func(_ context.Context, m feature.Message, word, _ string) feature.Action {
-		s.saw(&s.others, "fallback "+word)
-		return feature.Action{}
-	})
 	b.OnTurn(func(_ context.Context, m feature.Message) feature.Additions {
 		s.saw(&s.others, "turn "+m.Text)
 		return feature.Additions{}
@@ -118,7 +114,7 @@ func startPass(t *testing.T, o options) (*harness, *passSpies) {
 }
 
 // A message a DM pass let in goes to the pass's Message hook alone: never
-// another hook, the fallback, OnTurn or the model, and nothing of it is
+// another hook, OnTurn or the model, and nothing of it is
 // kept. Its answer is sent; one it doesn't take (zero, or only asking the
 // model) is refused as the network refuses a DM, with nothing sent.
 func TestPassMessage(t *testing.T) {

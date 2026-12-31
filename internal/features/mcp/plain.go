@@ -37,6 +37,8 @@ type plainDirect struct {
 	silent        bool            // its answers, and its buttons' posts, notify no one
 	linkTexts     bool            // its answers, and its buttons' posts, show only their links' texts where many would show as "text (url)"
 	hidden        map[string]bool // its tools for the bot alone, never the model: the onPress a result may name
+	// unknown answers a /word no command takes; nil without a fallback command.
+	unknown func(context.Context, feature.Message) feature.Action
 }
 
 func newPlainDirect(h feature.Host, server, title string, c conn, again *reruns) *plainDirect {

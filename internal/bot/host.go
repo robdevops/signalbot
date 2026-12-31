@@ -83,14 +83,6 @@ func (b *Bot) Within(chat feature.Chat) string {
 	return ""
 }
 
-func (b *Bot) Fallback(fn func(context.Context, feature.Message, string, string) feature.Action) error {
-	if b.fallback != nil {
-		return errors.New("a catch-all for unknown commands is already set")
-	}
-	b.fallback = fn
-	return nil
-}
-
 // Keys sets the labels that stand for commands in any DM.
 func (b *Bot) Keys(keys []feature.Key) {
 	b.keys.defaults(keys)

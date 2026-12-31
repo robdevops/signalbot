@@ -66,14 +66,6 @@ func (cmd Command) Listed(groups []ToolGroup) []ToolGroup {
 	return append(groups, ToolGroup{Names: []string{head + cmd.Name}})
 }
 
-// Has reports whether name is taken.
-func (c *Commands) Has(name string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, ok := c.taken[name]
-	return ok
-}
-
 // List is the commands taken, sorted by name.
 func (c *Commands) List() []Command {
 	c.mu.Lock()

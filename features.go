@@ -28,11 +28,11 @@ var features = []func(feature.Host) error{
 	links.Register,
 	chartsFeature,     // after websearch, for the tools line; build tag nocharts
 	imagegen.Register, // after charts, for the tools line
-	mcp.Register,      // after websearch and charts, for the tools line
-	groupctx.Register, // after mcp, whose hook must see group chatter first: groupctx keeps all of it
 	schedule.Register,
 	rss.Register,
 	usage.Register,
+	mcp.Register,      // after every command, as a server's fallback takes any other /word
+	groupctx.Register, // after mcp, whose hook must see group chatter first: groupctx keeps all of it
 }
 
 // enabled is features without those this build leaves out.
