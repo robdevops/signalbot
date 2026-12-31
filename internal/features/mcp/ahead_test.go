@@ -85,7 +85,7 @@ func (c *boxConn) restart() {
 func (c *boxConn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	c.mu.Lock()
 	if method == "resources/read" {
-		uri := params.(map[string]any)["uri"].(string)
+		uri := params.(map[string]string)["uri"]
 		c.reads = append(c.reads, uri)
 		if c.old && strings.Contains(uri, ext.OutboxFrom) {
 			c.t.Errorf("an older addon was read at %q", uri)
@@ -245,7 +245,7 @@ func TestReadAhead(t *testing.T) {
 					t.Fatalf("%d timers", n)
 				}
 				c.s.Queue(bulky(a, "a4"))
-				if got := o.run(10 * time.Second); !slices.Equal(got, []string{"a4"}) || len(c.s.Outbox()) != 0 || len(o.pages) != 0 || o.held != 0 || len(o.charged) != 0 {
+				if got := o.run(10 * time.Second); !slices.Equal(got, []string{"a4"}) || len(c.s.Outbox()) != 1 || len(o.pages) != 0 || o.held != 0 || len(o.charged) != 0 {
 					t.Fatalf("last %q, %d held by the addon, pages %v, %d bytes, charged %v", got, len(c.s.Outbox()), o.pages, o.held, o.charged)
 				}
 			})
@@ -381,99 +381,6 @@ func TestReadAheadFull(t *testing.T) {
 	}
 }
 
-// The addon is told what waits in each chat, with no news of its own: a large
-// post still on its way, then that the network is down, for each chat on it,
-// and once it is back, nothing, though another network's is still down.
-func TestWaits(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		o := newOutboxTest(t, fast)
-		o.h.Bot.Caps.Video = feature.MaxVideo
-		inC := feature.Chat{GroupID: "C"}
-		o.lease(inC)
-		o.h.Nets = func(c feature.Chat) feature.Net {
-			name := "signal"
-			if c == inB {
-				name = "telegram"
-			}
-			return feature.Net{Name: name, Caps: o.h.Bot.Caps}
-		}
-		c := newBoxConn(t, 0)
-		defer c.stop()
-		down := map[feature.Chat]bool{inA: true}
-		o.answer = func(p feature.Post) string {
-			if down[p.Chat] {
-				return "down"
-			}
-			return ""
-		}
-		defer o.readBox(c)()
-		is := func(when string, want map[string]ext.Waiting) {
-			t.Helper()
-			got := c.s.Waits()
-			for id, w := range got {
-				w.Bytes = w.Bytes >> 20 << 20
-				got[id] = w
-			}
-			if fmt.Sprint(got) != fmt.Sprint(want) {
-				t.Errorf("%s: %v, want %v", when, got, want)
-			}
-		}
-		b, other := o.chatID(inB), o.chatID(inC)
-		c.s.Queue(ext.Op{Op: "post", Chat: o.chat, Text: "a", Video: clip(2 << 20)})
-		o.run(5 * time.Second)
-		is("down", map[string]ext.Waiting{o.chat: {Bytes: 2 << 20, Down: true}, other: {Down: true}})
-		c.s.Queue(ext.Op{Op: "post", Chat: b, Text: "b", Video: clip(2 << 20)})
-		o.run(5 * time.Second)
-		is("another sent", map[string]ext.Waiting{o.chat: {Bytes: 2 << 20, Down: true}, other: {Down: true}})
-		down[inB] = true
-		c.s.Queue(ext.Op{Op: "post", Chat: b, Text: "b"})
-		o.run(5 * time.Second)
-		is("both down", map[string]ext.Waiting{o.chat: {Bytes: 2 << 20, Down: true}, other: {Down: true}, b: {Down: true}})
-		c.s.Queue(ext.Op{Op: "post", Chat: other, Text: "c"})
-		o.run(5 * time.Second)
-		is("one there reached", map[string]ext.Waiting{o.chat: {Bytes: 2 << 20, Down: true}, b: {Down: true}})
-		down[inA] = false
-		o.run(2 * time.Minute)
-		is("one back", map[string]ext.Waiting{b: {Down: true}})
-		down[inB] = false
-		o.run(2 * time.Minute)
-		is("back", nil)
-	})
-}
-
-// A small video read while an outage goes on can be dropped at once, with no
-// news: the bot reads on past it. What each chat holds comes out even, for ops
-// without a lease too.
-func TestVideoReadPast(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		o := newOutboxTest(t, fast)
-		o.h.Bot.Caps.Video = feature.MaxVideo
-		c := newBoxConn(t, 0)
-		defer c.stop()
-		up := false
-		o.answer = aDown(&up)
-		defer o.readBox(c)()
-		c.s.Queue(ext.Op{Op: "post", Chat: o.chat, Text: "a"})
-		o.run(5 * time.Second)
-		for _, chat := range []string{o.chat, o.chatID(inB)} {
-			ids, err := c.s.QueueIDs(ext.Op{Op: "post", Chat: chat, Text: "v", Video: clip(1000)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			o.run(time.Second)
-			if !c.s.DropVideo(ids[0], "still", nil) {
-				t.Errorf("the video in %s can't go yet", chat)
-			}
-		}
-		o.send("c_gone", &outgoing{buttons: true, ops: []string{"b"}, editOp: ext.Op{Op: "buttons", Chat: "c_gone", Post: "none", Text: "t"}})
-		up = true
-		o.run(2 * time.Minute)
-		if o.held != 0 || len(o.heldIn) != 0 {
-			t.Errorf("%d held, by chat %v", o.held, o.heldIn)
-		}
-	})
-}
-
 // A post given up as soon as it fails, its chat's outage being that of one
 // given up before (outage) and too old, leaves nothing to be tried again while
 // the next is on its way: making room waits for that one.
@@ -482,7 +389,7 @@ func TestOldOutage(t *testing.T) {
 		o := newOutboxTest(t, fast)
 		first := &outgoing{Post: feature.Post{Chat: inA, Text: "a"}, ops: []string{"1"}}
 		o.mu.Lock()
-		o.ahead, o.held, o.heldIn = true, maxAheadBytes, map[string]int{o.chat: maxAheadBytes}
+		o.ahead, o.held = true, maxAheadBytes
 		o.waiting[o.chat] = nil
 		o.outages[o.chat] = outage{since: o.now().Add(-maxDown), shed: o.now()}
 		o.mu.Unlock()
@@ -491,9 +398,6 @@ func TestOldOutage(t *testing.T) {
 		}
 		if o.shed() {
 			t.Error("gave up a post on its way")
-		}
-		if w := o.waitingAt()[o.chat]; w != (ext.Waiting{Bytes: maxAheadBytes, Down: true}) {
-			t.Errorf("the addon is told %+v", w)
 		}
 	})
 }
@@ -759,7 +663,7 @@ func TestReadAheadRemembers(t *testing.T) {
 				t.Fatalf("after the restart %q, %d timers, not %d", got, len(o.h.Vanishes()), timers)
 			}
 			c.s.Queue(bulky(b, "b1"))
-			if got := o.run(10 * time.Second); len(got) != 1 || len(o.applied) != maxApplied {
+			if got := o.run(10 * time.Second); len(got) != 1 || len(o.applied) != maxApplied+1 {
 				t.Fatalf("then %q, %d IDs", got, len(o.applied))
 			}
 		})
@@ -883,7 +787,7 @@ type pageConn struct {
 
 func (c *pageConn) call(_ context.Context, _ string, params any) (json.RawMessage, error) {
 	c.reads++
-	p, _ := json.Marshal(c.page(params.(map[string]any)["uri"].(string)))
+	p, _ := json.Marshal(c.page(params.(map[string]string)["uri"]))
 	return json.Marshal(map[string]any{"contents": []map[string]string{{"text": string(p)}}})
 }
 

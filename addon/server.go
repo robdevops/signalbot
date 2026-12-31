@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"runtime/debug"
 	"slices"
@@ -89,8 +88,6 @@ type Server struct {
 	subscribed   bool
 	outbox       []held                 // ops the bot hasn't let go of, oldest first
 	seq          int64                  // the last op's sequence number
-	passed       int64                  // the last op's before the page the bot read last
-	waits        map[string]Waiting     // what waited at the bot at its last read, by chat
 	wire         *wire                  // Run's, while it runs
 	asked        int64                  // the last request's sequence number
 	pending      map[string]chan answer // the requests to the bot awaiting an answer, by ID
@@ -638,40 +635,6 @@ func (s *Server) Outbox() []Held {
 	return out
 }
 
-// Waits is what waits at the bot, as of its last read, by chat: each chat
-// whose network it can't reach, and each other where LargeWait bytes of posts
-// or more wait to go. It is nil if there is none, or with an older bot. The
-// bot takes 24 MiB of waiting posts in all; past that it reads no chat's posts
-// for a while, then drops some. So send a chat whose network is down little
-// media.
-func (s *Server) Waits() map[string]Waiting {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return maps.Clone(s.waits)
-}
-
-// DropVideo takes the video off the held post with the ID id, leaving it
-// text and images, and reports whether it did: only once the bot has read on
-// past the post, so it surely has the video itself; until then, try again
-// later. An outage can hold a post here long after the bot sent it, and a
-// video is large. Only a bot started again would read the post again.
-func (s *Server) DropVideo(id, text string, images []Image) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.outbox {
-		h := &s.outbox[i]
-		if h.Op.ID != id {
-			continue
-		}
-		if h.Op.Video == nil || h.seq > s.passed {
-			return false
-		}
-		h.Op.Video, h.Op.Text, h.Op.Images = nil, text, images
-		return true
-	}
-	return false
-}
-
 // Restore puts saved ops back in the outbox. Call it before Run and before
 // any Queue, so the ops stay in the order they were queued. They keep their
 // IDs, so the bot, which remembers the IDs it applied, never applies one
@@ -1104,15 +1067,6 @@ func (s *Server) methods() map[string]handler {
 			if !ok {
 				return nil, &rpcError{codeNotFound, "resource not found"}
 			}
-			var m struct {
-				Meta struct {
-					Waits map[string]Waiting `json:"io.github.robdevops.signalbot/waiting"`
-				} `json:"_meta"`
-			}
-			json.Unmarshal(raw, &m) // optional
-			s.mu.Lock()
-			s.waits = m.Meta.Waits
-			s.mu.Unlock()
 			cursor, from, ahead := strings.Cut(cursor, OutboxFrom)
 			if !ahead {
 				from = cursor
@@ -1190,7 +1144,6 @@ func (s *Server) read(cursor, from string) Page {
 		last = h.seq
 	}
 	page.Cursor = s.nonce + "." + strconv.FormatInt(last, 10)
-	s.passed = after // back when the bot reads again from before
 	s.mu.Unlock()
 	if changed && s.cfg.Changed != nil {
 		s.cfg.Changed()

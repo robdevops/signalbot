@@ -192,12 +192,8 @@ func (a *addon) drain(ctx context.Context) bool {
 		past := len(a.past) // the ops this read lets the addon forget
 		runs := a.runs
 		a.mu.Unlock()
-		params := map[string]any{"uri": uri}
-		if waits := a.waitingAt(); ahead && len(waits) > 0 {
-			params["_meta"] = map[string]any{ext.KeyWaiting: waits}
-		}
 		rctx, cancel := context.WithTimeout(ctx, callTimeout)
-		res, err := a.conn.call(rctx, "resources/read", params)
+		res, err := a.conn.call(rctx, "resources/read", map[string]string{"uri": uri})
 		cancel()
 		var r struct {
 			Contents []struct {
@@ -227,9 +223,7 @@ func (a *addon) drain(ctx context.Context) bool {
 			return false
 		}
 		var ids []string
-		video := false
 		for _, o := range p.Ops {
-			video = video || o.Video != nil
 			if why := a.apply(o); why != "" {
 				dropped[why]++
 			}
@@ -246,9 +240,6 @@ func (a *addon) drain(ctx context.Context) bool {
 			if !p.More {
 				a.unseen = nil
 				clear(a.charged) // any left are no longer in the outbox
-			}
-			if video && len(a.sending) > 0 {
-				a.tellWaits() // the next read lets the addon drop the video (ext.Server.DropVideo)
 			}
 		}
 		a.mu.Unlock()
@@ -317,72 +308,6 @@ func (a *addon) room(more bool) (ok bool, in time.Duration) {
 	return in == 0, in
 }
 
-// waitingAt is what the addon is told waits here (ext.KeyWaiting), by chat.
-// A chat's network is down if its own posts say so, or those of another chat
-// there and nothing went out in this one since that began.
-func (a *addon) waitingAt() map[string]ext.Waiting {
-	waits, chats, down := map[string]ext.Waiting{}, map[string]feature.Chat{}, map[string]time.Time{}
-	a.mu.Lock()
-	for id, n := range a.heldIn {
-		t := a.trouble[id]
-		if t.down > 0 {
-			down[id] = t.since
-		}
-		if t.down > 0 || n >= ext.LargeWait {
-			waits[id] = ext.Waiting{Bytes: n, Down: t.down > 0}
-		}
-	}
-	if len(down) > 0 {
-		for id, l := range a.leases {
-			chats[id] = l.Chat
-		}
-	}
-	a.mu.Unlock()
-	nets, since := map[string]string{}, map[string]time.Time{} // each chat's network, and when the last outage there began
-	for id, chat := range chats {
-		nets[id] = a.host.Net(chat).Name
-		if t := down[id]; t.After(since[nets[id]]) {
-			since[nets[id]] = t
-		}
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for id, net := range nets {
-		if t := since[net]; !t.IsZero() && !a.reached[id].After(t) {
-			waits[id] = ext.Waiting{Bytes: a.heldIn[id], Down: true}
-		}
-	}
-	a.told = waits
-	maps.DeleteFunc(a.reached, func(id string, _ time.Time) bool { _, ok := a.leases[id]; return !ok })
-	return waits
-}
-
-// tellWaits has the addon told again what waits (waitingAt), by a read. a.mu is
-// held.
-func (a *addon) tellWaits() {
-	if a.ahead {
-		a.poke()
-	}
-}
-
-// notDown has the addon told, if it was last told that the network of the
-// chat whose pseudonym is id is down, that it may not be. a.mu is held.
-func (a *addon) notDown(id string) {
-	if a.told[id].Down {
-		a.tellWaits()
-	}
-}
-
-// reach notes that an op went out in the chat whose pseudonym is id. a.mu is
-// held.
-func (a *addon) reach(id string) {
-	if a.reached == nil {
-		a.reached = map[string]time.Time{}
-	}
-	a.reached[id] = a.now()
-	a.notDown(id)
-}
-
 // shed gives up a post, if those waiting fill maxAheadBytes, of the chat
 // that holds the most of the ones whose network has been down for maxFull, so
 // that chat's outage doesn't stop the others, and reports whether it did.
@@ -395,8 +320,16 @@ func (a *addon) shed() bool {
 	}
 	var id string
 	most := 0
-	for c, n := range a.heldIn {
-		if t := a.trouble[c]; n > most && t.down > 0 && now.Sub(t.since) >= maxFull {
+	for c, held := range a.waiting {
+		t := a.trouble[c]
+		if t.down == 0 || t.out == nil || now.Sub(t.since) < maxFull { // out is nil if the last was given up as it failed
+			continue
+		}
+		n := t.out.size
+		for _, out := range held {
+			n += out.size
+		}
+		if n > most {
 			id, most = c, n
 		}
 	}
@@ -411,7 +344,7 @@ func (a *addon) shed() bool {
 		a.giveUp(id, held[0])
 		return true
 	}
-	stopped := t.again != nil && t.again.Stop() // else it is being tried: that settles it
+	stopped := t.again.Stop() // else it is being tried: that settles it
 	if stopped {
 		a.outages[id] = outage{t.since, now}
 	}
@@ -814,7 +747,6 @@ type outgoing struct {
 	texts    []string // each op's text, in turn, as merged into Text
 	tries    int      // how often it was dropped
 	size     int      // its bytes in memory, counted in addon.held until it is made
-	id       string   // the pseudonym of its chat, as counted in addon.heldIn
 	// edit is not a post but an edit op's: the ID of the post op whose
 	// text it replaces with Text.
 	edit string
@@ -894,12 +826,8 @@ func (a *addon) send(id string, out *outgoing) (why string) {
 		a.sending[op] = true
 	}
 	if len(out.ops) > 0 { // not typing, which nothing waits for
-		out.id, out.size = id, out.bytes()
+		out.size = out.bytes()
 		a.held += out.size
-		if a.heldIn == nil {
-			a.heldIn = map[string]int{}
-		}
-		a.heldIn[id] += out.size
 	}
 	if held, waiting := a.waiting[id]; waiting {
 		if n := len(held); n > 0 && held[n-1].fits(out) {
@@ -1057,7 +985,6 @@ func (a *addon) answered(id string, ok bool) {
 		}
 		a.trouble[id] = trouble{refused: t.refused}
 	}
-	a.reach(id)
 }
 
 // mailNext mails the next post held for the chat whose pseudonym is id, if
@@ -1069,7 +996,6 @@ func (a *addon) mailNext(id string) {
 	if len(held) == 0 {
 		delete(a.waiting, id)
 		delete(a.trouble, id) // it was these posts': the next starts afresh
-		a.notDown(id)
 	} else {
 		a.waiting[id] = held[1:]
 	}
@@ -1138,15 +1064,11 @@ func (a *addon) again(id string, out *outgoing, down bool) bool {
 				t.since, first = o.since, false
 			}
 		}
-		if t.down == 0 {
-			a.tellWaits()
-		}
 		wait = min(postRetry<<min(t.down, 10), maxDownRetry)
 		t.down++
 	} else {
 		wait = postRetry << min(t.refused, maxPostTries)
 		t.refused, t.down = t.refused+1, 0
-		a.notDown(id)
 	}
 	delete(a.outages, id) // t has it from here, or the network answered
 	over := down && now.Sub(t.since) >= maxDown || !down && t.refused >= maxPostTries
@@ -1259,23 +1181,12 @@ func (a *addon) sent(log logx.L, out *outgoing, ok bool) {
 		if a.trouble[id] != (trouble{}) {
 			a.trouble[id] = trouble{}
 		}
-		a.reach(id)
 	}
 	for _, id := range out.ops {
 		delete(a.sending, id)
 		a.remember(id)
 	}
 	a.held -= out.size
-	if out.size > 0 {
-		id := out.id
-		was := a.heldIn[id]
-		if a.heldIn[id] -= out.size; a.heldIn[id] <= 0 {
-			delete(a.heldIn, id)
-		}
-		if was >= ext.LargeWait && a.heldIn[id] < ext.LargeWait {
-			a.tellWaits()
-		}
-	}
 	a.settle()
 	if len(a.sending) == 0 && a.behind { // the addon still holds what was read ahead: a read lets it go
 		a.behind = false

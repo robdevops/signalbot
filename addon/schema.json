@@ -312,15 +312,6 @@
       },
       "required": ["role", "content", "model"]
     },
-    "Waiting": {
-      "description": "The posts the bot has read for a chat and not sent yet. A resources/read of the outbox has one in _meta[\"io.github.robdevops.signalbot/waiting\"], an object by the chat's pseudonym, for each chat whose network can't be reached or where 1 MiB or more waits; the key is left out when there is none. The bot reads again, news or not, once a chat has less waiting, or its network goes down or is back.",
-      "type": "object",
-      "properties": {
-        "bytes": {"description": "About how many bytes they take, with their media. The bot holds 24 MiB for all chats together.", "type": "integer", "minimum": 0},
-        "down": {"description": "The chat's network can't be reached, going by its last posts, or those of another chat there.", "type": "boolean"}
-      },
-      "required": ["bytes"]
-    },
     "Held": {
       "description": "An op the bot hasn't let go of yet, though it may have read past it, as an addon may save it, with its ID, to post it after a restart. Not on the wire.",
       "type": "object",

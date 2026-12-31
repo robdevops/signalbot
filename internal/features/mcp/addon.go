@@ -346,9 +346,6 @@ type addon struct {
 	unseen  map[string]bool        // the IDs of ops from before it, or the bot, last started, until its outbox is read to its end: it may hold any
 	runs    int                    // how often it has exited or started
 	held    int                    // about the bytes of the posts in sending
-	heldIn  map[string]int         // and of those in each chat, by its pseudonym
-	told    map[string]ext.Waiting // what the last read told the addon waits (waitingAt)
-	reached map[string]time.Time   // when an op last went out in each leased chat, by its pseudonym
 	applied []string               // the IDs of its last ops applied, oldest first
 	done    map[string]bool        // applied, as a set
 	sending map[string]bool        // the IDs of ops held or in a mailbox: posts, and others made in their turn

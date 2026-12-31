@@ -409,65 +409,6 @@ func TestReadAhead(t *testing.T) {
 	held(s2, 1)
 }
 
-// A held op's video can go once the bot has read on past it, not before, as
-// its page may not have arrived, and afresh once the bot starts again.
-func TestDropVideo(t *testing.T) {
-	s := New(Config{Name: "game"})
-	c := start(t, s)
-	c.result("initialize", map[string]any{"protocolVersion": Protocol, "capabilities": map[string]any{
-		"experimental": map[string]Capability{KeyAddon: {Version: Version, Video: 1 << 20}}}}, nil)
-	read := func(uri string) Page {
-		t.Helper()
-		var r struct{ Contents []resourceContent }
-		c.result("resources/read", uriParams{OutboxURI + "/" + uri}, &r)
-		var p Page
-		json.Unmarshal([]byte(r.Contents[0].Text), &p)
-		return p
-	}
-	state := func(want string) {
-		t.Helper()
-		var got []string
-		for _, h := range s.Outbox() {
-			o := h.Op.Text
-			if h.Op.Video != nil {
-				o += "+video"
-			}
-			got = append(got, o)
-		}
-		if g := strings.Join(got, ", "); g != want {
-			t.Errorf("held %q, want %q", g, want)
-		}
-	}
-	drop := func(id string, want bool) {
-		t.Helper()
-		if got := s.DropVideo(id, "still", []Image{{Data: "BBBB", MimeType: "image/png"}}); got != want {
-			t.Errorf("DropVideo(%q) = %t", id, got)
-		}
-	}
-	ids, err := s.QueueIDs(Op{Op: "post", Chat: "c_one", Text: "a"},
-		Op{Op: "post", Chat: "c_two", Text: "b", Video: &Video{Data: "AAAA", MimeType: "video/mp4"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	state("a, b+video")
-	one := read("0").Cursor
-	drop(ids[1], false)
-	s.Queue(Op{Op: "post", Chat: "c_two", Text: "c"})
-	read("0" + OutboxFrom + one)
-	state("a, b+video, c")
-	read("0") // the bot started again
-	drop(ids[1], false)
-	read("0" + OutboxFrom + one)
-	drop(ids[0], false) // no video
-	drop("other", false)
-	drop(ids[1], true)
-	drop(ids[1], false)
-	state("a, still, c")
-	if p := read("0"); len(p.Ops) != 3 || p.Ops[1].ID != ids[1] || p.Ops[1].Text != "still" || p.Ops[1].Video != nil || len(p.Ops[1].Images) != 1 {
-		t.Errorf("read again: %+v", p.Ops)
-	}
-}
-
 // Ops saved before a restart come back with their IDs, and a new run's
 // first read, whatever its cursor, gets them; ones held past Keep, an hour
 // unless set, go.
