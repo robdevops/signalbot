@@ -47,9 +47,8 @@
       "type": "object",
       "properties": {
         "chat": {"description": "The chat's pseudonym.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
-        "sender": {"description": "The sender's pseudonym, in that chat unless global_ids. Written as {u_…} in a post, the bot puts in their name.", "type": "string", "pattern": "^u_[a-z2-7]{26}$"},
+        "sender": {"description": "The sender's pseudonym, in that chat only. Written as {u_…} in a post, the bot puts in their name.", "type": "string", "pattern": "^u_[a-z2-7]{26}$"},
         "ref": {"description": "A handle for the message, for a react op, good for 24 hours.", "type": "string", "pattern": "^r_[a-z2-7]{26}$"},
-        "addressed": {"description": "The message was addressed to the bot.", "type": "boolean"},
         "group": {"description": "The chat is a group, not a DM.", "type": "boolean"},
         "sent": {"description": "When the bot got the message, in Unix seconds.", "type": "integer", "minimum": 0},
         "edited": {"description": "When the bot got the edit, in Unix seconds; 0 for an original.", "type": "integer", "minimum": 0},
@@ -74,7 +73,7 @@
         "dm": {"description": "A group direct command's or press's, with the addon block's dm_from_groups (capability dmFromGroups): the pseudonym of the sender's (or presser's) DM with the bot, the chat the addon sees when they write there, leased to the addon for 24 hours as the call's chat is, so it may post there. Post there with a report: the network may refuse a first DM (Telegram, until the person has started the bot; Discord, if they turned off DMs from the server's members). Someone the bot's <NETWORK>_DM_USERS doesn't let DM it gets one only in a group the addon block's chats lists by ID (never \"all\"), and then it is offered, not yet leased: a DM pass, with which what they send there reaches this addon alone (its direct commands, buttons and watches), for 24 hours from their last use of it, is given only if the addon uses the DM: a post op to dm, read from the outbox while the call runs or within 15 seconds after it, is sent there, or it isn't sent and the post's report call's result has linkOffered. Otherwise nothing of it is kept, and a later post there is dropped. Once they hold a pass, each use renews it, and dm is leased as for anyone else. Absent where the bot may not DM them, in a DM, for a message a schedule delivered, and in every other call.", "type": "string", "pattern": "^c_[a-z2-7]{26}$"},
         "dmLink": {"description": "A group direct command's or press's, with dm_from_groups, whether or not dm is there: a link that opens a DM with the bot where the network has one (Telegram's https://t.me/<bot>, Discord's https://discord.com/users/<bot id>, Slack's https://slack.com/app_redirect?app=<app id>&team=<workspace id>, the bot's App Home); absent elsewhere (Signal), where the addon says it in words. On Telegram, add ?start=<command> (letters, digits and _) and pressing Start sends /<command> in the DM, as if typed.", "type": "string", "format": "uri"}
       },
-      "required": ["chat", "sender", "ref", "addressed", "group", "sent", "edited"]
+      "required": ["chat", "sender", "ref", "group", "sent", "edited"]
     },
     "Watch": {
       "description": "A direct command's result's _meta[\"io.github.robdevops.signalbot/watch\"]: the messages matching pattern in the command's chat, until until, go to tool instead of the model. The bot refuses a pattern that would match ordinary chat, and shortens until to the addon block's watch_max. With replies, the watch takes only replies to the addon's own messages, and pattern, then optional, must match them too.",

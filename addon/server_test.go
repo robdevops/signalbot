@@ -247,7 +247,7 @@ func TestCall(t *testing.T) {
 	initialize(c, "")
 	var r Result
 	c.result("tools/call", map[string]any{"name": "echo", "arguments": map[string]string{"text": "hi"},
-		"_meta": map[string]any{KeyContext: Context{Chat: "c_one", Sender: "u_alice", Addressed: true, Group: true, Sent: 100}}}, &r)
+		"_meta": map[string]any{KeyContext: Context{Chat: "c_one", Sender: "u_alice", Group: true, Sent: 100}}}, &r)
 	if len(r.Content) != 1 || r.Content[0].Text != "hi from u_alice in c_one" || r.Meta == nil || r.Meta.React != "👍" {
 		t.Errorf("with context %+v", r)
 	}
@@ -690,7 +690,7 @@ func TestButtons(t *testing.T) {
 	}
 	var r Result
 	c.result("tools/call", map[string]any{"name": "geo_press", "arguments": Press{Press: "start:g1"},
-		"_meta": map[string]any{KeyContext: Context{Chat: "c_one", Sender: "u_one", Ref: "r_one", Addressed: true, Group: true}}}, &r)
+		"_meta": map[string]any{KeyContext: Context{Chat: "c_one", Sender: "u_one", Ref: "r_one", Group: true}}}, &r)
 	if p := <-got; p != (Press{Press: "start:g1"}) || len(r.Content) != 1 || r.Content[0].Text != "Starting!" {
 		t.Errorf("press %+v, result %+v", p, r)
 	}

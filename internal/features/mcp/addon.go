@@ -27,15 +27,14 @@ import (
 
 // addonConfig is a server's "addon" block: what an addon may do, and where.
 type addonConfig struct {
-	Chats     []string `json:"chats"` // group and channel IDs, or "all"
-	DMs       bool     `json:"dms"`
-	Post      bool     `json:"post"`
-	React     bool     `json:"react"`
-	Watch     bool     `json:"watch"`
-	WatchMax  string   `json:"watch_max"` // how long a watch may last: 1h by default, 48h at most
-	Names     bool     `json:"names"`     // the context carries the sender's display name
-	Handles   bool     `json:"handles"`   // the context carries the sender's username, where the network has one
-	GlobalIDs bool     `json:"global_ids"`
+	Chats    []string `json:"chats"` // group and channel IDs, or "all"
+	DMs      bool     `json:"dms"`
+	Post     bool     `json:"post"`
+	React    bool     `json:"react"`
+	Watch    bool     `json:"watch"`
+	WatchMax string   `json:"watch_max"` // how long a watch may last: 1h by default, 48h at most
+	Names    bool     `json:"names"`     // the context carries the sender's display name
+	Handles  bool     `json:"handles"`   // the context carries the sender's username, where the network has one
 	// DMFromGroups: a group command's or press's context carries the
 	// sender's DM, leased, so the addon may go on there
 	DMFromGroups bool         `json:"dm_from_groups"`
@@ -68,7 +67,7 @@ type rateConfig struct {
 // addonSettings are the keys an addon block may have, rateSettings its
 // rate's and modelSettings its model's.
 var (
-	addonSettings = []string{"chats", "dms", "post", "react", "watch", "watch_max", "names", "handles", "global_ids", "dm_from_groups", "rate", "model"}
+	addonSettings = []string{"chats", "dms", "post", "react", "watch", "watch_max", "names", "handles", "dm_from_groups", "rate", "model"}
 	rateSettings  = []string{"per_minute", "burst"}
 	modelSettings = []string{"per_hour", "max_tokens"}
 )
@@ -444,11 +443,8 @@ func (a *addon) pseudonym(prefix, data string) string {
 // chatID is the addon's name for chat.
 func (a *addon) chatID(chat feature.Chat) string { return a.pseudonym("c_", "chat\x00"+chat.Key()) }
 
-// userID is the addon's name for sender: in chat only, unless global_ids.
+// userID is the addon's name for sender, in chat only.
 func (a *addon) userID(chat feature.Chat, sender string) string {
-	if a.cfg.GlobalIDs {
-		return a.pseudonym("u_", "user\x00"+sender)
-	}
 	return a.pseudonym("u_", "user\x00"+chat.Key()+"\x00"+sender)
 }
 
@@ -477,7 +473,7 @@ func (a *addon) context(m feature.Message, at time.Time) ext.Context {
 		a.names[m.Chat.Key()+"\x00"+user] = seen{m.Name, now.Add(nameLife)}
 	}
 	a.mu.Unlock()
-	c := ext.Context{Chat: a.chatID(m.Chat), Sender: user, Ref: id, Addressed: m.Addressed, Group: m.Chat.GroupID != "", Sent: at.Unix()}
+	c := ext.Context{Chat: a.chatID(m.Chat), Sender: user, Ref: id, Group: m.Chat.GroupID != "", Sent: at.Unix()}
 	if a.networks {
 		c.Network = a.host.Net(m.Chat).Name
 	}

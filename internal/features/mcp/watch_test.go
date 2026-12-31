@@ -331,7 +331,7 @@ func TestWatch(t *testing.T) {
 		t.Fatalf("the addon got %q", texts)
 	}
 	first := g[0].Context
-	if first.Edited != 0 || first.Addressed || !first.Group || g[1].Context.Sender == first.Sender || !g[1].Context.Addressed {
+	if first.Edited != 0 || !first.Group || g[1].Context.Sender == first.Sender {
 		t.Fatalf("contexts %+v", g)
 	}
 	for _, e := range g[3:] {

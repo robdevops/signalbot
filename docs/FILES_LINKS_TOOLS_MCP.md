@@ -197,7 +197,7 @@ An addon written in Go can use the package [`github.com/robdevops/signalbot/addo
     "dms": false,
     "post": true, "react": true, "watch": true,
     "watch_max": "1h",
-    "names": false, "handles": false, "global_ids": false,
+    "names": false, "handles": false,
     "rate": {"per_minute": 40, "burst": 10}
     // "model": {"per_hour": 30, "max_tokens": 4000}, only for an addon that asks the model
     // "dm_from_groups": true, only for an addon that goes on in the DM of whoever used it in a group
@@ -215,7 +215,6 @@ An addon written in Go can use the package [`github.com/robdevops/signalbot/addo
 | `watch_max` | the longest a watch may last: 1s to 48h, default 1h |
 | `names` | each call it gets carries the sender's display name, as `name`; where the bot knows none (they have set none, or on Slack until it has looked theirs up), that is their username, if it knows it. Off, it gets none |
 | `handles` | each call it gets carries the sender's username without the @, as `handle` (Go: `Context.Handle`), where the network has one: Telegram, Discord and Slack, and Signal when the bot's contact list has it; absent otherwise. Off, it gets none. It is apart from `names`: either may be on without the other. On Signal, think before turning it on: a Signal username isn't shown on a profile or in a group, only known to those its owner gave it to, so an addon with `handles` and `post` could show it to the rest of a group ([PRIVACY.md](../PRIVACY.md#addons)) |
-| `global_ids` | a person has the same ID in every chat. Off, each chat gives them a different one, so the addon can't follow someone between groups |
 | `rate` | its posts a minute in each chat (`per_minute`, default 40), with bursts of `burst` (default 10); its reactions have the same rate, counted apart, so reactions never cost it a post |
 | `dm_from_groups` | a command or button press in a group gives it the DM of the person who used it, so it may go on there; in a group or channel `chats` lists by ID, someone `<NETWORK>_DM_USERS` doesn't let DM the bot gets a DM pass for this addon alone once the addon posts to their DM, or offers them its link when that post fails ([DMs from a group](#dms-from-a-group)). Needs `dms` and `post` |
 | `model` | it may ask the bot's model (below): at most `per_hour` requests an hour, all chats together (default 30), each answer at most `max_tokens` tokens (default 4000, at most 32000) |

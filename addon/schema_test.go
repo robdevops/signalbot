@@ -430,7 +430,7 @@ func TestSchemaSamples(t *testing.T) {
 	}{
 		{"Capability", Capability{Version: Version, Network: "signal"}},
 		{"Capability", Capability{Version: Version}},
-		{"Context", Context{Chat: chatID, Sender: senderID, Ref: refID, Addressed: true, Group: true, Sent: 1763715600}},
+		{"Context", Context{Chat: chatID, Sender: senderID, Ref: refID, Group: true, Sent: 1763715600}},
 		{"Context", Context{Chat: chatID, Sender: senderID, Ref: refID, Sent: 1763715600, Edited: 1763715660, Name: "Alice", Deadline: 1763715615}},
 		{"Context", Context{Chat: chatID, Sender: senderID, Ref: refID, Sent: 1, Buttons: true, MaxButtons: 100, ButtonRows: 25}},
 		{"Watch", Watch{ID: "r1", Pattern: `maps\.google`, Until: until, Tool: "guess", Guard: "No hints 😉"}},
@@ -483,7 +483,7 @@ func TestSchemaSamples(t *testing.T) {
 		{"Report", Report{Op: "14", Chat: chatID, Reason: ReportRefused}},
 		{"Report", Report{Op: "14", Reason: ReportRefused}},
 		{"Capability", Capability{Version: Version, Network: "telegram", Reports: true, DMFromGroups: true}},
-		{"Context", Context{Chat: chatID, Sender: senderID, Ref: refID, Addressed: true, Group: true, Sent: 1, DM: chatID, DMLink: "https://t.me/botty_bot"}},
+		{"Context", Context{Chat: chatID, Sender: senderID, Ref: refID, Group: true, Sent: 1, DM: chatID, DMLink: "https://t.me/botty_bot"}},
 		{"Button", Button{Label: "a", Data: strings.Repeat("é", 16)}},
 		{"Page", Page{Cursor: "a1b2.4", Ops: []Op{post}}},
 		{"Page", Page{Cursor: "a1b2.0", More: true, Ops: []Op{}}},
@@ -514,7 +514,7 @@ func TestSchemaSamples(t *testing.T) {
 	}{
 		{"Capability", "another version", map[string]any{"version": 2}},
 		{"Context", "a phone number for a sender", Context{Chat: chatID, Sender: "+61400000000", Ref: refID}},
-		{"Context", "no ref", map[string]any{"chat": chatID, "sender": senderID, "addressed": true, "group": true, "sent": 1, "edited": 0}},
+		{"Context", "no ref", map[string]any{"chat": chatID, "sender": senderID, "group": true, "sent": 1, "edited": 0}},
 		{"Watch", "no tool", Watch{ID: "r1", Pattern: `\d`, Until: until}},
 		{"Watch", "a misspelt key", map[string]any{"id": "r1", "pattern": `\d`, "until": until, "tool": "guess", "gaurd": "x"}},
 		{"Watch", "too long an ID", Watch{ID: strings.Repeat("x", 65), Pattern: `\d`, Until: until, Tool: "guess"}},

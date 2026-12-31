@@ -221,7 +221,7 @@ func TestAddonPress(t *testing.T) {
 	var cc ext.Context
 	b, _ := json.Marshal(call["_meta"].(map[string]any)[ext.KeyContext])
 	json.Unmarshal(b, &cc)
-	if cc.Sender != a.userID(inA, "bob-id") || cc.Chat != a.chatID(inA) || !strings.HasPrefix(cc.Ref, "r_") || !cc.Group || !cc.Addressed ||
+	if cc.Sender != a.userID(inA, "bob-id") || cc.Chat != a.chatID(inA) || !strings.HasPrefix(cc.Ref, "r_") || !cc.Group ||
 		cc.Name != "Bob" || cc.Handle != "bob_b" || cc.Deadline == 0 {
 		t.Errorf("context %+v", cc)
 	}

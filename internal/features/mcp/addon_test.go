@@ -317,7 +317,7 @@ func TestAddonLoad(t *testing.T) {
 		`{"mcpServers":{"geo":{"command":"x","env":{"A":"b"},"addon":{}}}}`:                                  `: MCP server "geo": an addon server takes no env block: put its settings in the bot's environment, starting with GEO_, and it gets them`,
 		`{"mcpServers":{"model":{"command":"x","addon":{}}}}`:                                                `: MCP server "model": an addon's settings start with MODEL_, as the bot's own MODEL_API_KEY does; rename the server`,
 		`{"mcpServers":{"Daily":{"command":"x","addon":{}}}}`:                                                `: MCP server "Daily": an addon's settings start with DAILY_, as the bot's own DAILY_BUDGET does; rename the server`,
-		`{"mcpServers":{"geo":{"command":"x","addon":{"chat":["all"]}}}}`:                                    `: MCP server "geo": addon: unknown setting "chat" (settings are chats, dms, post, react, watch, watch_max, names, handles, global_ids, dm_from_groups, rate, model)`,
+		`{"mcpServers":{"geo":{"command":"x","addon":{"chat":["all"]}}}}`:                                    `: MCP server "geo": addon: unknown setting "chat" (settings are chats, dms, post, react, watch, watch_max, names, handles, dm_from_groups, rate, model)`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all"],"post":true,"dm_from_groups":true}}}}`: `: MCP server "geo": addon dm_from_groups: it needs "dms": true, as what it starts goes on in the person's DM`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"chats":["all"],"dms":true,"dm_from_groups":true}}}}`:  `: MCP server "geo": addon dm_from_groups: it needs "post": true, as it reaches the person's DM by posting there`,
 		`{"mcpServers":{"geo":{"command":"x","addon":{"rate":{"perMinute":1}}}}}`:                            `: MCP server "geo": addon rate: unknown setting "perMinute" (settings are per_minute, burst)`,
@@ -532,7 +532,7 @@ func TestDirect(t *testing.T) {
 	c := meta[ext.KeyContext]
 	id := regexp.MustCompile(`^[cur]_[a-z2-7]{26}$`)
 	if !id.MatchString(c.Chat) || !id.MatchString(c.Sender) || !id.MatchString(c.Ref) || c.Chat[0] != 'c' || c.Sender[0] != 'u' || c.Ref[0] != 'r' ||
-		!c.Addressed || !c.Group || c.Edited != 0 || c.Name != "" || time.Since(time.Unix(c.Sent, 0)) > time.Minute ||
+		!c.Group || c.Edited != 0 || c.Name != "" || time.Since(time.Unix(c.Sent, 0)) > time.Minute ||
 		time.Until(time.Unix(c.Deadline, 0)) > directTimeout || time.Until(time.Unix(c.Deadline, 0)) < directTimeout-5*time.Second {
 		t.Fatalf("context %+v", c)
 	}
@@ -667,16 +667,15 @@ func TestNotAnAddon(t *testing.T) {
 	}
 }
 
-// Pseudonyms are per chat unless global_ids, differ between servers, and
+// Pseudonyms are per chat, differ between servers, and
 // are made from a secret kept in the "mcp" store, so they survive a
 // restart. A secret that can't be kept turns addons off.
 func TestPseudonyms(t *testing.T) {
 	secret := bytes.Repeat([]byte{7}, secretSize)
 	a := newAddon("game", "Game", addonConfig{}, secret, nil, nil)
-	g := newAddon("game", "Game", addonConfig{GlobalIDs: true}, secret, nil, nil)
 	other := newAddon("game2", "Game", addonConfig{}, secret, nil, nil)
 	if a.userID(inA, "alice-id") == a.userID(inB, "alice-id") || a.userID(inA, "alice-id") == a.userID(inA, "bob-id") ||
-		g.userID(inA, "alice-id") != g.userID(inB, "alice-id") || a.chatID(inA) == other.chatID(inA) || a.chatID(inA) == a.chatID(inB) ||
+		a.chatID(inA) == other.chatID(inA) || a.chatID(inA) == a.chatID(inB) ||
 		a.chatID(inA) != newAddon("game", "", addonConfig{}, secret, nil, nil).chatID(inA) {
 		t.Fatal("pseudonyms don't keep apart what they should")
 	}
@@ -872,11 +871,10 @@ func TestPseudonymsMatchSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := newAddon("game", "Game", addonConfig{}, bytes.Repeat([]byte{7}, secretSize), nil, nil)
-	g := newAddon("game", "Game", addonConfig{GlobalIDs: true}, bytes.Repeat([]byte{7}, secretSize), nil, nil)
 	c := a.context(in(inA, "/play"), time.Now())
 	for key, ids := range map[string][]string{
 		"chat":   {c.Chat, a.chatID(inB)},
-		"sender": {c.Sender, g.userID(inA, "bob-id")},
+		"sender": {c.Sender, a.userID(inA, "bob-id")},
 		"ref":    {c.Ref},
 	} {
 		re, err := regexp.Compile(s.Defs.Context.Properties[key].Pattern)
