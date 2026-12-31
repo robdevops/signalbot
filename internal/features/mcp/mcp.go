@@ -995,7 +995,7 @@ func refusal(ctx context.Context, h feature.Host, m feature.Message, name string
 		for _, g := range gs {
 			// In a DM, any group; else this one, or the group of its topic or
 			// thread (a Telegram forum topic's "group/topic", a Slack thread's
-			// "channel/ts"), as feeds' refusal matches it.
+			// "channel/ts").
 			if m.Chat.GroupID == "" || g.ID == m.Chat.GroupID || strings.HasPrefix(m.Chat.GroupID, g.ID+"/") {
 				admin, mod = admin || g.Admin, mod || g.Mod
 			}

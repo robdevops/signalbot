@@ -487,10 +487,11 @@ type Op struct {
 
 // Report is the arguments of a post's Report tool: the op's ID, its chat,
 // and whether it was sent. When it wasn't, Reason says why: ReportRefused
-// or ReportFailed; treat any other as not sent. A report call has no context in its _meta, since no one did anything; its
-// result may start a watch in Chat when Sent (ResultMeta.Watch), may say,
-// when a DM failed, that the addon offered the DM link instead
-// (ResultMeta.LinkOffered), and is otherwise ignored.
+// or ReportFailed; treat any other as not sent. A report call has no
+// context in its _meta, since no one did anything; its result may start a
+// watch in Chat when Sent (ResultMeta.Watch), may say, when a DM failed,
+// that the addon offered the DM link instead (ResultMeta.LinkOffered), and
+// is otherwise ignored.
 type Report struct {
 	Op string `json:"op"` // the post op's ID
 	// Chat is c_…, the post's chat: always there when Sent; absent on a

@@ -137,7 +137,7 @@ func TestDownload(t *testing.T) {
 	if _, err := Download(ctx, testAddon, "linux-amd64"); err == nil || !strings.Contains(err.Error(), "doesn't match its SHA256SUMS") {
 		t.Errorf("a changed tarball: %v", err)
 	}
-	files["x-addon-linux-amd64.tar.gz"] = tarball(t, entry{name: "x-addon-linux-amd64/y", body: "B"})
+	files["x-addon-linux-amd64.tar.gz"] = tarball(t, entry{name: "x-addon-linux-amd64/y", body: "B"}, entry{name: "x-addon-linux-amd64/x", typ: tar.TypeSymlink})
 	files["SHA256SUMS"] = sums(files)
 	if _, err := Download(ctx, testAddon, "linux-amd64"); err == nil || !strings.Contains(err.Error(), "has no x-addon-linux-amd64/x") {
 		t.Errorf("no binary: %v", err)

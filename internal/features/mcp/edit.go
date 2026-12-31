@@ -151,7 +151,8 @@ func (a *addon) edit(o ext.Op) (why string) {
 // id: the post's message edited in place, with its new text, if the
 // network can, within its limits, and the text fits in one message;
 // otherwise it is dropped, never sent anew. One the network couldn't be
-// reached for is made later, as a post is (again). The chat's next post is mailed after it.
+// reached for is made later, as a post is (again). The chat's next post is
+// mailed after it.
 func (a *addon) mailEdit(id string, out *outgoing) {
 	now := a.now()
 	log := a.logFor(out.Chat)
