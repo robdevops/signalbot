@@ -389,7 +389,7 @@ func (fs *feeds) chat(ctx context.Context, f *feed, m feature.Message, args stri
 	chat := m.Chat
 	words := strings.Fields(strings.ToLower(args))
 	if len(words) > 0 {
-		if no := fs.refusal(ctx, chat, m.Sender); no != "" {
+		if no := feature.GroupRefusal(ctx, fs.h, fs.admins(), chat, m.Sender, "alerts"); no != "" {
 			return feature.Action{Answer: no}
 		}
 	}
@@ -416,41 +416,6 @@ func (fs *feeds) chat(ctx context.Context, f *feed, m feature.Message, args stri
 	}
 	text, buttons := fs.menu(f, chat, "")
 	return feature.Action{Answer: reply + text, Markup: feature.Markup{Buttons: buttons}}
-}
-
-// refusal is why user may not change chat's alerts; "" if they may. A
-// DM's owner manages their own; in a group, GROUP_ADMINS says who may: as
-// listed by any ID they go by (a Signal user's number too), or as one of
-// that group's admins or mods, asked of the network only then. Not under
-// mu: the network may be slow to answer.
-func (fs *feeds) refusal(ctx context.Context, chat feature.Chat, user string) string {
-	if chat.GroupID == "" {
-		return ""
-	}
-	name := ""
-	if fs.admins().Allows(func() (bool, bool) {
-		gs, err := fs.h.Groups(ctx, user)
-		if err != nil {
-			logx.Ctx(ctx).Warnf("MCP: listing groups failed: %v", err)
-			return false, false
-		}
-		// A forum topic's chat is its group's ID, "/" and the topic.
-		i := slices.IndexFunc(gs, func(g feature.Group) bool {
-			return g.ID == chat.GroupID || strings.HasPrefix(chat.GroupID, g.ID+"/")
-		})
-		if i < 0 {
-			return false, false
-		}
-		name = gs[i].Name
-		return gs[i].Admin, gs[i].Mod
-	}, fs.h.IDs(user)...) {
-		return ""
-	}
-	who := fs.admins().Who()
-	if who == "" {
-		return "Changing this group's alerts isn't open to you."
-	}
-	return "Only " + cmp.Or(name, "this group") + "'s " + who + " can change its alerts."
 }
 
 // adopt subscribes chat to f, every kind, silently, if f's DMs are on by
@@ -679,7 +644,7 @@ func (fs *feeds) press(ctx context.Context, p feature.Press) (string, bool) {
 		p.Chat.GroupID += "/" + parts[2] // the topic the menu was posted in
 	}
 	if !strings.HasPrefix(what, "open:") && what != "close" { // a change: opening or closing a menu changes nothing
-		if no := fs.refusal(ctx, p.Chat, p.By.ID); no != "" {
+		if no := feature.GroupRefusal(ctx, fs.h, fs.admins(), p.Chat, p.By.ID, "alerts"); no != "" {
 			return no, true
 		}
 	}

@@ -6,7 +6,6 @@
 package rss
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -300,7 +299,7 @@ func (n *notifier) title(u string) string {
 // add is /rss add <url> in m's chat: the feed is read now, so a URL that
 // isn't a feed is refused at once, and what it lists now is never posted.
 func (n *notifier) add(ctx context.Context, m feature.Message, arg string) string {
-	if no := n.refusal(ctx, m.Chat, m.Sender); no != "" {
+	if no := feature.GroupRefusal(ctx, n.h, n.admins(), m.Chat, m.Sender, "RSS feeds"); no != "" {
 		return no
 	}
 	u := strings.Trim(strings.TrimSpace(arg), "<>")
@@ -373,7 +372,7 @@ func (n *notifier) room(chat feature.Chat, u string) (no string, known bool) {
 
 // del is /rss del <number> in m's chat.
 func (n *notifier) del(ctx context.Context, m feature.Message, arg string) string {
-	if no := n.refusal(ctx, m.Chat, m.Sender); no != "" {
+	if no := feature.GroupRefusal(ctx, n.h, n.admins(), m.Chat, m.Sender, "RSS feeds"); no != "" {
 		return no
 	}
 	i, err := strconv.Atoi(strings.TrimSpace(arg))
@@ -402,40 +401,6 @@ func (n *notifier) del(ctx context.Context, m feature.Message, arg string) strin
 	}
 	logx.Ctx(ctx).Infof("RSS: a feed unfollowed")
 	return "Stopped following " + name + " here."
-}
-
-// refusal is why user may not change chat's feeds; "" if they may. A DM's
-// person manages their own; in a group, GROUP_ADMINS says who may: as
-// listed, or as one of that group's admins or mods, asked of the network
-// only then.
-func (n *notifier) refusal(ctx context.Context, chat feature.Chat, user string) string {
-	if chat.GroupID == "" {
-		return ""
-	}
-	name := ""
-	if n.admins().Allows(func() (bool, bool) {
-		gs, err := n.h.Groups(ctx, user)
-		if err != nil {
-			logx.Ctx(ctx).Warnf("RSS: listing groups failed: %v", err)
-			return false, false
-		}
-		// A forum topic's chat is its group's ID, "/" and the topic.
-		i := slices.IndexFunc(gs, func(g feature.Group) bool {
-			return g.ID == chat.GroupID || strings.HasPrefix(chat.GroupID, g.ID+"/")
-		})
-		if i < 0 {
-			return false, false
-		}
-		name = gs[i].Name
-		return gs[i].Admin, gs[i].Mod
-	}, n.h.IDs(user)...) {
-		return ""
-	}
-	who := n.admins().Who()
-	if who == "" {
-		return "Changing this group's RSS feeds isn't open to you."
-	}
-	return "Only " + cmp.Or(name, "this group") + "'s " + who + " can change its RSS feeds."
 }
 
 // checkURL is what is wrong with u as a feed's URL; "" if nothing.

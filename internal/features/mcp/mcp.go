@@ -1003,7 +1003,7 @@ func refusal(ctx context.Context, h feature.Host, m feature.Message, name string
 		return admin, mod
 	}
 	switch {
-	case p.Allows(role, m.Sender):
+	case p.Allows(role, h.IDs(m.Sender)...):
 		return ""
 	case failed:
 		return "Sorry, I couldn't check who may use /" + name + " right now."

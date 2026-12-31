@@ -1124,6 +1124,7 @@ func TestCommandAllowed(t *testing.T) {
 		{"admins, mods", dm, nil, false, "Only admins and mods of a group I'm in can use /watch."},
 		{"admins, mods", group, nil, true, "Sorry, I couldn't check who may use /watch right now."},
 		{"alice", group, nil, false, "echo {}"},
+		{"+61400000000", group, nil, false, "echo {}"}, // by her Signal number
 		{"none", dm, []feature.Group{{ID: "g1", Admin: true}}, false, "/watch isn't open to you."},
 		{"", group, []feature.Group{{ID: "g1", Admin: true}}, false, "echo {}"}, // empty: admins and mods, as the setting
 		{"", group, []feature.Group{{ID: "g1"}}, false, "Only this group's admins and mods can use /watch."},
@@ -1134,7 +1135,7 @@ func TestCommandAllowed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		h.Shared = c.shared
+		h.Shared, h.Aliases = c.shared, map[string][]string{"alice": {"+61400000000"}}
 		if c.groupsErr {
 			h.GroupsErr = errors.New("down")
 		}
