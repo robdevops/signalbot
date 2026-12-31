@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -255,24 +256,26 @@ func Find(config, name string) (string, State, error) {
 	if err != nil {
 		return "", NotConfigured, err
 	}
-	if own := filepath.Join(config, name+".json"); slices.Contains(files, own) { // its own file first
-		files = append([]string{own}, slices.DeleteFunc(files, func(f string) bool { return f == own })...)
-	}
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			return "", NotConfigured, err
 		}
-		s, err := locate(data, name)
+		start, end, err := findServer(data, name)
 		if err != nil {
 			return "", NotConfigured, fmt.Errorf("%s: %v", f, err)
 		}
-		if s.found {
-			if s.disabled {
-				return f, Disabled, nil
-			}
-			return f, Enabled, nil
+		if end == 0 {
+			continue
 		}
+		s := data[start:end]
+		if start, end, err = member(s, "disabled"); err != nil {
+			return "", NotConfigured, fmt.Errorf("%s: MCP server %q: %v", f, name, err)
+		}
+		if string(s[start:end]) == "true" {
+			return f, Disabled, nil
+		}
+		return f, Enabled, nil
 	}
 	return "", NotConfigured, nil
 }
@@ -294,114 +297,62 @@ func SetDisabled(config, name string, disabled bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	s, err := locate(data, name)
+	start, end, err := findServer(data, name)
 	if err != nil {
 		return false, fmt.Errorf("%s: %v", file, err)
 	}
-	value := "false"
-	if disabled {
-		value = "true"
-	}
-	var out []byte
-	if s.valueEnd > 0 {
-		out = slices.Concat(data[:s.valueStart], []byte(value), data[s.valueEnd:])
-	} else {
-		sep := ","
-		switch {
-		case s.empty:
-			sep = ""
-		case s.open < len(data) && !strings.ContainsRune(" \t\r\n", rune(data[s.open])):
-			sep = ", "
+	value := strconv.FormatBool(disabled)
+	from, to, err := member(data[start:end], "disabled")
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("%s: %v", file, err)
+	case to == 0: // just after the server's {
+		from, to = 1, 1
+		value = `"disabled": ` + value
+		if len(bytes.TrimSpace(data[start+1:end-1])) > 0 {
+			value += ","
 		}
-		out = slices.Concat(data[:s.open], []byte(`"disabled": `+value+sep), data[s.open:])
 	}
-	return true, fsx.Rewrite(file, out)
+	return true, fsx.Rewrite(file, slices.Concat(data[:start+from], []byte(value), data[start+to:]))
 }
 
-// spot is where a server is in a file of MCP_CONFIG.
-type spot struct {
-	found, disabled, empty bool
-	open                   int // just after the server's {
-	valueStart, valueEnd   int // its "disabled" value, if it has one
+// findServer finds the server name in data, a {"mcpServers": {…}} file,
+// as member does.
+func findServer(data []byte, name string) (start, end int, err error) {
+	at, to, err := member(data, "mcpServers")
+	if err != nil || to == 0 {
+		return 0, 0, err
+	}
+	start, end, err = member(data[at:to], name)
+	if end == 0 {
+		return 0, 0, err
+	}
+	return at + start, at + end, err
 }
 
-// locate finds the server name in data, a {"mcpServers": {…}} file.
-func locate(data []byte, name string) (spot, error) {
-	var s spot
-	dec := json.NewDecoder(bytes.NewReader(data))
-	delim := func(want json.Delim) error {
-		t, err := dec.Token()
+// member finds key's value in the JSON object obj: it is obj[start:end],
+// and end is 0 when there is none.
+func member(obj []byte, key string) (start, end int, err error) {
+	dec := json.NewDecoder(bytes.NewReader(obj))
+	if t, err := dec.Token(); err != nil {
+		return 0, 0, err
+	} else if t != json.Delim('{') {
+		return 0, 0, fmt.Errorf("%.20q isn't an object", obj)
+	}
+	for dec.More() {
+		k, err := dec.Token()
 		if err != nil {
-			return err
+			return 0, 0, err
 		}
-		if d, ok := t.(json.Delim); !ok || d != want {
-			return fmt.Errorf("expected %q", want)
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return 0, 0, err
 		}
-		return nil
-	}
-	key := func() (string, bool, error) { // the next key, or false at the end of the object
-		if !dec.More() {
-			_, err := dec.Token()
-			return "", false, err
-		}
-		t, err := dec.Token()
-		if err != nil {
-			return "", false, err
-		}
-		k, _ := t.(string)
-		return k, true, nil
-	}
-	skip := func() error { var v json.RawMessage; return dec.Decode(&v) }
-	if err := delim('{'); err != nil {
-		return s, err
-	}
-	for {
-		k, ok, err := key()
-		if err != nil || !ok {
-			return s, err
-		}
-		if k != "mcpServers" {
-			if err := skip(); err != nil {
-				return s, err
-			}
-			continue
-		}
-		if err := delim('{'); err != nil {
-			return s, fmt.Errorf("mcpServers: %v", err)
-		}
-		for {
-			k, ok, err := key()
-			if err != nil || !ok {
-				return s, err
-			}
-			if k != name || s.found {
-				if err := skip(); err != nil {
-					return s, err
-				}
-				continue
-			}
-			if err := delim('{'); err != nil {
-				return s, fmt.Errorf("MCP server %q: %v", name, err)
-			}
-			s.found, s.open, s.empty = true, int(dec.InputOffset()), !dec.More()
-			for {
-				k, ok, err := key()
-				if err != nil {
-					return s, err
-				}
-				if !ok {
-					break
-				}
-				var v json.RawMessage
-				if err := dec.Decode(&v); err != nil {
-					return s, err
-				}
-				if k == "disabled" {
-					s.valueEnd = int(dec.InputOffset())
-					s.valueStart = s.valueEnd - len(v)
-					s.disabled = string(v) == "true"
-				}
-			}
+		if k == key {
+			end = int(dec.InputOffset())
+			start = end - len(v)
 		}
 	}
+	_, err = dec.Token()
+	return start, end, err
 }
