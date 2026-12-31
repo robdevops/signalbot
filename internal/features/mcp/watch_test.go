@@ -1897,26 +1897,6 @@ func TestWatchRestoredPastLease(t *testing.T) {
 	}
 }
 
-func TestRepeatExemptionRequiresMatchingLiveWatch(t *testing.T) {
-	a, now := unitAddon(everything)
-	h := &featuretest.Host{}
-	h.OnRepeat(a.watchesReply)
-	a.watch(t.Context(), said(inA, "alice-id", 1000, "/round"), specAt("r", now.Add(time.Minute)))
-	if !h.AcceptsRepeat(said(inA, "bob-id", 1001, "guess 1")) {
-		t.Fatal("matching reply should bypass text deduplication")
-	}
-	if h.AcceptsRepeat(said(inA, "bob-id", 1002, "hello")) || h.AcceptsRepeat(said(inB, "bob-id", 1003, "guess 1")) {
-		t.Fatal("a nonmatching message received the exemption")
-	}
-	if len(a.matches) != 0 {
-		t.Fatal("checking the exemption enqueued a reply")
-	}
-	*now = now.Add(time.Minute)
-	if h.AcceptsRepeat(said(inA, "bob-id", 1004, "guess 1")) {
-		t.Fatal("expired watch still exempted a message")
-	}
-}
-
 // A post's video reaches the chat with its text, in a message never merged
 // with another nor edited; one that isn't an MP4 in base64, or is larger
 // than the chat's network takes, is left off with a warning, and the text

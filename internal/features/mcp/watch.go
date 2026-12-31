@@ -327,24 +327,6 @@ func (a *addon) takes(w *watch, m feature.Message) bool {
 	return w.re.MatchString(m.Text)
 }
 
-// watchesReply checks whether the watch machinery would claim this text,
-// without renewing a watch or enqueueing a reply.
-func (a *addon) watchesReply(m feature.Message) bool {
-	if m.Text == "" || !a.allows(m.Chat) {
-		return false
-	}
-	now := a.now()
-	key := m.Chat.Key()
-	a.mu.Lock()
-	live := slices.Clone(a.watches[key])
-	a.mu.Unlock()
-	if len(live) == 0 && m.Edited == 0 {
-		return false
-	}
-	_, tool, _ := a.replyWatch(m, live, now)
-	return tool != ""
-}
-
 func (a *addon) replyWatch(m feature.Message, live []*watch, now time.Time) (claimKey, string, int64) {
 	c := claimKey{m.Chat.Key(), a.userID(m.Chat, m.Sender), m.Timestamp}
 	if m.Edited != 0 {

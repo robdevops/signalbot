@@ -670,7 +670,6 @@ func TestOneEmojiIsAReaction(t *testing.T) {
 
 func TestWatchAllowsRepeatedTextFromDistinctMessages(t *testing.T) {
 	h := start(t, options{features: func(b *Bot) {
-		b.OnRepeat(func(m feature.Message) bool { return m.Text == "choose" })
 		b.OnMessage(func(_ context.Context, m feature.Message) feature.Action {
 			if m.Text == "choose" {
 				return feature.Action{Answer: "choice received"}

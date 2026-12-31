@@ -125,7 +125,6 @@ type Bot struct {
 	// The hooks and tool groups, in feature order. Features register them
 	// before Run.
 	messages   []func(context.Context, feature.Message) feature.Action
-	repeats    []func(feature.Message) bool
 	turns      []func(context.Context, feature.Message) feature.Additions
 	groups     []feature.ToolGroup
 	commands   feature.Commands // the commands taken
@@ -487,11 +486,18 @@ func (b *Bot) work(rs []Received) {
 			switch {
 			case !ok:
 			case msg.Pass: // never batched, overheard or shown to the model
+				b.replaced(msg)
 				alone(func() { b.passMessage(ctx, msg) })
 			case !msg.Addressed:
 				alone(func() { b.overhear(ctx, msg) })
 			default:
-				if act := b.hooked(ctx, msg); !act.IsZero() {
+				act := b.hooked(ctx, msg)
+				_, _, command := feature.ParseCommand(msg.Text)
+				if act.IsZero() && !command && b.repeat(ctx, msg.Chat.Key(), said(msg)) {
+					return
+				}
+				b.replaced(msg)
+				if !act.IsZero() {
 					alone(func() { b.respond(ctx, msg, act, prompt(msg), refs(msg)) })
 					if act.OnSent != nil {
 						act.OnSent(nil, true) // if shutdown began first
@@ -616,31 +622,39 @@ func (b *Bot) load(ctx context.Context, r Incoming) (feature.Message, bool) {
 	default:
 		l.Infof("received dm%s", editNote(msg))
 	}
-	// Neither a renamed sender nor two different photos are a repeat.
-	id := msg.Sender + "\x00" + msg.Name + "\x00" + msg.Text
-	for _, m := range msg.Media {
-		id += fmt.Sprintf("\x00%s:%t", m.ID, m.Sticker)
-	}
 	if b.gone(msg) {
 		l.Debugf("ignored a message deleted or edited before it was answered")
 		return msg, false
 	}
-	if _, _, command := feature.ParseCommand(msg.Text); !command &&
-		slices.ContainsFunc(b.repeats, func(accept func(feature.Message) bool) bool { return accept(msg) }) {
-		// Equal text is valid input to a watch. Only deduplicate by the
-		// delivery's identity, using the edit ID for a separate edit.
-		id = fmt.Sprintf("\x00watch\x00%s\x00%d\x00%d", msg.Sender, msg.Timestamp, msg.Edited)
+	// Before the hooks, only a command is a repeat by its text: a game may
+	// want the same guess twice (work asks again for the model).
+	id := said(msg)
+	if _, _, command := feature.ParseCommand(msg.Text); !command {
 		if msg.Timestamp == 0 {
-			b.replaced(msg)
 			return msg, true
 		}
+		id += fmt.Sprintf("\x00%d\x00%d", msg.Timestamp, msg.Edited) // the same message delivered twice
 	}
-	if b.chats.Repeat(key, id) {
-		l.Debugf("ignored duplicate")
-		return msg, false
+	return msg, !b.repeat(ctx, key, id)
+}
+
+// repeat reports, and logs, whether the chat saw message key id a moment ago.
+func (b *Bot) repeat(ctx context.Context, key, id string) bool {
+	seen := b.chats.Repeat(key, id)
+	if seen {
+		logx.Ctx(ctx).Debugf("ignored duplicate")
 	}
-	b.replaced(msg)
-	return msg, true
+	return seen
+}
+
+// said is msg's key by what it says. Neither a renamed sender nor two
+// different photos are a repeat.
+func said(msg feature.Message) string {
+	id := msg.Sender + "\x00" + msg.Name + "\x00" + msg.Text
+	for _, m := range msg.Media {
+		id += fmt.Sprintf("\x00%s:%t", m.ID, m.Sticker)
+	}
+	return id
 }
 
 // onMessage runs the OnMessage hooks in order. The first Action that is
